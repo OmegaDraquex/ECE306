@@ -1,2 +1,3 @@
-2026/09/01-12:22:09.542 f403 Creating DB /Users/ajbianchi/Documents/ECE306/.jxbrowser.userdata/Default/Site Characteristics Database since it was missing.
-2026/09/01-12:22:09.565 f403 Reusing MANIFEST /Users/ajbianchi/Documents/ECE306/.jxbrowser.userdata/Default/Site Characteristics Database/MANIFEST-000001
+2026/09/01-12:31:03.210 d603 Reusing MANIFEST /Users/ajbianchi/Documents/ECE306/.jxbrowser.userdata/Default/Site Characteristics Database/MANIFEST-000001
+2026/09/01-12:31:03.212 d603 Recovering log #3
+2026/09/01-12:31:03.213 d603 Reusing old log /Users/ajbianchi/Documents/ECE306/.jxbrowser.userdata/Default/Site Characteristics Database/000003.log 

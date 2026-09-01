@@ -8,7 +8,7 @@ GEN_OPTS__FLAG :=
 GEN_CMDS__FLAG := 
 
 ORDERED_OBJS += \
-"./main.obj" \
+"./Code/main.obj" \
 "../Compiled/LCD.obj" \
 "../Compiled/clocks.obj" \
 "../Compiled/ports.obj" \
@@ -28,8 +28,10 @@ RMDIR := rm -rf
 # All of the sources participating in the build are defined here
 -include sources.mk
 -include subdir_vars.mk
+-include Code/subdir_vars.mk
 -include Compiled/subdir_vars.mk
 -include subdir_rules.mk
+-include Code/subdir_rules.mk
 -include Compiled/subdir_rules.mk
 -include objects.mk
 
@@ -127,29 +129,29 @@ endif
 
 # Add inputs and outputs from these tool invocations to the build variables 
 EXE_OUTPUTS += \
-hw1_a.out 
+ProjectFiles.out 
 
 EXE_OUTPUTS__QUOTED += \
-"hw1_a.out" 
+"ProjectFiles.out" 
 
 
 # All Target
 all: $(OBJS) $(CMD_SRCS) $(GEN_CMDS)
-	@$(MAKE) --no-print-directory -Onone "hw1_a.out"
+	@$(MAKE) --no-print-directory -Onone "ProjectFiles.out"
 
 # Tool invocations
-hw1_a.out: $(OBJS) $(CMD_SRCS) $(GEN_CMDS)
+ProjectFiles.out: $(OBJS) $(CMD_SRCS) $(GEN_CMDS)
 	@echo 'Building target: "$@"'
 	@echo 'Invoking: MSP430 Linker'
-	"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/bin/cl430" -vmspx --use_hw_mpy=F5 --advice:power=all --advice:hw_config=all --define=__MSP430FR2355__ --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE -g --printf_support=minimal --diag_warning=225 --diag_wrap=off --display_error_number --silicon_errata=CPU21 --silicon_errata=CPU22 --silicon_errata=CPU40 -z -m"hw1_a.map" --heap_size=160 --stack_size=160 --cinit_hold_wdt=on -i"/Applications/ti/ccs1281/ccs/ccs_base/msp430/include" -i"/Applications/ti/ccs1281/ccs/ccs_base/msp430/lib/FR2xx" -i"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/lib" -i"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/include" --priority --reread_libs --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE --diag_wrap=off --display_error_number --warn_sections --xml_link_info="hw1_a_linkInfo.xml" --use_hw_mpy=F5 --rom_model -o "hw1_a.out" $(ORDERED_OBJS)
+	"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/bin/cl430" -vmspx --use_hw_mpy=F5 --advice:power=all --advice:hw_config=all --define=__MSP430FR2355__ --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE -g --printf_support=minimal --diag_warning=225 --diag_wrap=off --display_error_number --silicon_errata=CPU21 --silicon_errata=CPU22 --silicon_errata=CPU40 -z -m"ProjectFiles.map" --heap_size=160 --stack_size=160 --cinit_hold_wdt=on -i"/Applications/ti/ccs1281/ccs/ccs_base/msp430/include" -i"/Applications/ti/ccs1281/ccs/ccs_base/msp430/lib/FR2xx" -i"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/lib" -i"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/include" --priority --reread_libs --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE --diag_wrap=off --display_error_number --warn_sections --xml_link_info="ProjectFiles_linkInfo.xml" --use_hw_mpy=F5 --rom_model -o "ProjectFiles.out" $(ORDERED_OBJS)
 	@echo 'Finished building target: "$@"'
 	@echo ' '
 
 # Other Targets
 clean:
 	-$(RM) $(EXE_OUTPUTS__QUOTED)
-	-$(RM) "main.obj" 
-	-$(RM) "main.d" 
+	-$(RM) "Code/main.obj" 
+	-$(RM) "Code/main.d" 
 	-@echo 'Finished clean'
 	-@echo ' '
 

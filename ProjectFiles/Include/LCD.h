@@ -43,7 +43,7 @@ void outchar(char character);
 
 //------------------------------------------------------------------------------
 
-#define NULL ((void *) 0x0)
+// #define NULL ((void *) 0x0)
 //#define LCD_INTERVAL         12500 // 8,000,000 / 8 / 8 / [1/100msec] = 12500
 
 // LCD

@@ -1,4 +1,4 @@
-"./main.obj"
+"./Code/main.obj"
 "../Compiled/LCD.obj"
 "../Compiled/clocks.obj"
 "../Compiled/ports.obj"
