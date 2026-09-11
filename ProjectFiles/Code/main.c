@@ -61,12 +61,18 @@ void main(void)
   Init_LCD();        // Initialize LCD
   Display_Text();
   Init_Conditions();
+
+  // Keep P6.4 as a GPIO and force the LCD backlight on.
+  P6SEL0 &= ~LCD_BACKLITE;
+  P6SEL1 &= ~LCD_BACKLITE;
+  P6DIR |= LCD_BACKLITE;
   P6OUT |= LCD_BACKLITE;
   //------------------------------------------------------------------------------
   // Beginning of the "While" Operating System
   //------------------------------------------------------------------------------
   while (ALWAYS)
   {                         // Can the Operating system run
+    P6OUT |= LCD_BACKLITE;
     Carlson_StateMachine(); // Run a Time Based State Machine
     Switches_Process();     // Check for switch state change
     Display_Process();      // Update Display
