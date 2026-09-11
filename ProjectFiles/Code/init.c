@@ -16,6 +16,14 @@
 unsigned int wheel_move;
 char forward;
 
+//------------------------------------------------------------------------------
+// Function: Init_Conditions
+// Description: Initializes the robot's startup motion state so all condition flags
+//              begin in a known, neutral state before the operating system starts
+//              running its control logic.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Conditions(void){
     wheel_move = NO_MOVE;
     forward = TRUE;

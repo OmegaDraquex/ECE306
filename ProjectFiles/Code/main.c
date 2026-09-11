@@ -37,6 +37,15 @@ char chosen_direction;
 char change;
 
 
+//------------------------------------------------------------------------------
+// Function: main
+// Description: Starts the embedded application, initializes the hardware and
+//              software state, and then runs the main foreground loop that
+//              services the state machine, switch processing, and display refresh
+//              tasks continuously.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 // void main(void){
 void main(void)
 {
@@ -77,6 +86,14 @@ void main(void)
   //------------------------------------------------------------------------------
 }
 
+//------------------------------------------------------------------------------
+// Function: Carlson_StateMachine
+// Description: Advances the system through the defined time-sequenced states and
+//              triggers the relevant output updates, LED changes, and display
+//              actions whenever a new state becomes active.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Carlson_StateMachine(void)
 {
   switch (Time_Sequence)

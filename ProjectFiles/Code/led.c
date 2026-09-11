@@ -12,6 +12,14 @@
 #include "msp430.h"
 #include "Include/functions.h"
 
+//------------------------------------------------------------------------------
+// Function: Init_LEDs
+// Description: Configures the LED outputs to a known off state so the board
+//              starts in a clean, deterministic condition before application
+//              tasks begin toggling or driving indicators.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_LEDs(void)
 {
   //------------------------------------------------------------------------------

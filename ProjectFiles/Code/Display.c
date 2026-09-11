@@ -5,7 +5,7 @@
 // Author:       Anthony Bianchi
 // Date:         September 2026
 // Built with:   Code Composer Studio v12+
-// Globals:      None
+// Globals:      display_line, display, display_changed, update_display, update_display_count, Time_Sequence, one_time
 //==============================================================================
 #include "Include/macros.h"
 #include "Include/LCD.h"
@@ -20,7 +20,14 @@ extern volatile unsigned int update_display_count;
 extern volatile unsigned int Time_Sequence;
 extern volatile char one_time;
 
-
+//------------------------------------------------------------------------------
+// Function: Display_Text
+// Description: Loads the startup text strings into the display buffer and marks
+//              the screen as needing an update so the LCD reflects the current
+//              application status.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Display_Text(void)
 {
   //  Place the contents of what you want on the display, in between the quotes
@@ -32,6 +39,15 @@ void Display_Text(void)
   display_changed = TRUE;
   //  Display_Update(0,0,0,0);
 }
+
+//------------------------------------------------------------------------------
+// Function: Display_Process
+// Description: Checks whether the display update flag has been set and, if so,
+//              refreshes the LCD once while clearing the trigger to avoid
+//              redundant redraw cycles.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Display_Process(void)
 {
   if (update_display)
@@ -45,6 +61,14 @@ void Display_Process(void)
   }
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_Display
+// Description: Clears each LCD line buffer, initializes the line pointers used by
+//              the display driver, and enables the display update mechanism for
+//              subsequent screen writes.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Display(void)
 {
   int i;

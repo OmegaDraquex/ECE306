@@ -28,6 +28,13 @@
 //  asm volatile ("" : "=m" (reg) : "r" (reg));
 //}
 
+//------------------------------------------------------------------------------
+// Function: enable_interrupts
+// Description: Re-enables the global interrupt mask so the MSP430 can process
+//              pending hardware and software interrupts while the application runs.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 //inline void enable_interrupts(void) __attribute__((always_inline));
 void enable_interrupts(void){
   __bis_SR_register(GIE);     // enable interrupts

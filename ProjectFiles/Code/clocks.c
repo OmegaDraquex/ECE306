@@ -62,6 +62,14 @@ void Init_Clocks(void){
                              // to activate previously configured port settings
 }
 
+//------------------------------------------------------------------------------
+// Function: Software_Trim
+// Description: Adjusts the DCO trim settings by scanning the oscillator tap
+//              values and selecting the configuration that holds the clock as
+//              close as possible to the target calibration point.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Software_Trim(void){
 // --COPYRIGHT--,BSD_EX
 // Copyright (c) 2014, Texas Instruments Incorporated

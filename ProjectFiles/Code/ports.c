@@ -13,6 +13,14 @@
 #include "Include/functions.h"
 #include "Include/macros.h"
 
+//------------------------------------------------------------------------------
+// Function: Init_Ports
+// Description: Calls each port-specific initialization routine to configure the
+//              microcontroller pins for the system's required input, output, and
+//              peripheral functions before runtime operation begins.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Ports(void)
 {
   Init_Port1();
@@ -23,6 +31,13 @@ void Init_Ports(void)
   Init_Port6();
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_Port1
+// Description: Configures the MSP430 Port 1 registers with the board's predefined
+//              default output, direction, select, and pull-up/down settings.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Port1(void)
 {
   P1OUT  = P1OUT_INIT;
@@ -32,6 +47,13 @@ void Init_Port1(void)
   P1REN  = P1REN_INIT;
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_Port2
+// Description: Programs the Port 2 control registers to match the hardware's
+//              designated pin configuration and electrical behavior.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Port2(void)
 {
   P2OUT  = P2OUT_INIT;
@@ -41,6 +63,13 @@ void Init_Port2(void)
   P2REN  = P2REN_INIT;
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_Port3
+// Description: Initializes the Port 3 register set so the peripheral pins are
+//              configured consistently with the MSP430 design requirements.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Port3(void)
 {
   P3OUT  = P3OUT_INIT;
@@ -50,6 +79,13 @@ void Init_Port3(void)
   P3REN  = P3REN_INIT;
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_Port4
+// Description: Applies the default configuration for Port 4 pins, ensuring the
+//              GPIO settings are aligned with the board's connected interfaces.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Port4(void)
 {
   P4OUT  = P4OUT_INIT;
@@ -59,6 +95,13 @@ void Init_Port4(void)
   P4REN  = P4REN_INIT;
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_Port5
+// Description: Configures Port 5's GPIO registers with the validated startup
+//              settings required for the embedded hardware design.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Port5(void)
 {
   P5OUT  = P5OUT_INIT;
@@ -68,6 +111,13 @@ void Init_Port5(void)
   P5REN  = P5REN_INIT;
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_Port6
+// Description: Initializes the Port 6 pin configuration so the board-level
+//              outputs and inputs are in their required default electrical state.
+// Parameters: None
+// Returns: None
+//------------------------------------------------------------------------------
 void Init_Port6(void)
 {
   P6OUT  = P6OUT_INIT;
