@@ -1,5 +1,6 @@
 #include "msp430.h"
 #include "Include/ports.h"
+#include "Include/functions.h"
 
 void Init_Ports(void);  // This calls the rest of the initialization functions
 void Init_Port_1(void); // This function will initialize all pins in port 1.

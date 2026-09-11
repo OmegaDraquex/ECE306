@@ -3,5 +3,6 @@
 
 void Init_Conditions(void)
 {
-  Init_Ports();
+  wheel_move = 0;
+  forward = TRUE;
 }
