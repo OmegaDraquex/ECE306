@@ -102,11 +102,11 @@
 //------------------------------------------------------------------------------
 // Port 6 Pins
 //------------------------------------------------------------------------------
-#define L_FORWARD               (0x01) // P6.0 (J4 Pin 2)
+#define LCD_BACKLITE            (0x01) // P6.0 (J4 Pin 2)
 #define R_FORWARD               (0x02) // P6.1 (J4 Pin 3)
-#define L_REVERSE               (0x04) // P6.2 (J4 Pin 4)
-#define R_REVERSE               (0x08) // P6.3 (J4 Pin 5)
-#define LCD_BACKLITE            (0x10) // P6.4 (J4 Pin 6)
+#define R_REVERSE               (0x04) // P6.2 (J4 Pin 4)
+#define L_FORWARD               (0x08) // P6.3 (J4 Pin 5)
+#define L_REVERSE               (0x10) // P6.4 (J4 Pin 6)
 #define P6_5                    (0x20) // P6.5 (Pin 17)
 #define GRN_LED                 (0x40) // P6.6 (on Launchpad)
 

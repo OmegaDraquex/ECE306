@@ -76,9 +76,9 @@
 #define P5REN_INIT              (PxREN_DISABLE_ALL)
 
 // Port 6 Register Configurations
-#define P6OUT_INIT              (LCD_BACKLITE)
-#define P6DIR_INIT              (LCD_BACKLITE)
-#define P6SEL0_INIT             (R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE)
+#define P6OUT_INIT              (PxOUT_INIT_LOW)
+#define P6DIR_INIT              (L_FORWARD | R_FORWARD | L_REVERSE | R_REVERSE | LCD_BACKLITE | P6_5 | GRN_LED)
+#define P6SEL0_INIT             (PxSEL_GPIO_ALL)
 #define P6SEL1_INIT             (PxSEL_GPIO_ALL)
 #define P6REN_INIT              (PxREN_DISABLE_ALL)
 

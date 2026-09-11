@@ -62,11 +62,7 @@ void main(void)
   Display_Text();
   Init_Conditions();
 
-  // Keep P6.4 as a GPIO and force the LCD backlight on.
-  P6SEL0 &= ~LCD_BACKLITE;
-  P6SEL1 &= ~LCD_BACKLITE;
-  P6DIR |= LCD_BACKLITE;
-  P6OUT |= LCD_BACKLITE;
+
   //------------------------------------------------------------------------------
   // Beginning of the "While" Operating System
   //------------------------------------------------------------------------------
