@@ -7,6 +7,15 @@
 // Built with:   Code Composer Studio v12+
 // Globals:      display_line, display, display_changed, update_display, update_display_count, Time_Sequence, one_time
 //==============================================================================
+
+//------------------------------------------------------------------------------
+// Utilization
+//------------------------------------------------------------------------------
+// Display_Text   - loads the startup strings into the LCD buffer.
+// Display_Process - refreshes the LCD only when the update flag is set.
+// Init_Display   - clears the display buffers and prepares line pointers.
+//------------------------------------------------------------------------------
+
 #include "Include/macros.h"
 #include "Include/LCD.h"
 #include "Include/functions.h"

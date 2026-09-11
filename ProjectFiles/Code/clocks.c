@@ -7,6 +7,14 @@
 // Built with:   Code Composer Studio v12+
 // Globals:      None
 //==============================================================================
+
+//------------------------------------------------------------------------------
+// Utilization
+//------------------------------------------------------------------------------
+// Init_Clocks   - configures ACLK, MCLK, SMCLK, and the DCO for MCU runtime.
+// Software_Trim - tunes the DCO trim value to stabilize the clock frequency.
+//------------------------------------------------------------------------------
+
 #include  "Include/functions.h"
 #include  "msp430.h"
 #include  "Include/macros.h"

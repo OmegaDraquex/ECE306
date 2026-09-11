@@ -8,6 +8,13 @@
 // Globals:      None
 //==============================================================================
 
+//------------------------------------------------------------------------------
+// Utilization
+//------------------------------------------------------------------------------
+// Init_Ports   - calls the per-port initialization sequence for the board.
+// Init_PortN   - configures the matching GPIO/alternate-function registers.
+//------------------------------------------------------------------------------
+
 #include "msp430.h"
 #include "Include/ports.h"
 #include "Include/functions.h"

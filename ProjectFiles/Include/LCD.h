@@ -8,6 +8,13 @@
 // Globals:      None
 //==============================================================================
 
+//------------------------------------------------------------------------------
+// Useful definitions
+//------------------------------------------------------------------------------
+// Most useful LCD setup values: line home addresses, display control commands,
+// and the command/data markers for text output and clear operations.
+//------------------------------------------------------------------------------
+
 // LCD
 void enable_display_update(void);
 void update_string(char *string_data, int string);

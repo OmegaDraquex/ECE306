@@ -8,6 +8,13 @@
 // Globals:      None
 //==============================================================================
 
+//------------------------------------------------------------------------------
+// Useful definitions
+//------------------------------------------------------------------------------
+// Common project constants: ALWAYS, RESET_STATE, LED bits, timing states, and
+// GPIO port initialization masks used by startup and control logic.
+//------------------------------------------------------------------------------
+
 #ifndef MACROS_H
 #define MACROS_H
 #include "Include/ports.h"

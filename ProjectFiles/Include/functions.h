@@ -8,6 +8,14 @@
 // Globals:      None
 //==============================================================================
 
+//------------------------------------------------------------------------------
+// Useful definitions
+//------------------------------------------------------------------------------
+// Most commonly used startup and control entry points: Init_Ports(),
+// Init_Clocks(), Init_Conditions(), Init_Display(), Display_Process(),
+// Init_LEDs(), and the interrupt and switch handlers used by the main loop.
+//------------------------------------------------------------------------------
+
 // Functions
 
 // Main
