@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    system.c
-// Description:  
+// Description:  Central header file and system utilities containing core hardware configurations, interrupt control routines, and low-level system functions.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026

@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    ports.c
-// Description:  
+// Description:  Source file containing microcontroller input/output port configuration and management routines.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026

@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    Display.c
-// Description:  
+// Description:  Source file containing LCD text formatting, display buffer management, and screen update processing routines.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026
@@ -23,10 +23,10 @@ void Display_Text(void)
 {
   //  Place the contents of what you want on the display, in between the quotes
   // Limited to 10 characters per line
-  strcpy(display_line[0], "   NCSU   ");
-  strcpy(display_line[1], " WOLFPACK ");
-  strcpy(display_line[2], "  ECE306  ");
-  strcpy(display_line[3], "  GP I/O  ");
+  strcpy(display_line[0], "   USCN   ");
+  strcpy(display_line[1], " KCAPFLOW ");
+  strcpy(display_line[2], "  603ECE  ");
+  strcpy(display_line[3], "  O/I PG  ");
   display_changed = TRUE;
   //  Display_Update(0,0,0,0);
 }

@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    macros.h
-// Description:  
+// Description:  Central header file containing global project macros, constants, and system configurations.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026

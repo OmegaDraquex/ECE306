@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    clocks.c
-// Description:  
+// Description:  Source file containing microcontroller clock system initialization and frequency trimming routines.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026

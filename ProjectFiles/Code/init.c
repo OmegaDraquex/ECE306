@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    init.c
-// Description:  
+// Description:  Source file containing system, variable, and hardware initialization routines.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026

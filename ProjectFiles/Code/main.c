@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    main.c
-// Description:  
+// Description:  Main application source file containing core routines.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026

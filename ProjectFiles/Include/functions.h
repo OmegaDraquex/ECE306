@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    functions.h
-// Description:  
+// Description:  Central header file containing function prototypes and system interfaces.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026

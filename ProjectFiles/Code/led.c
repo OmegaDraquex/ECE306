@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name:    led.c
-// Description:  
+// Description:  Source file containing led configuration.
 //
 // Author:       Anthony Bianchi
 // Date:         September 2026
