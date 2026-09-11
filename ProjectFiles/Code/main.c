@@ -57,10 +57,10 @@ void main(void)
   Init_Conditions(); // Initialize Variables and Initial Conditions
   Init_Timers();     // Initialize Timers
   Init_Display();
+  Init_SPI_B1();
   Init_LCD();        // Initialize LCD
   Display_Text();
-  P6OUT |= LCD_BACKLITE;   // Turn on backlight (Active-High)
-
+  Init_Conditions(void)
   //------------------------------------------------------------------------------
   // Beginning of the "While" Operating System
   //------------------------------------------------------------------------------
