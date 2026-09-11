@@ -85,26 +85,27 @@ void Init_Display(void)
   // Start at RESET_STATE (0) and loop until MAX_CHARS (11)
   for (i = RESET_STATE; i < MAX_CHARS; i++)
   {
-    display_line[0][i] = BLANK_SPACE;
-    display_line[1][i] = BLANK_SPACE;
-    display_line[2][i] = BLANK_SPACE;
-    display_line[3][i] = BLANK_SPACE;
+    display_line[LINE_1][i] = BLANK_SPACE;
+    display_line[LINE_2][i] = BLANK_SPACE;
+    display_line[LINE_3][i] = BLANK_SPACE;
+    display_line[LINE_4][i] = BLANK_SPACE;
   }
 
   // Set the null terminator using LAST_CHAR_INDEX (10) and RESET_STATE (0)
-  display_line[0][LAST_CHAR_INDEX] = RESET_STATE;
-  display_line[1][LAST_CHAR_INDEX] = RESET_STATE;
-  display_line[2][LAST_CHAR_INDEX] = RESET_STATE;
-  display_line[3][LAST_CHAR_INDEX] = RESET_STATE;
+  display_line[LINE_1][LAST_CHAR_INDEX] = RESET_STATE;
+  display_line[LINE_2][LAST_CHAR_INDEX] = RESET_STATE;
+  display_line[LINE_3][LAST_CHAR_INDEX] = RESET_STATE;
+  display_line[LINE_4][LAST_CHAR_INDEX] = RESET_STATE;
 
-  display[0] = &display_line[0][0];
-  display[1] = &display_line[1][0];
-  display[2] = &display_line[2][0];
-  display[3] = &display_line[3][0];
+  display[LINE_1] = &display_line[LINE_1][FIRST_CHAR];
+  display[LINE_2] = &display_line[LINE_2][FIRST_CHAR];
+  display[LINE_3] = &display_line[LINE_3][FIRST_CHAR];
+  display[LINE_4] = &display_line[LINE_4][FIRST_CHAR];
 
   update_display = RESET_STATE;
 
   // Interrupts are disabled by default, enable them.
   enable_interrupts();
 }
+
 
