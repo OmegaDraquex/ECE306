@@ -59,10 +59,10 @@ void main(void)
   Init_Display();
   Init_LCD();        // Initialize LCD
   Display_Text();
-                     // P2OUT &= ~RESET_LCD;
+  P6OUT |= LCD_BACKLITE;   // Turn on backlight (Active-High)
 
   //------------------------------------------------------------------------------
-  // Begining of the "While" Operating System
+  // Beginning of the "While" Operating System
   //------------------------------------------------------------------------------
   while (ALWAYS)
   {                         // Can the Operating system run

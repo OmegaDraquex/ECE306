@@ -10,7 +10,7 @@
 #include "Include/macros.h"
 #include "Include/LCD.h"
 #include "Include/functions.h"
-
+#include <string.h>
 
 extern char display_line[4][11];
 extern char *display[4];
@@ -39,8 +39,8 @@ void Display_Process(void)
     update_display = FALSE;
     if (display_changed)
     {
-      display_changed = TRUE;
-      Display_Update(0, 0, 0, 0);
+      display_changed = FALSE;
+      Display_Update(RESET_STATE, RESET_STATE, RESET_STATE, RESET_STATE);
     }
   }
 }
