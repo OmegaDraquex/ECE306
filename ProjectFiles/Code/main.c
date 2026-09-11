@@ -60,7 +60,8 @@ void main(void)
   Init_SPI_B1();
   Init_LCD();        // Initialize LCD
   Display_Text();
-  Init_Conditions(void)
+  Init_Conditions();
+  P6OUT |= LCD_BACKLITE;
   //------------------------------------------------------------------------------
   // Beginning of the "While" Operating System
   //------------------------------------------------------------------------------

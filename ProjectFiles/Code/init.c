@@ -16,8 +16,7 @@
 unsigned int wheel_move;
 char forward;
 
-void Init_Conditions(void)
-{
-  wheel_move = NO_MOVE;
-  forward = TRUE;
+void Init_Conditions(void){
+    wheel_move = NO_MOVE;
+    forward = TRUE;
 }
