@@ -24,15 +24,18 @@ void Carlson_StateMachine(void);
 
 // Global Variables
 volatile char slow_input_down;
-
+extern char display_line[4][11];
+extern char *display[4];
+unsigned char display_mode;
+extern volatile unsigned char display_changed;
+extern volatile unsigned char update_display;
+extern volatile unsigned int update_display_count;
 extern volatile unsigned int Time_Sequence;
 extern volatile char one_time;
 unsigned int test_value;
 char chosen_direction;
 char change;
 
-unsigned int wheel_move;
-char forward;
 
 // void main(void){
 void main(void)
@@ -53,7 +56,9 @@ void main(void)
   Init_Clocks();     // Initialize Clock System
   Init_Conditions(); // Initialize Variables and Initial Conditions
   Init_Timers();     // Initialize Timers
+  Init_Display();
   Init_LCD();        // Initialize LCD
+  Display_Text();
                      // P2OUT &= ~RESET_LCD;
 
   //------------------------------------------------------------------------------
@@ -73,46 +78,46 @@ void Carlson_StateMachine(void)
 {
   switch (Time_Sequence)
   {
-  case 250: //
+  case TIME_SEQ_STATE_1: //
     if (one_time)
     {
       Init_LEDs();
       lcd_BIG_mid();
-      display_changed = 1;
-      one_time = 0;
+      display_changed = TRUE;
+      one_time = FALSE;
     }
-    Time_Sequence = 0; //
+    Time_Sequence = FALSE; //
     break;
-  case 200: //
+  case TIME_SEQ_STATE_2: //
     if (one_time)
     {
       //          P1OUT &= ~RED_LED;            // Change State of LED 4
       P6OUT |= GRN_LED; // Change State of LED 5
-      one_time = 0;
+      one_time = FALSE;
     }
     break;
-  case 150: //
+  case TIME_SEQ_STATE_3: //
     if (one_time)
     {
       P1OUT |= RED_LED;  // Change State of LED 4
       P6OUT &= ~GRN_LED; // Change State of LED 5
-      one_time = 0;
+      one_time = FALSE;
     }
     break;
-  case 100: //
+  case TIME_SEQ_STATE_4: //
     if (one_time)
     {
       //          lcd_4line();
       lcd_BIG_bot();
       P6OUT |= GRN_LED; // Change State of LED 5
-      display_changed = 1;
-      one_time = 0;
+      display_changed = TRUE;
+      one_time = FALSE;
     }
     break;
-  case 50: //
+  case TIME_SEQ_STATE_5: //
     if (one_time)
     {
-      one_time = 0;
+      one_time = FALSE;
     }
     break; //
   default:

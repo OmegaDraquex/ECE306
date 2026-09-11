@@ -10,9 +10,14 @@
 
 #include "Include/functions.h"
 #include "msp430.h"
+#include "Include/macros.h"
+#include "Include/ports.h"
+
+unsigned int wheel_move;
+char forward;
 
 void Init_Conditions(void)
 {
-  wheel_move = 0;
+  wheel_move = NO_MOVE;
   forward = TRUE;
 }

@@ -63,11 +63,18 @@
 // Port 3 Pins
 //------------------------------------------------------------------------------
 #define TEST_PROBE              (0x01) // P3.0 (J2 Pin 10)
-#define DAC_CNTL_2              (0x02) // P3.1 (J3 Pin 10)
+#define OA2O                    (0x02) // P3.1 (Pin 46 / J3 Pin 10 - OA2O)
+#define DAC_CNTL_2              (0x02) // P3.1 alias
+#define DAC_CNTL                (0x02) // P3.1 alias for ports.c
+
 #define OA2N                    (0x04) // P3.2 (J4 Pin 10 - OA2-)
 #define OA2P                    (0x08) // P3.3 (J4 Pin 9  - OA2+)
 #define SMCLK                   (0x10) // P3.4 (J1 Pin 8)
-#define DAC_CNTL_3              (0x20) // P3.5 (J3 Pin 9)
+
+#define OA3O                    (0x20) // P3.5 (Pin 37 / J3 Pin 9 - OA3O)
+#define DAC_CNTL_3              (0x20) // P3.5 alias
+#define DAC_CNTL1               (0x20) // P3.5 alias for ports.c
+
 #define IOT_LINK_CPU            (0x40) // P3.6 (J1 Pin 5)
 #define IOT_EN_CPU              (0x80) // P3.7 (J4 Pin 7)
 

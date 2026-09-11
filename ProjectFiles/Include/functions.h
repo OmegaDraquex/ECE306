@@ -40,6 +40,8 @@ void Init_LCD(void);
 void lcd_clear(void);
 void lcd_putc(char c);
 void lcd_puts(char *s);
+void Init_Display(void);
+void Display_Text(void);
 
 void lcd_power_on(void);
 void lcd_write_line1(void);

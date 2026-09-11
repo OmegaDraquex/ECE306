@@ -10,6 +10,7 @@
 
 #ifndef MACROS_H
 #define MACROS_H
+#include "Include/ports.h"
 
 #define ALWAYS (1)
 #define RESET_STATE (0)
@@ -19,6 +20,18 @@
 #define TRUE (0x01)       //
 #define MCLK_FREQ_MHZ (8) // MCLK = 8MHz
 #define CLEAR_REGISTER (0X0000)
+#define NO_MOVE (0)
+#define BLANK_SPACE      (' ')  // Space character to clear display garbage
+#define MAX_CHARS        (11)   // Total buffer size per line including null terminator
+#define LAST_CHAR_INDEX  (10)   // Array index for the null terminator
+
+// Carslon State Machine
+#define TIME_SEQ_STATE_1 (250)
+#define TIME_SEQ_STATE_2 (200)
+#define TIME_SEQ_STATE_3 (150)
+#define TIME_SEQ_STATE_4 (100)
+#define TIME_SEQ_STATE_5 (50)
+//
 //------------------------------------------------------------------------------
 // Register State & Configuration Macros (ports.c)
 //------------------------------------------------------------------------------
@@ -34,23 +47,23 @@
 #define P1SEL1_INIT             (A1_SEEED | V_DETECT_L | V_DETECT_R | A4_SEEED | V_THUMB)
 #define P1REN_INIT              (PxREN_DISABLE_ALL)
 
-// Port 2 Register Configurations
-#define P2OUT_INIT              (RESET_LCD | SW2)
-#define P2DIR_INIT              (RESET_LCD | CHECK_BAT | IR_LED | IOT_RUN_CPU | DAC_ENB | LFXOUT)
+// Port 2 Register Configurations (RESET_LCD moved to Port 4)
+#define P2OUT_INIT              (SW2)
+#define P2DIR_INIT              (CHECK_BAT | IR_LED | IOT_RUN_CPU | DAC_ENB | LFXOUT)
 #define P2SEL0_INIT             (PxSEL_GPIO_ALL)
 #define P2SEL1_INIT             (LFXOUT | LFXIN)
 #define P2REN_INIT              (SW2)
 
-// Port 3 Register Configurations
+// Port 3 Register Configurations (Added DAC_CNTL1 / DAC_CNTL_3)
 #define P3OUT_INIT              (PxOUT_INIT_LOW)
-#define P3DIR_INIT              (TEST_PROBE | OA2O | SMCLK | DAC_CNTL | IOT_LINK_CPU | IOT_EN_CPU)
+#define P3DIR_INIT              (TEST_PROBE | OA2O | SMCLK | DAC_CNTL | DAC_CNTL1 | IOT_LINK_CPU | IOT_EN_CPU)
 #define P3SEL0_INIT             (TEST_PROBE | OA2O | OA2N | OA2P | SMCLK | DAC_CNTL)
 #define P3SEL1_INIT             (OA2O | OA2N | OA2P | DAC_CNTL)
 #define P3REN_INIT              (PxREN_DISABLE_ALL)
 
-// Port 4 Register Configurations
-#define P4OUT_INIT              (SW1 | UCB1_CS_LCD)
-#define P4DIR_INIT              (DAC_CNTL1 | UCA1TXD | UCB1_CS_LCD | UCB1CLK | UCB1SIMO)
+// Port 4 Register Configurations (Added RESET_LCD, Removed DAC_CNTL1)
+#define P4OUT_INIT              (RESET_LCD | SW1 | UCB1_CS_LCD)
+#define P4DIR_INIT              (RESET_LCD | UCA1TXD | UCB1_CS_LCD | UCB1CLK | UCB1SIMO)
 #define P4SEL0_INIT             (UCA1RXD | UCA1TXD | UCB1CLK | UCB1SIMO | UCB1SOMI)
 #define P4SEL1_INIT             (PxSEL_GPIO_ALL)
 #define P4REN_INIT              (SW1)
@@ -63,7 +76,7 @@
 #define P5REN_INIT              (PxREN_DISABLE_ALL)
 
 // Port 6 Register Configurations
-#define P6OUT_INIT              (PxOUT_INIT_LOW)
+#define P6OUT_INIT              (LCD_BACKLITE)
 #define P6DIR_INIT              (LCD_BACKLITE | R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE | P6_5 | GRN_LED)
 #define P6SEL0_INIT             (PxSEL_GPIO_ALL)
 #define P6SEL1_INIT             (PxSEL_GPIO_ALL)
