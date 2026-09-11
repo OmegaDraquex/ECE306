@@ -1,8 +1,16 @@
+//==============================================================================
+// File Name:    Display.c
+// Description:  
+//
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
 #include "Include/macros.h"
 #include "Include/LCD.h"
+#include "Include/functions.h"
 
-void Display_Process(void);
-void Display_Text(void);
 
 extern char display_line[4][11];
 extern char *display[4];

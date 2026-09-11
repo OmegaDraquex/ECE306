@@ -1,18 +1,19 @@
-//------------------------------------------------------------------------------
+//==============================================================================
+// File Name:    system.c
+// Description:  
 //
-//  Description: This file contains the System Configurations
-//
-//  Jim Carlson
-//  Jan 2016
-//  Built with IAR Embedded Workbench Version: V7.3.1.3987 (6.40.1)
-//------------------------------------------------------------------------------
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
+
 
 //------------------------------------------------------------------------------
 #include  "Include/functions.h"
 #include  "msp430.h"
 #include  "Include/macros.h"
 
-void enable_interrupts(void);
 
 //------------------------------------------------------------------------------
 // System Configurations

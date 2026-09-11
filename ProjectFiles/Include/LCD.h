@@ -1,6 +1,13 @@
-//------------------------------------------------------------------------------
-// Macro Configurations for the LCD
-//------------------------------------------------------------------------------
+//==============================================================================
+// File Name:    LCD.h
+// Description:  Macro Configurations for LCD
+//
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
+
 // LCD
 void enable_display_update(void);
 void update_string(char *string_data, int string);

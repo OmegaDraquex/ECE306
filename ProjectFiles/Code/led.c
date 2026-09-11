@@ -1,8 +1,17 @@
+//==============================================================================
+// File Name:    led.c
+// Description:  
+//
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
 #include "Include/LCD.h"
 #include "Include/macros.h"
 #include "msp430.h"
+#include "Include/functions.h"
 
-void Init_LEDs(void);
 void Init_LEDs(void)
 {
   //------------------------------------------------------------------------------

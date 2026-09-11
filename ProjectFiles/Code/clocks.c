@@ -1,19 +1,19 @@
-// ------------------------------------------------------------------------------
+//==============================================================================
+// File Name:    clocks.c
+// Description:  
 //
-//  Description: This file contains the Clock Initialization
-//
-//  Jim Carlson
-//  Jan 2021
-//  Built with IAR Embedded Workbench Version: V7.12.1
-// ------------------------------------------------------------------------------
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
 #include  "Include/functions.h"
 #include  "msp430.h"
 #include  "Include/macros.h"
 
-// MACROS========================================================================
 
-void Init_Clocks(void);
-void Software_Trim(void);
+
+
 
 void Init_Clocks(void){
 // -----------------------------------------------------------------------------

@@ -1,3 +1,13 @@
+//==============================================================================
+// File Name:    macros.h
+// Description:  
+//
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
+
 #ifndef MACROS_H
 #define MACROS_H
 
@@ -9,5 +19,54 @@
 #define TRUE (0x01)       //
 #define MCLK_FREQ_MHZ (8) // MCLK = 8MHz
 #define CLEAR_REGISTER (0X0000)
+//------------------------------------------------------------------------------
+// Register State & Configuration Macros (ports.c)
+//------------------------------------------------------------------------------
+#define PxOUT_INIT_LOW          (0x00)
+#define PxDIR_INPUT_ALL         (0x00)
+#define PxREN_DISABLE_ALL       (0x00)
+#define PxSEL_GPIO_ALL          (0x00)
+
+// Port 1 Register Configurations
+#define P1OUT_INIT              (PxOUT_INIT_LOW)
+#define P1DIR_INIT              (RED_LED | UCA0TXD)
+#define P1SEL0_INIT             (A1_SEEED | V_DETECT_L | V_DETECT_R | A4_SEEED | V_THUMB | UCA0RXD | UCA0TXD)
+#define P1SEL1_INIT             (A1_SEEED | V_DETECT_L | V_DETECT_R | A4_SEEED | V_THUMB)
+#define P1REN_INIT              (PxREN_DISABLE_ALL)
+
+// Port 2 Register Configurations
+#define P2OUT_INIT              (RESET_LCD | SW2)
+#define P2DIR_INIT              (RESET_LCD | CHECK_BAT | IR_LED | IOT_RUN_CPU | DAC_ENB | LFXOUT)
+#define P2SEL0_INIT             (PxSEL_GPIO_ALL)
+#define P2SEL1_INIT             (LFXOUT | LFXIN)
+#define P2REN_INIT              (SW2)
+
+// Port 3 Register Configurations
+#define P3OUT_INIT              (PxOUT_INIT_LOW)
+#define P3DIR_INIT              (TEST_PROBE | OA2O | SMCLK | DAC_CNTL | IOT_LINK_CPU | IOT_EN_CPU)
+#define P3SEL0_INIT             (TEST_PROBE | OA2O | OA2N | OA2P | SMCLK | DAC_CNTL)
+#define P3SEL1_INIT             (OA2O | OA2N | OA2P | DAC_CNTL)
+#define P3REN_INIT              (PxREN_DISABLE_ALL)
+
+// Port 4 Register Configurations
+#define P4OUT_INIT              (SW1 | UCB1_CS_LCD)
+#define P4DIR_INIT              (DAC_CNTL1 | UCA1TXD | UCB1_CS_LCD | UCB1CLK | UCB1SIMO)
+#define P4SEL0_INIT             (UCA1RXD | UCA1TXD | UCB1CLK | UCB1SIMO | UCB1SOMI)
+#define P4SEL1_INIT             (PxSEL_GPIO_ALL)
+#define P4REN_INIT              (SW1)
+
+// Port 5 Register Configurations
+#define P5OUT_INIT              (PxOUT_INIT_LOW)
+#define P5DIR_INIT              (IOT_BOOT_CPU)
+#define P5SEL0_INIT             (V_BAT | V_5_0 | V_DAC | V_3_3)
+#define P5SEL1_INIT             (V_BAT | V_5_0 | V_DAC | V_3_3)
+#define P5REN_INIT              (PxREN_DISABLE_ALL)
+
+// Port 6 Register Configurations
+#define P6OUT_INIT              (PxOUT_INIT_LOW)
+#define P6DIR_INIT              (LCD_BACKLITE | R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE | P6_5 | GRN_LED)
+#define P6SEL0_INIT             (PxSEL_GPIO_ALL)
+#define P6SEL1_INIT             (PxSEL_GPIO_ALL)
+#define P6REN_INIT              (PxREN_DISABLE_ALL)
 
 #endif

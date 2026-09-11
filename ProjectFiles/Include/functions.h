@@ -1,11 +1,13 @@
-//******************************************************************************
+//==============================================================================
+// File Name:    functions.h
+// Description:  
 //
-//  Description: This file contains the Function prototypes
-//
-//  Jim Carlson
-//  Aug 2013
-//  Built with IAR Embedded Workbench Version: V4.10A/W32 (5.40.1)
-//******************************************************************************
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
+
 // Functions
 
 // Main
@@ -23,7 +25,7 @@ __interrupt void switch_interrupt(void);
 
 // Clocks
 void Init_Clocks(void);
-
+void Software_Trim(void);
 // LED Configurations
 void Init_LEDs(void);
 void IR_LED_control(char selection);

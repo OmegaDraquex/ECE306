@@ -1,11 +1,13 @@
-//------------------------------------------------------------------------------
+//==============================================================================
+// File Name:    main.c
+// Description:  
 //
-//  Description: This file contains the Main Routine - "While" Operating System
-//
-//  Jim Carlson
-//  Jan 2023
-//  Built with Code Composer Version: CCS12.4.0.00007_win64
-//------------------------------------------------------------------------------
+// Author:       Anthony Bianchi
+// Date:         September 2026
+// Built with:   Code Composer Studio v12+
+// Globals:      None
+//==============================================================================
+
 
 //------------------------------------------------------------------------------
 #include "msp430.h"
