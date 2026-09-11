@@ -42,7 +42,7 @@ void Display_Text(void)
   //  Place the contents of what you want on the display, in between the quotes
   // Limited to 10 characters per line
   strcpy(display_line[0], "   USCN   ");
-  strcpy(display_line[1], " KCAPFLOW ");
+  strcpy(display_line[1], "██████████");
   strcpy(display_line[2], "  603ECE  ");
   strcpy(display_line[3], "  O/I PG  ");
   display_changed = TRUE;
@@ -80,15 +80,15 @@ void Display_Process(void)
 //------------------------------------------------------------------------------
 void Init_Display(void)
 {
-  int i;
+  int col; // The column position
 
   // Start at RESET_STATE (0) and loop until MAX_CHARS (11)
-  for (i = RESET_STATE; i < MAX_CHARS; i++)
+  for (col = RESET_STATE; col < MAX_CHARS; col++)
   {
-    display_line[LINE_1][i] = BLANK_SPACE;
-    display_line[LINE_2][i] = BLANK_SPACE;
-    display_line[LINE_3][i] = BLANK_SPACE;
-    display_line[LINE_4][i] = BLANK_SPACE;
+    display_line[LINE_1][col] = BLANK_SPACE;
+    display_line[LINE_2][col] = BLANK_SPACE;
+    display_line[LINE_3][col] = BLANK_SPACE;
+    display_line[LINE_4][col] = BLANK_SPACE;
   }
 
   // Set the null terminator using LAST_CHAR_INDEX (10) and RESET_STATE (0)

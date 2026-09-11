@@ -32,6 +32,16 @@
 #define MAX_CHARS        (11)   // Total buffer size per line including null terminator
 #define LAST_CHAR_INDEX  (10)   // Array index for the null terminator
 
+
+// Display
+#define DISPLAY_LINES   (4)
+#define LINE_1          (0)
+#define LINE_2          (1)
+#define LINE_3          (2)
+#define LINE_4          (3)
+#define FIRST_CHAR      (0)
+
+
 // Carslon State Machine
 #define TIME_SEQ_STATE_1 (250)
 #define TIME_SEQ_STATE_2 (200)
