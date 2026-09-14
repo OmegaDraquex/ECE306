@@ -95,7 +95,7 @@ void Init_Port3(void)
 //------------------------------------------------------------------------------
 void Init_Port4(void)
 {
-  P4OUT  = P4OUT_INIT;
+  P4OUT  = P4OUT_INIT; //
   P4DIR  = P4DIR_INIT;
   P4SEL0 = P4SEL0_INIT;
   P4SEL1 = P4SEL1_INIT;
