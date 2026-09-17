@@ -140,3 +140,10 @@ void usleep10(unsigned int usec);
 void five_msec_sleep(unsigned int msec);
 void measure_delay(void);
 void out_control_words(void);
+
+// Motors
+void All_Motors_Off(void);
+void Forward(void);
+void Reverse(void);
+void Left(void);
+void Right(void);
