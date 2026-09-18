@@ -78,6 +78,7 @@ void main(void)
   Init_LCD();        // Initialize LCD
   Display_Text();
   Init_Conditions();
+ // Forward();
 
 
   //------------------------------------------------------------------------------
@@ -90,6 +91,7 @@ void main(void)
     Switches_Process();     // Check for switch state change
     Display_Process();      // Update Display
     P3OUT ^= TEST_PROBE;    // Change State of TEST_PROBE OFF
+    Forward();
   }
   //------------------------------------------------------------------------------
 }
