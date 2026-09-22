@@ -49,6 +49,22 @@
 #define TIME_SEQ_STATE_4 (100)
 #define TIME_SEQ_STATE_5 (50)
 //
+
+// STATES
+#define NONE    ('N')
+#define STRAIGHT ('L')
+#define CIRCLE  ('C')
+
+#define WAIT ('W')
+#define START ('S')
+#define RUN ('R')
+#define END ('E')
+
+#define WHEEL_COUNT_TIME (10)
+#define RIGHT_COUNT_TIME (7)
+#define LEFT_COUNT_TIME (8)
+#define TRAVEL_DISTANCE (2)
+#define WAITING2START (50)
 //------------------------------------------------------------------------------
 // Register State & Configuration Macros (ports.c)
 //------------------------------------------------------------------------------

@@ -43,7 +43,9 @@ extern volatile char one_time;
 unsigned int test_value;
 char chosen_direction;
 char change;
-
+unsigned int Last_Time_Sequence;
+unsigned int cycle_time;
+unsigned int time_change;
 
 //------------------------------------------------------------------------------
 // Function: main
@@ -91,7 +93,21 @@ void main(void)
     Switches_Process();     // Check for switch state change
     Display_Process();      // Update Display
     P3OUT ^= TEST_PROBE;    // Change State of TEST_PROBE OFF
-    Forward();
+    if (Last_Time_Sequence != Time_Sequence){
+      Last_Time_Sequence = Time_Sequence;
+      cycle_time++;
+      time_change = 1;
+    }
+    switch (event){
+      case STRAIGHT;
+        Run_Straight();
+        break;
+      case CIRCLE:
+        Run_Circle();
+        break;
+      default:
+        break;
+    }
   }
   //------------------------------------------------------------------------------
 }
