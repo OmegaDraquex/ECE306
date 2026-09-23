@@ -4,7 +4,9 @@
 
 extern volatile char event;
 extern volatile unsigned int Time_Sequence;
-
+#include <string.h>
+extern char display_line[4][11];
+extern volatile unsigned char display_changed;
 #define DEBOUNCE_TICKS (4)
 
 void Switches_Process(void)
@@ -16,7 +18,7 @@ void Switches_Process(void)
     static unsigned char sw2_stable = TRUE;
     static unsigned char sw1_count = 0;
     static unsigned char sw2_count = 0;
-
+    static char selected_shape = CIRCLE;
     unsigned char sw1_sample;
     unsigned char sw2_sample;
 
@@ -55,7 +57,18 @@ void Switches_Process(void)
         sw1_stable = sw1_sample;
 
         if (sw1_stable == FALSE) {
-            event = STRAIGHT;
+            // Cycle the selection and update the LCD
+            if(selected_shape == CIRCLE) {
+                selected_shape = FIGURE8;
+                strcpy(display_line[0], "SEL: FIG 8");
+            } else if (selected_shape == FIGURE8) {
+                selected_shape = TRIANGLE;
+                strcpy(display_line[0], "SEL: TRI  ");
+            } else {
+                selected_shape = CIRCLE;
+                strcpy(display_line[0], "SEL: CIRC ");
+            }
+            display_changed = TRUE;
         }
     }
 
@@ -76,7 +89,7 @@ void Switches_Process(void)
         sw2_stable = sw2_sample;
 
         if (sw2_stable == FALSE) {
-            event = CIRCLE;
+            event = selected_shape;
         }
     }
 }

@@ -17,6 +17,10 @@
 #include "Include/macros.h"
 #include "msp430.h"
 #include "Include/functions.h"
+#include <string.h>
+
+extern char display_line[4][11];
+extern volatile unsigned char display_changed;
 
 
 //------------------------------------------------------------------------------
@@ -59,28 +63,11 @@ void Right(void){
     All_Motors_Off();
     P6OUT |= (R_REVERSE | L_FORWARD);
 }
-void Run_Straight(void){
-    switch(state){
-        case WAIT:
-            wait_case();
-            break;
-        case START:
-            start_case();
-            break;
-        case RUN:
-            run_case();
-            break;
-        case END:
-            end_case();
-            break;
-        default:
-            break;
-    }
-}
-
 void Run_Circle(void){
     switch(state){
         case WAIT:
+            strcpy(display_line[0], "CIRCLE    "); // Display shape name
+            display_changed = TRUE;
             wait_case();
             break;
         case START:
@@ -89,6 +76,7 @@ void Run_Circle(void){
         case RUN:
             if(time_change){
                 time_change = 0;
+                // Run 2 circles
                 if(segment_count <= (2 * CIRCLE_DISTANCE)){
                     if(right_motor_count++ >= RIGHT_COUNT_TIME_CIRCLE){
                         P6OUT &= ~R_FORWARD;
@@ -102,13 +90,15 @@ void Run_Circle(void){
                         left_motor_count = 0;
                         segment_count++;
                         Forward_Move();
-                 }
-                }else{
-                    state = END;
                     }
+                } else {
+                    state = END;
+                }
             }
             break;
         case END:
+            strcpy(display_line[0], "DONE      ");
+            display_changed = TRUE;
             end_case();
             break;
         default:
@@ -119,31 +109,108 @@ void Run_Circle(void){
 void Run_Figure8(void){
     switch(state){
         case WAIT:
+            strcpy(display_line[0], "FIGURE 8  "); // Display shape name
+            display_changed = TRUE;
             wait_case();
             break;
         case START:
             start_case();
             break;
         case RUN:
+            if(time_change){
+                time_change = 0;
+                // 2 Figure-8s = 4 total circles (Right, Left, Right, Left)
+                if(segment_count <= (4 * CIRCLE_DISTANCE)){
+                    int current_circle = segment_count / CIRCLE_DISTANCE;
+                    unsigned int r_target = RIGHT_COUNT_TIME_CIRCLE;
+                    unsigned int l_target = LEFT_COUNT_TIME_CIRCLE;
+
+                    // Swap the fast/slow wheel for alternate circles to reverse direction
+                    if(current_circle % 2 == 1){
+                        r_target = LEFT_COUNT_TIME_CIRCLE;
+                        l_target = RIGHT_COUNT_TIME_CIRCLE;
+                    }
+
+                    if(right_motor_count++ >= r_target){
+                        P6OUT &= ~R_FORWARD;
+                    }
+                    if(left_motor_count++ >= l_target){
+                        P6OUT &= ~L_FORWARD;
+                    }
+                    if(cycle_time >= WHEEL_COUNT_TIME){
+                        cycle_time = 0;
+                        right_motor_count = 0;
+                        left_motor_count = 0;
+                        segment_count++;
+                        Forward_Move();
+                    }
+                } else {
+                    state = END;
+                }
+            }
             break;
         case END:
+            strcpy(display_line[0], "DONE      ");
+            display_changed = TRUE;
             end_case();
             break;
         default:
             break;
     }
 }
+
 void Run_Triangle(void){
     switch(state){
         case WAIT:
+            strcpy(display_line[0], "TRIANGLE  "); // Display shape name
+            display_changed = TRUE;
             wait_case();
             break;
         case START:
             start_case();
             break;
         case RUN:
+            if(time_change){
+                time_change = 0;
+                // 2 Triangles = 6 straights and 6 turns total
+                unsigned int total_segments = 6 * (TRIANGLE_LEG + TRIANGLE_TURN);
+                
+                if(segment_count <= total_segments){
+                    unsigned int phase_count = segment_count % (TRIANGLE_LEG + TRIANGLE_TURN);
+                    unsigned int r_target, l_target;
+
+                    // Straight Leg Phase
+                    if (phase_count < TRIANGLE_LEG) {
+                        r_target = RIGHT_COUNT_TIME_TRIANGLE;
+                        l_target = LEFT_COUNT_TIME_TRIANGLE;
+                    } 
+                    // Pivot Turn Phase (Right wheel stops, Left wheel drives)
+                    else {
+                        r_target = 0; 
+                        l_target = LEFT_COUNT_TIME_TRIANGLE;
+                    }
+
+                    if(right_motor_count++ >= r_target){
+                        P6OUT &= ~R_FORWARD;
+                    }
+                    if(left_motor_count++ >= l_target){
+                        P6OUT &= ~L_FORWARD;
+                    }
+                    if(cycle_time >= WHEEL_COUNT_TIME){
+                        cycle_time = 0;
+                        right_motor_count = 0;
+                        left_motor_count = 0;
+                        segment_count++;
+                        Forward_Move();
+                    }
+                } else {
+                    state = END;
+                }
+            }
             break;
         case END:
+            strcpy(display_line[0], "DONE      ");
+            display_changed = TRUE;
             end_case();
             break;
         default:
