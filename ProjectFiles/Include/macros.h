@@ -54,17 +54,27 @@
 #define NONE    ('N')
 #define STRAIGHT ('L')
 #define CIRCLE  ('C')
+#define FIGURE8 ('F')
+#define TRIANGLE ('T')
 
 #define WAIT ('W')
 #define START ('S')
 #define RUN ('R')
 #define END ('E')
 
-#define WHEEL_COUNT_TIME (10)
-#define RIGHT_COUNT_TIME (7)
-#define LEFT_COUNT_TIME (8)
+
+#define WHEEL_COUNT_TIME (10) // total period
+#define RIGHT_COUNT_TIME (7) // x/10 power for going straight
+#define LEFT_COUNT_TIME (8) // x/10 power for going straight
+#define RIGHT_COUNT_TIME_CIRCLE (5) // x/10 power for going in a circle
+#define LEFT_COUNT_TIME_CIRCLE (8) // x/10 power for going in a circle
+#define RIGHT_COUNT_TIME_TRIANGLE (7) // x/10 power for going in a triangle
+#define LEFT_COUNT_TIME_TRIANGLE (8) // x/10 power for going in a triangle
 #define TRAVEL_DISTANCE (2)
 #define WAITING2START (50)
+#define CIRCLE_DISTANCE (100)
+#define TRIANGLE_LEG    (30)
+#define TRIANGLE_TURN   (15)
 //------------------------------------------------------------------------------
 // Register State & Configuration Macros (ports.c)
 //------------------------------------------------------------------------------

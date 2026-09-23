@@ -127,9 +127,9 @@ void Init_Port5(void)
 //------------------------------------------------------------------------------
 void Init_Port6(void)
 {
-  P6OUT  = P6OUT_INIT;
-  P6DIR  = P6DIR_INIT;
-  P6SEL0 = P6SEL0_INIT;
-  P6SEL1 = P6SEL1_INIT;
-  P6REN  = P6REN_INIT;
+  P6OUT  |= P6OUT_INIT;
+  P6DIR  |= P6DIR_INIT;
+  P6SEL0 |= P6SEL0_INIT;
+  P6SEL1 |= P6SEL1_INIT;
+  P6REN  |= P6REN_INIT;
 }

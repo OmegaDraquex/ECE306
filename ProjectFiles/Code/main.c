@@ -44,9 +44,17 @@ unsigned int test_value;
 char chosen_direction;
 char change;
 unsigned int Last_Time_Sequence;
+
+volatile char state;
+volatile char event;
 unsigned int cycle_time;
 unsigned int time_change;
-
+unsigned int delay_start = 0;
+unsigned int segment_count = 0;
+unsigned int right_motor_count = 0;
+unsigned int left_motor_count = 0;
+volatile char state = WAIT;
+volatile char event = NONE;
 //------------------------------------------------------------------------------
 // Function: main
 // Description: Starts the embedded application, initializes the hardware and
@@ -79,8 +87,6 @@ void main(void)
   Init_SPI_B1();
   Init_LCD();        // Initialize LCD
   Display_Text();
-  Init_Conditions();
- // Forward();
 
 
   //------------------------------------------------------------------------------
@@ -89,25 +95,13 @@ void main(void)
   while (ALWAYS)
   {                         // Can the Operating system run
     P6OUT |= LCD_BACKLITE;
-    Carlson_StateMachine(); // Run a Time Based State Machine
-    Switches_Process();     // Check for switch state change
+ //   Carlson_StateMachine(); // Run a Time Based State Machine
     Display_Process();      // Update Display
     P3OUT ^= TEST_PROBE;    // Change State of TEST_PROBE OFF
-    if (Last_Time_Sequence != Time_Sequence){
-      Last_Time_Sequence = Time_Sequence;
-      cycle_time++;
-      time_change = 1;
-    }
-    switch (event){
-      case STRAIGHT;
-        Run_Straight();
-        break;
-      case CIRCLE:
-        Run_Circle();
-        break;
-      default:
-        break;
-    }
+    pseudo_clock();          // Increment the pseudo clock for timing
+    Switches_Process();     // Check for switch state change
+    switch_state_machine();    // Run the switch state machine to control motors
+    
   }
   //------------------------------------------------------------------------------
 }

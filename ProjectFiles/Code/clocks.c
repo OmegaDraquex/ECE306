@@ -18,7 +18,10 @@
 #include  "Include/functions.h"
 #include  "msp430.h"
 #include  "Include/macros.h"
-
+extern volatile unsigned int Time_Sequence;
+extern unsigned int Last_Time_Sequence;
+extern unsigned int cycle_time;
+extern unsigned int time_change;
 
 
 
@@ -136,3 +139,12 @@ void Software_Trim(void){
   while(CSCTL7 & (FLLUNLOCK0 | FLLUNLOCK1));// Poll until FLL is locked
 }
 
+
+
+void pseudo_clock(void){
+      if (Last_Time_Sequence != Time_Sequence){
+        Last_Time_Sequence = Time_Sequence;
+        cycle_time++;
+        time_change = 1;
+    }
+}

@@ -147,3 +147,37 @@ void Forward(void);
 void Reverse(void);
 void Left(void);
 void Right(void);
+void Forward_On(void);
+void Forward_Off(void);
+void Reverse_On(void);
+void Reverse_Off(void);
+void Left_On(void);
+void Left_Off(void);
+void Right_On(void);
+void Right_Off(void);
+
+// Motors
+void All_Motors_Off(void);
+void Forward(void);
+void Reverse(void);
+void Left(void);
+void Right(void);
+
+// Motor State Machine Functions
+void Run_Straight(void);
+void Run_Circle(void);
+void Run_Figure8(void);
+void Run_Triangle(void);
+
+void wait_case(void);
+void start_case(void);
+void run_case(void);
+void end_case(void);
+
+void Forward_Move(void);
+void Forward_On(void);
+void Forward_Off(void);
+
+void Switches_Process(void);
+void pseudo_clock(void);
+void switch_state_machine(void);
