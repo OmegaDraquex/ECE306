@@ -32,7 +32,7 @@ void Init_Ports(void)
 {
   Init_Port1();
   Init_Port2();
-  Init_Port3();
+  Init_Port3(USE_GPIO);
   Init_Port4();
   Init_Port5();
   Init_Port6();
@@ -77,14 +77,31 @@ void Init_Port2(void)
 // Parameters: None
 // Returns: None
 //------------------------------------------------------------------------------
-void Init_Port3(void)
+void Init_Port3(char smclk_select)
 {
   P3OUT  = P3OUT_INIT;
   P3DIR  = P3DIR_INIT;
-  P3SEL0 = P3SEL0_INIT;
-  P3SEL1 = P3SEL1_INIT;
+
+  // HW 5: Configure P3.4 based on passed argument
+  if (smclk_select == USE_SMCLK) {
+      // Set P3.4 to output SMCLK 
+      P3SEL0 |= SMCLK;
+      P3SEL1 &= ~SMCLK;
+  } 
+  else if (smclk_select == USE_GPIO) {
+      // Revert P3.4 to standard GPIO
+      P3SEL0 &= ~SMCLK;
+      P3SEL1 &= ~SMCLK;
+  }
+  else {
+      // Fallback default to GPIO configuration
+      P3SEL0 &= ~SMCLK;
+      P3SEL1 &= ~SMCLK;
+  }
+  
   P3REN  = P3REN_INIT;
 }
+
 
 //------------------------------------------------------------------------------
 // Function: Init_Port4

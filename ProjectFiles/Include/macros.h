@@ -31,7 +31,16 @@
 #define BLANK_SPACE      (' ')  // Space character to clear display garbage
 #define MAX_CHARS        (11)   // Total buffer size per line including null terminator
 #define LAST_CHAR_INDEX  (10)   // Array index for the null terminator
+#define FALSE (0x00)
 
+// --- HW 5 Additions ---
+#define USE_GPIO  (0x00)
+#define USE_SMCLK (0x01)
+// ----------------------
+
+#define MCLK_FREQ_MHZ (8) // MCLK = 8MHz
+#define CLEAR_REGISTER (0X0000)
+#define NO_MOVE (0)
 
 // Display
 #define DISPLAY_LINES   (4)

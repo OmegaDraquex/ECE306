@@ -25,52 +25,35 @@ extern unsigned int time_change;
 
 
 
-
 void Init_Clocks(void){
-// -----------------------------------------------------------------------------
-// Clock Configurtaions
-// This is the clock initialization for the program.
-// Initial clock configuration, runs immediately after port configuration.
-// Disables 1ms watchdog timer,
-// Configure MCLK for 8MHz and XT1 sourcing ACLK and FLLREF.
-//
-// Description: Configure ACLK = 32768Hz,
-//                        MCLK = DCO + XT1CLK REF = 8MHz,
-//                        SMCLK = MCLK/2 = 4MHz.
-// Toggle LED to indicate that the program is running.
-//
-// -----------------------------------------------------------------------------
   WDTCTL = WDTPW | WDTHOLD;  // Disable watchdog
 
   do{
-    CSCTL7 &= ~XT1OFFG;      // Clear XT1 fault flag
-    CSCTL7 &= ~DCOFFG;       // Clear DCO fault flag
+    CSCTL7 &= ~XT1OFFG;      
+    CSCTL7 &= ~DCOFFG;       
     SFRIFG1 &= ~OFIFG;
-  } while (SFRIFG1 & OFIFG); // Test oscillator fault flag
-  __bis_SR_register(SCG0);   // disable FLL
+  } while (SFRIFG1 & OFIFG); 
+  __bis_SR_register(SCG0);   
 
   CSCTL1 = DCOFTRIMEN_1;
   CSCTL1 |= DCOFTRIM0;
-  CSCTL1 |= DCOFTRIM1;       // DCOFTRIM=3
+  CSCTL1 |= DCOFTRIM1;       
   CSCTL1 |= DCORSEL_3;       // DCO Range = 8MHz
 
   CSCTL2 = FLLD_0 + 243;     // DCODIV = 8MHz
 
-  CSCTL3 |= SELREF__XT1CLK;  // Set XT1CLK as FLL reference source
+  CSCTL3 |= SELREF__XT1CLK;  
   __delay_cycles(3);
-  __bic_SR_register(SCG0);   // enable FLL
-  Software_Trim();           // Software Trim to get the best DCOFTRIM value
+  __bic_SR_register(SCG0);   
+  Software_Trim();           
 
-  CSCTL4 = SELA__XT1CLK;     // Set ACLK = XT1CLK = 32768Hz
-  CSCTL4 |= SELMS__DCOCLKDIV;// DCOCLK = MCLK and SMCLK source
+  CSCTL4 = SELA__XT1CLK;     
+  CSCTL4 |= SELMS__DCOCLKDIV;
 
-//  CSCTL5 |= DIVM__4;         // MCLK = DCOCLK / 4  = 2MHZ,
-//  CSCTL5 |= DIVS__4;         // SMCLK = MCLK / 4 = 500KHz
-  CSCTL5 |= DIVM__1;        // MCLK = DCOCLK = 8MHZ,
-  CSCTL5 |= DIVS__1;        // SMCLK = MCLK = 8MHz
+  // HW 5: Modified to achieve 500KHz SMCLK
+  CSCTL5 = DIVM__2 | DIVS__8; // MCLK = 4MHz, SMCLK = 500KHz
 
-  PM5CTL0 &= ~LOCKLPM5;      // Disable the GPIO power-on default high-impedance mode
-                             // to activate previously configured port settings
+  PM5CTL0 &= ~LOCKLPM5;      
 }
 
 //------------------------------------------------------------------------------

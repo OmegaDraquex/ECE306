@@ -79,7 +79,7 @@ void Menu_Process(void);
 void Init_Ports(void);
 void Init_Port1(void);
 void Init_Port2(void);
-void Init_Port3(void);
+void Init_Port3(char smclk_select);
 void Init_Port4(void);
 void Init_Port5(void);
 void Init_Port6(void);
