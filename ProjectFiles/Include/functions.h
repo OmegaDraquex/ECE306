@@ -8,15 +8,8 @@
 // Globals:      None
 //==============================================================================
 
-//------------------------------------------------------------------------------
-// Useful definitions
-//------------------------------------------------------------------------------
-// Most commonly used startup and control entry points: Init_Ports(),
-// Init_Clocks(), Init_Conditions(), Init_Display(), Display_Process(),
-// Init_LEDs(), and the interrupt and switch handlers used by the main loop.
-//------------------------------------------------------------------------------
-
-// Functions
+#ifndef FUNCTIONS_H_
+#define FUNCTIONS_H_
 
 // Main
 void main(void);
@@ -29,11 +22,10 @@ void enable_interrupts(void);
 __interrupt void Timer0_B0_ISR(void);
 __interrupt void switch_interrupt(void);
 
-// Analog to Digital Converter
-
 // Clocks
 void Init_Clocks(void);
 void Software_Trim(void);
+
 // LED Configurations
 void Init_LEDs(void);
 void IR_LED_control(char selection);
@@ -54,12 +46,9 @@ void Display_Text(void);
 void lcd_power_on(void);
 void lcd_write_line1(void);
 void lcd_write_line2(void);
-// void lcd_draw_time_page(void);
-// void lcd_power_off(void);
+void lcd_write_line3(void);
 void lcd_enter_sleep(void);
 void lcd_exit_sleep(void);
-// void lcd_write(unsigned char c);
-// void out_lcd(unsigned char c);
 
 void Write_LCD_Ins(char instruction);
 void Write_LCD_Data(char data);
@@ -78,13 +67,7 @@ void lcd_120(void);
 void lcd_4line(void);
 void lcd_out(char *s, char line, char position);
 void lcd_rotate(char view);
-
-// void lcd_write(char data, char command);
 void lcd_write(unsigned char c);
-void lcd_write_line1(void);
-void lcd_write_line2(void);
-void lcd_write_line3(void);
-
 void lcd_command(char data);
 void LCD_test(void);
 void LCD_iot_meassage_print(int nema_index);
@@ -96,7 +79,6 @@ void Menu_Process(void);
 void Init_Ports(void);
 void Init_Port1(void);
 void Init_Port2(void);
-// void Init_Port3(char smclk);
 void Init_Port3(void);
 void Init_Port4(void);
 void Init_Port5(void);
@@ -127,41 +109,28 @@ void Switch1_Process(void);
 void Switch2_Process(void);
 void menu_act(void);
 void menu_select(void);
+void switch_state_machine(void);
 
-// Timers
+// Timers & Timing
 void Init_Timers(void);
 void Init_Timer_B0(void);
 void Init_Timer_B1(void);
 void Init_Timer_B2(void);
 void Init_Timer_B3(void);
-
 void usleep(unsigned int usec);
 void usleep10(unsigned int usec);
 void five_msec_sleep(unsigned int msec);
 void measure_delay(void);
 void out_control_words(void);
+void pseudo_clock(void);
 
-// Motors
+// Motors (Hardware PWM & Safe Direction Setters)
+void Init_Motors_PWM(void);
 void All_Motors_Off(void);
-void Forward(void);
-void Reverse(void);
-void Left(void);
-void Right(void);
-void Forward_On(void);
-void Forward_Off(void);
-void Reverse_On(void);
-void Reverse_Off(void);
-void Left_On(void);
-void Left_Off(void);
-void Right_On(void);
-void Right_Off(void);
-
-// Motors
-void All_Motors_Off(void);
-void Forward(void);
-void Reverse(void);
-void Left(void);
-void Right(void);
+void Set_Right_Motor_Forward(unsigned int speed);
+void Set_Left_Motor_Forward(unsigned int speed);
+void Set_Right_Motor_Reverse(unsigned int speed);
+void Set_Left_Motor_Reverse(unsigned int speed);
 
 // Motor State Machine Functions
 void Run_Straight(void);
@@ -173,11 +142,8 @@ void wait_case(void);
 void start_case(void);
 void run_case(void);
 void end_case(void);
+void Run_Straight_Accel(void);
+void Run_Wheel_Test(void);
 
-void Forward_Move(void);
-void Forward_On(void);
-void Forward_Off(void);
 
-void Switches_Process(void);
-void pseudo_clock(void);
-void switch_state_machine(void);
+#endif /* FUNCTIONS_H_ */

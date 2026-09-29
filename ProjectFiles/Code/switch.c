@@ -2,6 +2,7 @@
 #include "msp430.h"
 #include "Include/functions.h"
 
+extern volatile char state;
 extern volatile char event;
 extern volatile unsigned int Time_Sequence;
 #include <string.h>
@@ -64,6 +65,13 @@ void Switches_Process(void)
             } else if (selected_shape == FIGURE8) {
                 selected_shape = TRIANGLE;
                 strcpy(display_line[0], "SEL: TRI  ");
+            } else if (selected_shape == TRIANGLE) {
+                selected_shape = STRAIGHT_TEST;
+                strcpy(display_line[0], "SEL: RAMP ");
+            }  else if (selected_shape == STRAIGHT_TEST) {
+                selected_shape = WHEEL_TEST;
+                strcpy(display_line[0], "SEL: L/R  "); // Menu label for Wheel Test
+
             } else {
                 selected_shape = CIRCLE;
                 strcpy(display_line[0], "SEL: CIRC ");
@@ -107,6 +115,12 @@ void switch_state_machine(void){
         break;
       case TRIANGLE:
         Run_Triangle();
+        break;
+      case STRAIGHT_TEST:
+        Run_Straight_Accel();
+        break;
+      case WHEEL_TEST:
+        Run_Wheel_Test();
         break;
       default:
         break;

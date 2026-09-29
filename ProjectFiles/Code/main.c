@@ -45,16 +45,15 @@ char chosen_direction;
 char change;
 unsigned int Last_Time_Sequence;
 
-volatile char state;
-volatile char event;
-unsigned int cycle_time;
-unsigned int time_change;
+unsigned int cycle_time = 0;
+unsigned int time_change = 0;
 unsigned int delay_start = 0;
 unsigned int segment_count = 0;
 unsigned int right_motor_count = 0;
 unsigned int left_motor_count = 0;
 volatile char state = WAIT;
 volatile char event = NONE;
+
 //------------------------------------------------------------------------------
 // Function: main
 // Description: Starts the embedded application, initializes the hardware and
@@ -64,7 +63,6 @@ volatile char event = NONE;
 // Parameters: None
 // Returns: None
 //------------------------------------------------------------------------------
-// void main(void){
 void main(void)
 {
   //    WDTCTL = WDTPW | WDTHOLD;   // stop watchdog timer
@@ -87,6 +85,8 @@ void main(void)
   Init_SPI_B1();
   Init_LCD();        // Initialize LCD
   Display_Text();
+  All_Motors_Off();
+  Init_Motors_PWM();
 
 
   //------------------------------------------------------------------------------

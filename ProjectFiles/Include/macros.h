@@ -56,25 +56,44 @@
 #define CIRCLE  ('C')
 #define FIGURE8 ('F')
 #define TRIANGLE ('T')
-
+#define STRAIGHT_TEST ('A')
+#define WHEEL_TEST ('P')
 #define WAIT ('W')
 #define START ('S')
 #define RUN ('R')
 #define END ('E')
 
+#define PWM_PERIOD                (1000)
+#define WHEEL_COUNT_TIME          (10)
 
-#define WHEEL_COUNT_TIME (10) // total period
-#define RIGHT_COUNT_TIME (7) // x/10 power for going straight
-#define LEFT_COUNT_TIME (8) // x/10 power for going straight
-#define RIGHT_COUNT_TIME_CIRCLE (5) // x/10 power for going in a circle
-#define LEFT_COUNT_TIME_CIRCLE (8) // x/10 power for going in a circle
-#define RIGHT_COUNT_TIME_TRIANGLE (7) // x/10 power for going in a triangle
-#define LEFT_COUNT_TIME_TRIANGLE (8) // x/10 power for going in a triangle
-#define TRAVEL_DISTANCE (2)
-#define WAITING2START (50)
-#define CIRCLE_DISTANCE (100)
-#define TRIANGLE_LEG    (30)
-#define TRIANGLE_TURN   (15)
+// --- Straight Calibration ---
+// Scaled above 550 ground breakout threshold with 1.2x left-side bias compensation
+#define RIGHT_PWM_STRAIGHT        (620)
+#define LEFT_PWM_STRAIGHT         (620)
+#define TRAVEL_DISTANCE           (33)
+
+// --- Circle & Figure-8 ---
+// Right wheel at ground friction floor (550), Left wheel near ceiling (950) for maximum differential curvature
+#define RIGHT_PWM_CIRCLE          (525)
+#define LEFT_PWM_CIRCLE           (950)
+#define CIRCLE_DISTANCE           (119)
+
+// --- Triangle ---
+// Scaled for increased linear velocity and pivot turn speed at 1.2x bias ratio
+#define RIGHT_PWM_TRIANGLE        (620)
+#define LEFT_PWM_TRIANGLE         (620)
+#define RIGHT_PWM_TRIANGLE_TURN   (0)
+#define TRIANGLE_LEG              (38)
+#define TRIANGLE_TURN             (52)
+
+#define WAITING2START             (50)
+
+// --- Acceleration / Diagnostics ---
+#define ACCEL_SPEED_START         (550)
+#define ACCEL_SPEED_MAX           (950)
+#define ACCEL_SPEED_STEP          (50)
+#define ACCEL_STEP_TIME           (20)
+
 //------------------------------------------------------------------------------
 // Register State & Configuration Macros (ports.c)
 //------------------------------------------------------------------------------
@@ -121,7 +140,7 @@
 // Port 6 Register Configurations
 #define P6OUT_INIT              (PxOUT_INIT_LOW)
 #define P6DIR_INIT              (L_FORWARD | R_FORWARD | L_REVERSE | R_REVERSE | LCD_BACKLITE | P6_5 | GRN_LED)
-#define P6SEL0_INIT             (PxSEL_GPIO_ALL)
+#define P6SEL0_INIT             (R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE)
 #define P6SEL1_INIT             (PxSEL_GPIO_ALL)
 #define P6REN_INIT              (PxREN_DISABLE_ALL)
 
