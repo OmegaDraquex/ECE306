@@ -95,12 +95,12 @@ void main(void)
   while (ALWAYS)
   {                         // Can the Operating system run
     P6OUT |= LCD_BACKLITE;
- //   Carlson_StateMachine(); // Run a Time Based State Machine
+   Carlson_StateMachine(); // Run a Time Based State Machine
     Display_Process();      // Update Display
     P3OUT ^= TEST_PROBE;    // Change State of TEST_PROBE OFF
     pseudo_clock();          // Increment the pseudo clock for timing
     Switches_Process();     // Check for switch state change
-    switch_state_machine();    // Run the switch state machine to control motors
+   // switch_state_machine();    // Run the switch state machine to control motors
     
   }
   //------------------------------------------------------------------------------
