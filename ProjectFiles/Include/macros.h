@@ -33,10 +33,7 @@
 #define LAST_CHAR_INDEX  (10)   // Array index for the null terminator
 #define FALSE (0x00)
 
-// --- HW 5 Additions ---
-#define USE_GPIO  (0x00)
-#define USE_SMCLK (0x01)
-// ----------------------
+
 
 #define MCLK_FREQ_MHZ (8) // MCLK = 8MHz
 #define CLEAR_REGISTER (0X0000)
@@ -102,6 +99,16 @@
 #define ACCEL_SPEED_MAX           (950)
 #define ACCEL_SPEED_STEP          (50)
 #define ACCEL_STEP_TIME           (20)
+
+
+// --- HW 5 Additions ---
+#define USE_GPIO  (0x00)
+#define USE_SMCLK (0x01)
+// ----------------------
+
+
+
+
 
 //------------------------------------------------------------------------------
 // Register State & Configuration Macros (ports.c)

@@ -45,14 +45,7 @@ char chosen_direction;
 char change;
 unsigned int Last_Time_Sequence;
 
-unsigned int cycle_time = 0;
-unsigned int time_change = 0;
-unsigned int delay_start = 0;
-unsigned int segment_count = 0;
-unsigned int right_motor_count = 0;
-unsigned int left_motor_count = 0;
-volatile char state = WAIT;
-volatile char event = NONE;
+
 
 //------------------------------------------------------------------------------
 // Function: main
@@ -90,7 +83,7 @@ void main(void)
 
 
   //------------------------------------------------------------------------------
-  // Beginning of the "While" Operating System
+  // Beginning of the Main Loop
   //------------------------------------------------------------------------------
   while (ALWAYS)
   {                         // Can the Operating system run

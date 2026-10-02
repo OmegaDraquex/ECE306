@@ -26,7 +26,7 @@ extern unsigned int time_change;
 
 
 void Init_Clocks(void){
-  WDTCTL = WDTPW | WDTHOLD;  // Disable watchdog
+  WDTCTL = WDTPW | WDTHOLD;
 
   do{
     CSCTL7 &= ~XT1OFFG;      
