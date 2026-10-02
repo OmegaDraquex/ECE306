@@ -30,7 +30,4 @@ char forward;
 // Parameters: None
 // Returns: None
 //------------------------------------------------------------------------------
-void Init_Conditions(void){
-    wheel_move = NO_MOVE;
-    forward = TRUE;
-}
+

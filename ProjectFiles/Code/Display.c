@@ -43,8 +43,8 @@ void Display_Text(void)
   // Limited to 10 characters per line
   strcpy(display_line[0], "   USCN   ");
   strcpy(display_line[1], "██████████");
-  strcpy(display_line[2], "  603ECE  ");
-  strcpy(display_line[3], "  O/I PG  ");
+  strcpy(display_line[2], "          ");
+  strcpy(display_line[3], "          ");
   display_changed = TRUE;
   //  Display_Update(0,0,0,0);
 }

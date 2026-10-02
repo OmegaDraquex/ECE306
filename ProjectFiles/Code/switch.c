@@ -1,48 +1,58 @@
+//==============================================================================
+// File Name:    switch.c
+// Description:  Switch debouncing and state machine execution using the
+//               Timer B0 5ms interrupt tick.
+// Author:       Anthony Bianchi
+// Date:         October 2026
+// Built with:   Code Composer Studio v12+
+//==============================================================================
+
 #include "Include/macros.h"
 #include "msp430.h"
 #include "Include/functions.h"
+#include <string.h>
 
 extern volatile char state;
 extern volatile char event;
-extern volatile unsigned int Time_Sequence;
-#include <string.h>
+extern volatile unsigned int time_ticks_5ms;
 extern char display_line[4][11];
 extern volatile unsigned char display_changed;
-#define DEBOUNCE_TICKS (4)
 
+extern unsigned int p5_state;
+extern unsigned int p5_timer;
+
+#define DEBOUNCE_TICKS (4) // 4 * 5ms = 20ms debounce time
+
+//------------------------------------------------------------------------------
+// Function: Switches_Process
+// Description: Debounces SW1 and SW2 using Timer B0 interrupt ticks.
+//              SW1: Starts Project 5 with a 3-second delay.
+//              SW2: Emergency Stop / Reset.
+//------------------------------------------------------------------------------
 void Switches_Process(void)
 {
-    static unsigned int last_time_sequence = 0;
+    static unsigned int last_time_tick = 0;
     static unsigned char sw1_last_sample = TRUE;
     static unsigned char sw2_last_sample = TRUE;
     static unsigned char sw1_stable = TRUE;
     static unsigned char sw2_stable = TRUE;
     static unsigned char sw1_count = 0;
     static unsigned char sw2_count = 0;
-    static char selected_shape = CIRCLE;
     unsigned char sw1_sample;
     unsigned char sw2_sample;
 
-    /*
-     * Only sample once for each timer update. This prevents the debounce
-     * counter from running thousands of times faster than the timer.
-     */
-    if (last_time_sequence == Time_Sequence) {
+    // Sample once per 5ms interrupt tick
+    if (last_time_tick == time_ticks_5ms) {
         return;
     }
+    last_time_tick = time_ticks_5ms;
 
-    last_time_sequence = Time_Sequence;
-
-    /*
-     * Buttons use pull-ups, so:
-     *   1 = released
-     *   0 = pressed
-     */
+    // Active low (0 = pressed, 1 = released)
     sw1_sample = (P4IN & SW1) ? TRUE : FALSE;
     sw2_sample = (P2IN & SW2) ? TRUE : FALSE;
 
     /*
-     * SW1 debounce.
+     * SW1 Debounce: Starts Project 5 with 3-second delay
      */
     if (sw1_sample == sw1_last_sample) {
         if (sw1_count < DEBOUNCE_TICKS) {
@@ -53,35 +63,18 @@ void Switches_Process(void)
         sw1_last_sample = sw1_sample;
     }
 
-    if ((sw1_count >= DEBOUNCE_TICKS) &&
-        (sw1_stable != sw1_sample)) {
+    if ((sw1_count >= DEBOUNCE_TICKS) && (sw1_stable != sw1_sample)) {
         sw1_stable = sw1_sample;
 
         if (sw1_stable == FALSE) {
-            // Cycle the selection and update the LCD
-            if(selected_shape == CIRCLE) {
-                selected_shape = FIGURE8;
-                strcpy(display_line[0], "SEL: FIG 8");
-            } else if (selected_shape == FIGURE8) {
-                selected_shape = TRIANGLE;
-                strcpy(display_line[0], "SEL: TRI  ");
-            } else if (selected_shape == TRIANGLE) {
-                selected_shape = STRAIGHT_TEST;
-                strcpy(display_line[0], "SEL: RAMP ");
-            }  else if (selected_shape == STRAIGHT_TEST) {
-                selected_shape = WHEEL_TEST;
-                strcpy(display_line[0], "SEL: L/R  "); // Menu label for Wheel Test
-
-            } else {
-                selected_shape = CIRCLE;
-                strcpy(display_line[0], "SEL: CIRC ");
-            }
-            display_changed = TRUE;
+            // Arm and start Project 5 countdown
+            P1OUT |= RED_LED;
+            Start_Project_5();
         }
     }
 
     /*
-     * SW2 debounce.
+     * SW2 Debounce: Emergency Stop / Reset
      */
     if (sw2_sample == sw2_last_sample) {
         if (sw2_count < DEBOUNCE_TICKS) {
@@ -92,37 +85,34 @@ void Switches_Process(void)
         sw2_last_sample = sw2_sample;
     }
 
-    if ((sw2_count >= DEBOUNCE_TICKS) &&
-        (sw2_stable != sw2_sample)) {
+    if ((sw2_count >= DEBOUNCE_TICKS) && (sw2_stable != sw2_sample)) {
         sw2_stable = sw2_sample;
 
         if (sw2_stable == FALSE) {
-            event = selected_shape;
+            // Emergency Stop
+            All_Motors_Off();
+            event = NONE;
+            p5_state = P5_IDLE;
+            p5_timer = 0;
+            strcpy(display_line[0], " STOPPED  ");
+            strcpy(display_line[1], "PRESS SW1 ");
+            display_changed = TRUE;
         }
     }
 }
 
-void switch_state_machine(void){
-    switch (event){
-      case STRAIGHT:
-        Run_Straight();
+//------------------------------------------------------------------------------
+// Function: switch_state_machine
+// Description: Dispatches active motion sequence.
+//------------------------------------------------------------------------------
+void switch_state_machine(void)
+{
+    switch (event)
+    {
+    case PROJECT5_RUN:
+        Run_Project_5();
         break;
-      case CIRCLE:
-        Run_Circle();
-        break;
-      case FIGURE8:
-        Run_Figure8();
-        break;
-      case TRIANGLE:
-        Run_Triangle();
-        break;
-      case STRAIGHT_TEST:
-        Run_Straight_Accel();
-        break;
-      case WHEEL_TEST:
-        Run_Wheel_Test();
-        break;
-      default:
+    default:
         break;
     }
 }

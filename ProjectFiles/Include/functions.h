@@ -155,5 +155,6 @@ void Spin_Clockwise(unsigned int left_speed, unsigned int right_speed);
 void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed);
 void All_Motors_Off(void);
 void Init_Motors_PWM(void);
+void Start_Project_5(void);
 
 #endif /* FUNCTIONS_H_ */

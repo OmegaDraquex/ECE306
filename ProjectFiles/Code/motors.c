@@ -16,14 +16,14 @@
 extern char display_line[4][11];
 extern volatile unsigned char display_changed;
 extern volatile unsigned char time_change;
+extern volatile char event;
 
 // Sequence control variables
-unsigned int p5_state = P5_WAIT_START;
+unsigned int p5_state = P5_IDLE;
 unsigned int p5_timer = 0;
 
 //------------------------------------------------------------------------------
 // Function: Init_Motors_PWM
-// Description: Configures Port 6 pins and Timer B3 channels for motor PWM.
 //------------------------------------------------------------------------------
 void Init_Motors_PWM(void)
 {
@@ -46,7 +46,6 @@ void Init_Motors_PWM(void)
 
 //------------------------------------------------------------------------------
 // Function: All_Motors_Off
-// Description: Sets all PWM duty cycles to 0 to safely de-energize the H-Bridge.
 //------------------------------------------------------------------------------
 void All_Motors_Off(void)
 {
@@ -56,7 +55,7 @@ void All_Motors_Off(void)
     LEFT_REVERSE_SPEED  = 0;
 }
 
-// Low-level individual motor drivers with opposing-channel lockout
+// Low-level individual motor drivers
 void Set_Right_Motor_Forward(unsigned int speed)
 {
     RIGHT_REVERSE_SPEED = 0;
@@ -111,22 +110,32 @@ void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed)
 }
 
 //------------------------------------------------------------------------------
+// Function: Start_Project_5
+// Description: Initiates Project 5 in the 3-second delay state.
+//------------------------------------------------------------------------------
+void Start_Project_5(void)
+{
+    All_Motors_Off();
+    p5_timer = 0;
+    p5_state = P5_START_DELAY;
+    event = PROJECT5_RUN;
+    strcpy(display_line[0], "START IN 3");
+    strcpy(display_line[1], "PROJECT 05");
+    display_changed = TRUE;
+}
+
+//------------------------------------------------------------------------------
 // Function: Check_Motor_Safety
-// Description: Hardware safety monitor required by Project 5 Notes (Step 12).
-//              Checks Port 6 input pins to verify forward and reverse signals
-//              are never high at the same time. If shoot-through is detected,
-//              it forces all motor duty cycles to zero and lights the RED LED.
+// Description: Shoot-through monitor (Step 12).
 //------------------------------------------------------------------------------
 void Check_Motor_Safety(void)
 {
-    // Left wheel shoot-through check
     if ((P6IN & L_FORWARD) && (P6IN & L_REVERSE))
     {
         All_Motors_Off();
         P1OUT |= RED_LED;
     }
 
-    // Right wheel shoot-through check
     if ((P6IN & R_FORWARD) && (P6IN & R_REVERSE))
     {
         All_Motors_Off();
@@ -136,13 +145,6 @@ void Check_Motor_Safety(void)
 
 //------------------------------------------------------------------------------
 // Function: Run_Project_5
-// Description: Executes the exact 5-stage timed sequence defined in Project 5:
-//              1. Forward 1s, Pause 1s
-//              2. Reverse 2s, Pause 1s
-//              3. Forward 1s, Pause 1s (returns to start)
-//              4. Spin CW 3s, Pause 2s
-//              5. Spin CCW 3s, Pause 2s
-//              6. Done
 //------------------------------------------------------------------------------
 void Run_Project_5(void)
 {
@@ -150,17 +152,27 @@ void Run_Project_5(void)
     {
         return;
     }
-    time_change = 0; // Consume the 5ms interrupt tick
+    time_change = 0; // Consume 5ms tick
     p5_timer++;
 
     switch (p5_state)
     {
-    case P5_WAIT_START:
-        strcpy(display_line[0], "WAIT START");
-        strcpy(display_line[1], "PROJECT 05");
-        display_changed = TRUE;
+    case P5_IDLE:
         All_Motors_Off();
-        if (p5_timer >= TIME_1_SEC) // 1s start delay
+        break;
+
+    case P5_START_DELAY: // 3-second pre-movement countdown
+        All_Motors_Off();
+        if (p5_timer < TIME_1_SEC) {
+            strcpy(display_line[0], "START IN 3");
+        } else if (p5_timer < TIME_2_SEC) {
+            strcpy(display_line[0], "START IN 2");
+        } else {
+            strcpy(display_line[0], "START IN 1");
+        }
+        display_changed = TRUE;
+
+        if (p5_timer >= TIME_3_SEC)
         {
             p5_timer = 0;
             Move_Forward(FWD_SPEED_LEFT, FWD_SPEED_RIGHT);
@@ -168,7 +180,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_FWD_1: // 1. Travel forward for 1 second
+    case P5_FWD_1: // 1. Forward 1 second
         strcpy(display_line[0], "FORWARD 1s");
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
@@ -179,7 +191,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_PAUSE_1: // Pause for 1 second
+    case P5_PAUSE_1: // Pause 1 second
         strcpy(display_line[0], " PAUSE 1s ");
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
@@ -190,7 +202,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_REV_2: // 2. Travel reverse for 2 seconds
+    case P5_REV_2: // 2. Reverse 2 seconds
         strcpy(display_line[0], "REVERSE 2s");
         display_changed = TRUE;
         if (p5_timer >= TIME_2_SEC)
@@ -201,7 +213,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_PAUSE_2: // Pause for 1 second
+    case P5_PAUSE_2: // Pause 1 second
         strcpy(display_line[0], " PAUSE 1s ");
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
@@ -212,7 +224,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_FWD_2: // 3. Travel forward for 1 second (back to start)
+    case P5_FWD_2: // 3. Forward 1 second (back to start line)
         strcpy(display_line[0], "FORWARD 1s");
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
@@ -223,7 +235,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_PAUSE_3: // Pause for 1 second
+    case P5_PAUSE_3: // Pause 1 second
         strcpy(display_line[0], " PAUSE 1s ");
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
@@ -234,7 +246,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_SPIN_CW: // 4. Spin clockwise for 3 seconds
+    case P5_SPIN_CW: // 4. Spin clockwise 3 seconds
         strcpy(display_line[0], "SPIN CW 3s");
         display_changed = TRUE;
         if (p5_timer >= TIME_3_SEC)
@@ -245,7 +257,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_PAUSE_4: // Pause for 2 seconds
+    case P5_PAUSE_4: // Pause 2 seconds
         strcpy(display_line[0], " PAUSE 2s ");
         display_changed = TRUE;
         if (p5_timer >= TIME_2_SEC)
@@ -256,7 +268,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_SPIN_CCW: // 5. Spin counterclockwise for 3 seconds
+    case P5_SPIN_CCW: // 5. Spin counterclockwise 3 seconds
         strcpy(display_line[0], "SPIN CCW3s");
         display_changed = TRUE;
         if (p5_timer >= TIME_3_SEC)
@@ -267,7 +279,7 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_PAUSE_5: // Pause for 2 seconds
+    case P5_PAUSE_5: // Pause 2 seconds
         strcpy(display_line[0], " PAUSE 2s ");
         display_changed = TRUE;
         if (p5_timer >= TIME_2_SEC)
@@ -277,15 +289,15 @@ void Run_Project_5(void)
         }
         break;
 
-    case P5_DONE: // End of sequence
-        strcpy(display_line[0], "  FINISHED");
+    case P5_DONE: // Finished
+        strcpy(display_line[0], " FINISHED ");
         display_changed = TRUE;
         All_Motors_Off();
         break;
 
     default:
         All_Motors_Off();
-        p5_state = P5_WAIT_START;
+        p5_state = P5_IDLE;
         break;
     }
 }

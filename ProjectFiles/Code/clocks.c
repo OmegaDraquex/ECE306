@@ -100,4 +100,5 @@ void Software_Trim(void)
     CSCTL0 = csCtl0Copy;
     CSCTL1 = csCtl1Copy;
     while (CSCTL7 & (FLLUNLOCK0 | FLLUNLOCK1));
+
 }

@@ -1,7 +1,6 @@
 //==============================================================================
 // File Name:    main.c
-// Description:  Main application source file containing startup, hardware
-//               initialization, and the foreground polling loop for Project 5.
+// Description:  Main application source file for Project 5.
 // Author:       Anthony Bianchi
 // Date:         October 2026
 // Built with:   Code Composer Studio v12+
@@ -14,7 +13,10 @@
 #include "Include/ports.h"
 #include "Include/macros.h"
 
-// Global Variables
+// --- Global Variable Definitions ---
+volatile char event = NONE;   // <--- Added to resolve linker error
+volatile char state = WAIT;   // <--- Added
+
 extern char display_line[4][11];
 extern char *display[4];
 extern volatile unsigned char display_changed;
@@ -26,15 +28,20 @@ void main(void)
 
     Init_Ports();         // Initialize I/O Ports
     Init_Clocks();        // Initialize Clock System (MCLK=8MHz, SMCLK=8MHz)
-    Init_Timers();        // Initialize Timer B0 (5ms interrupt)
-    Init_Display();       // Clear LCD buffers & enable interrupts (GIE)
+    Init_Timers();        // Configure Timer B0 (5ms tick)
+    Init_Display();       // Clear LCD buffers
     Init_SPI_B1();        // Initialize SPI for LCD
     Init_LCD();           // Initialize LCD Controller
-    Display_Text();       // Initial display splash
-    All_Motors_Off();     // Ensure H-Bridge is completely de-energized
+    All_Motors_Off();     // Ensure motors are completely off
     Init_Motors_PWM();    // Configure Timer B3 for motor PWM
 
-    // Enable Global Interrupts if not already enabled by Init_Display
+    // Display initial splash
+    Display_Text();
+    strcpy(display_line[0], "PRESS SW1 ");
+    strcpy(display_line[1], "PROJECT 05");
+    display_changed = TRUE;
+
+    // Enable global interrupts
     __bis_SR_register(GIE);
 
     //--------------------------------------------------------------------------
@@ -42,11 +49,13 @@ void main(void)
     //--------------------------------------------------------------------------
     while (ALWAYS)
     {
-        P6OUT |= LCD_BACKLITE;       // Keep LCD backlight on
-        P3OUT ^= TEST_PROBE;         // Toggle test probe pin for scope observation
+        P6OUT |= LCD_BACKLITE;       // Maintain LCD backlight
+        P3OUT ^= TEST_PROBE;         // Test probe toggle
 
-        Check_Motor_Safety();        // Hardware safety monitor (Step 12)
-        Run_Project_5();             // Project 5 timed movement state machine
-        Display_Process();           // Update LCD screen when update_display flag is set
+        Check_Motor_Safety();        // Hardware shoot-through protection (Step 12)
+        Display_Process();           // Update LCD screen every 200ms
+        Switches_Process();          // Poll SW1 & SW2 using 5ms ticks
+        switch_state_machine();      // Run active motion sequence
     }
 }
+
