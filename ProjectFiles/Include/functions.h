@@ -144,6 +144,16 @@ void run_case(void);
 void end_case(void);
 void Run_Straight_Accel(void);
 void Run_Wheel_Test(void);
-
+// Add these declarations to Include/functions.h
+void Init_Timers(void);
+void Init_Timer_B0(void);
+void Check_Motor_Safety(void);
+void Run_Project_5(void);
+void Move_Forward(unsigned int left_speed, unsigned int right_speed);
+void Move_Reverse(unsigned int left_speed, unsigned int right_speed);
+void Spin_Clockwise(unsigned int left_speed, unsigned int right_speed);
+void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed);
+void All_Motors_Off(void);
+void Init_Motors_PWM(void);
 
 #endif /* FUNCTIONS_H_ */

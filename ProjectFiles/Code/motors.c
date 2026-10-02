@@ -1,356 +1,291 @@
 //==============================================================================
 // File Name:    motors.c
+// Description:  Motor PWM control, H-Bridge safety checking, and Project 5
+//               timed motion sequencing.
+// Author:       Anthony Bianchi
+// Date:         October 2026
+// Built with:   Code Composer Studio v12+
 //==============================================================================
 
 #include "Include/macros.h"
 #include "msp430.h"
 #include "Include/functions.h"
+#include "Include/ports.h"
 #include <string.h>
 
 extern char display_line[4][11];
 extern volatile unsigned char display_changed;
+extern volatile unsigned char time_change;
 
-extern unsigned int cycle_time;
-extern unsigned int time_change;
-extern unsigned int delay_start;
-extern unsigned int segment_count;
-extern volatile char state;
-extern volatile char event;
+// Sequence control variables
+unsigned int p5_state = P5_WAIT_START;
+unsigned int p5_timer = 0;
 
-void Init_Motors_PWM(void) {
-    // 1. Explicitly configure P6.1, P6.2, P6.3, P6.4 for Timer B3 Primary Module (PWM)
+//------------------------------------------------------------------------------
+// Function: Init_Motors_PWM
+// Description: Configures Port 6 pins and Timer B3 channels for motor PWM.
+//------------------------------------------------------------------------------
+void Init_Motors_PWM(void)
+{
     P6SEL0 |=  (R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
     P6SEL1 &= ~(R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
     P6DIR  |=  (R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
 
-    // 2. Set Timer B3 Period (8 MHz / 1000 = 8 kHz PWM frequency)
     TB3CCR0 = PWM_PERIOD - 1;
 
-    // 3. Configure Output Mode 7 (Reset/Set) for all motor CCR channels
     TB3CCTL1 = OUTMOD_7;
-    TB3CCTL2 = OUTMOD_7; // R_FORWARD (P6.1)
-    TB3CCTL3 = OUTMOD_7; // R_REVERSE (P6.2)
-    TB3CCTL4 = OUTMOD_7; // L_FORWARD (P6.3)
-    TB3CCTL5 = OUTMOD_7; // L_REVERSE (P6.4)
+    TB3CCTL2 = OUTMOD_7; // LEFT_FORWARD  (TB3CCR2)
+    TB3CCTL3 = OUTMOD_7; // LEFT_REVERSE  (TB3CCR3)
+    TB3CCTL4 = OUTMOD_7; // RIGHT_FORWARD (TB3CCR4)
+    TB3CCTL5 = OUTMOD_7; // RIGHT_REVERSE (TB3CCR5)
 
-    // 4. Initialize all duty cycles to 0
+    All_Motors_Off();
+
+    TB3CTL = TBSSEL__SMCLK | MC__UP | TBCLR;
+}
+
+//------------------------------------------------------------------------------
+// Function: All_Motors_Off
+// Description: Sets all PWM duty cycles to 0 to safely de-energize the H-Bridge.
+//------------------------------------------------------------------------------
+void All_Motors_Off(void)
+{
     RIGHT_FORWARD_SPEED = 0;
     RIGHT_REVERSE_SPEED = 0;
     LEFT_FORWARD_SPEED  = 0;
     LEFT_REVERSE_SPEED  = 0;
-
-    // 5. Start Timer B3 in Up mode using SMCLK
-    TB3CTL = TBSSEL__SMCLK | MC__UP | TBCLR;
 }
 
-
-void All_Motors_Off(void){
-    RIGHT_FORWARD_SPEED = 0;
+// Low-level individual motor drivers with opposing-channel lockout
+void Set_Right_Motor_Forward(unsigned int speed)
+{
     RIGHT_REVERSE_SPEED = 0;
-    LEFT_FORWARD_SPEED = 0;
-    LEFT_REVERSE_SPEED = 0;
-}
-
-void Set_Right_Motor_Forward(unsigned int speed) {
-    RIGHT_REVERSE_SPEED = 0; // Force opposing pin low FIRST
     RIGHT_FORWARD_SPEED = speed;
 }
 
-void Set_Left_Motor_Forward(unsigned int speed) {
-    LEFT_REVERSE_SPEED = 0;  // Force opposing pin low FIRST
+void Set_Left_Motor_Forward(unsigned int speed)
+{
+    LEFT_REVERSE_SPEED = 0;
     LEFT_FORWARD_SPEED = speed;
 }
 
-void Set_Right_Motor_Reverse(unsigned int speed) {
-    RIGHT_FORWARD_SPEED = 0; // Force opposing pin low FIRST
+void Set_Right_Motor_Reverse(unsigned int speed)
+{
+    RIGHT_FORWARD_SPEED = 0;
     RIGHT_REVERSE_SPEED = speed;
 }
 
-void Set_Left_Motor_Reverse(unsigned int speed) {
-    LEFT_FORWARD_SPEED = 0;  // Force opposing pin low FIRST
+void Set_Left_Motor_Reverse(unsigned int speed)
+{
+    LEFT_FORWARD_SPEED = 0;
     LEFT_REVERSE_SPEED = speed;
 }
 
-
-void wait_case(void){
-    if(time_change){
-        time_change = 0;
-        if(delay_start++ >= WAITING2START){
-            delay_start = 0;
-            state = START;
-        }
-    }
-}
-
-void start_case(void){
-    cycle_time = 0;
-    segment_count = 0;
-    state = RUN;
-}
-
-void end_case(void){
+// High-level movement primitives
+void Move_Forward(unsigned int left_speed, unsigned int right_speed)
+{
     All_Motors_Off();
-    state = WAIT;
-    event = NONE;
+    Set_Left_Motor_Forward(left_speed);
+    Set_Right_Motor_Forward(right_speed);
 }
 
-void Run_Straight(void){
-    switch(state){
-        case WAIT:
-            wait_case();
-            break;
-        case START:
-            start_case();
-            break;
-        case RUN:
-            if(time_change){
-                time_change = 0;
+void Move_Reverse(unsigned int left_speed, unsigned int right_speed)
+{
+    All_Motors_Off();
+    Set_Left_Motor_Reverse(left_speed);
+    Set_Right_Motor_Reverse(right_speed);
+}
 
-                Set_Right_Motor_Forward(RIGHT_PWM_STRAIGHT);
-                Set_Left_Motor_Forward(LEFT_PWM_STRAIGHT);
+void Spin_Clockwise(unsigned int left_speed, unsigned int right_speed)
+{
+    All_Motors_Off();
+    Set_Left_Motor_Forward(left_speed);
+    Set_Right_Motor_Reverse(right_speed);
+}
 
-                if(cycle_time++ >= WHEEL_COUNT_TIME){
-                    cycle_time = 0;
-                    segment_count++;
-                }
-                if(segment_count >= TRAVEL_DISTANCE){
-                    state = END;
-                }
-            }
-            break;
-        case END:
-            end_case();
-            break;
-        default:
-            break;
+void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed)
+{
+    All_Motors_Off();
+    Set_Left_Motor_Reverse(left_speed);
+    Set_Right_Motor_Forward(right_speed);
+}
+
+//------------------------------------------------------------------------------
+// Function: Check_Motor_Safety
+// Description: Hardware safety monitor required by Project 5 Notes (Step 12).
+//              Checks Port 6 input pins to verify forward and reverse signals
+//              are never high at the same time. If shoot-through is detected,
+//              it forces all motor duty cycles to zero and lights the RED LED.
+//------------------------------------------------------------------------------
+void Check_Motor_Safety(void)
+{
+    // Left wheel shoot-through check
+    if ((P6IN & L_FORWARD) && (P6IN & L_REVERSE))
+    {
+        All_Motors_Off();
+        P1OUT |= RED_LED;
+    }
+
+    // Right wheel shoot-through check
+    if ((P6IN & R_FORWARD) && (P6IN & R_REVERSE))
+    {
+        All_Motors_Off();
+        P1OUT |= RED_LED;
     }
 }
 
-void Run_Circle(void){
-    switch(state){
-        case WAIT:
-            strcpy(display_line[0], "CIRCLE    ");
-            display_changed = TRUE;
-            wait_case();
-            break;
-        case START:
-            start_case();
-            break;
-        case RUN:
-            if(time_change){
-                time_change = 0;
+//------------------------------------------------------------------------------
+// Function: Run_Project_5
+// Description: Executes the exact 5-stage timed sequence defined in Project 5:
+//              1. Forward 1s, Pause 1s
+//              2. Reverse 2s, Pause 1s
+//              3. Forward 1s, Pause 1s (returns to start)
+//              4. Spin CW 3s, Pause 2s
+//              5. Spin CCW 3s, Pause 2s
+//              6. Done
+//------------------------------------------------------------------------------
+void Run_Project_5(void)
+{
+    if (!time_change)
+    {
+        return;
+    }
+    time_change = 0; // Consume the 5ms interrupt tick
+    p5_timer++;
 
-                Set_Right_Motor_Forward(RIGHT_PWM_CIRCLE);
-                Set_Left_Motor_Forward(LEFT_PWM_CIRCLE);
+    switch (p5_state)
+    {
+    case P5_WAIT_START:
+        strcpy(display_line[0], "WAIT START");
+        strcpy(display_line[1], "PROJECT 05");
+        display_changed = TRUE;
+        All_Motors_Off();
+        if (p5_timer >= TIME_1_SEC) // 1s start delay
+        {
+            p5_timer = 0;
+            Move_Forward(FWD_SPEED_LEFT, FWD_SPEED_RIGHT);
+            p5_state = P5_FWD_1;
+        }
+        break;
 
-                if(cycle_time++ >= WHEEL_COUNT_TIME){
-                    cycle_time = 0;
-                    segment_count++;
-                }
-                if(segment_count >= (2 * CIRCLE_DISTANCE)){
-                    state = END;
-                }
-            }
-            break;
-        case END:
-            strcpy(display_line[0], "DONE      ");
-            display_changed = TRUE;
-            end_case();
-            break;
-        default:
-            break;
+    case P5_FWD_1: // 1. Travel forward for 1 second
+        strcpy(display_line[0], "FORWARD 1s");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_1_SEC)
+        {
+            p5_timer = 0;
+            All_Motors_Off();
+            p5_state = P5_PAUSE_1;
+        }
+        break;
+
+    case P5_PAUSE_1: // Pause for 1 second
+        strcpy(display_line[0], " PAUSE 1s ");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_1_SEC)
+        {
+            p5_timer = 0;
+            Move_Reverse(REV_SPEED_LEFT, REV_SPEED_RIGHT);
+            p5_state = P5_REV_2;
+        }
+        break;
+
+    case P5_REV_2: // 2. Travel reverse for 2 seconds
+        strcpy(display_line[0], "REVERSE 2s");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_2_SEC)
+        {
+            p5_timer = 0;
+            All_Motors_Off();
+            p5_state = P5_PAUSE_2;
+        }
+        break;
+
+    case P5_PAUSE_2: // Pause for 1 second
+        strcpy(display_line[0], " PAUSE 1s ");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_1_SEC)
+        {
+            p5_timer = 0;
+            Move_Forward(FWD_SPEED_LEFT, FWD_SPEED_RIGHT);
+            p5_state = P5_FWD_2;
+        }
+        break;
+
+    case P5_FWD_2: // 3. Travel forward for 1 second (back to start)
+        strcpy(display_line[0], "FORWARD 1s");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_1_SEC)
+        {
+            p5_timer = 0;
+            All_Motors_Off();
+            p5_state = P5_PAUSE_3;
+        }
+        break;
+
+    case P5_PAUSE_3: // Pause for 1 second
+        strcpy(display_line[0], " PAUSE 1s ");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_1_SEC)
+        {
+            p5_timer = 0;
+            Spin_Clockwise(SPIN_SPEED_LEFT, SPIN_SPEED_RIGHT);
+            p5_state = P5_SPIN_CW;
+        }
+        break;
+
+    case P5_SPIN_CW: // 4. Spin clockwise for 3 seconds
+        strcpy(display_line[0], "SPIN CW 3s");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_3_SEC)
+        {
+            p5_timer = 0;
+            All_Motors_Off();
+            p5_state = P5_PAUSE_4;
+        }
+        break;
+
+    case P5_PAUSE_4: // Pause for 2 seconds
+        strcpy(display_line[0], " PAUSE 2s ");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_2_SEC)
+        {
+            p5_timer = 0;
+            Spin_Counterclockwise(SPIN_SPEED_LEFT, SPIN_SPEED_RIGHT);
+            p5_state = P5_SPIN_CCW;
+        }
+        break;
+
+    case P5_SPIN_CCW: // 5. Spin counterclockwise for 3 seconds
+        strcpy(display_line[0], "SPIN CCW3s");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_3_SEC)
+        {
+            p5_timer = 0;
+            All_Motors_Off();
+            p5_state = P5_PAUSE_5;
+        }
+        break;
+
+    case P5_PAUSE_5: // Pause for 2 seconds
+        strcpy(display_line[0], " PAUSE 2s ");
+        display_changed = TRUE;
+        if (p5_timer >= TIME_2_SEC)
+        {
+            p5_timer = 0;
+            p5_state = P5_DONE;
+        }
+        break;
+
+    case P5_DONE: // End of sequence
+        strcpy(display_line[0], "  FINISHED");
+        display_changed = TRUE;
+        All_Motors_Off();
+        break;
+
+    default:
+        All_Motors_Off();
+        p5_state = P5_WAIT_START;
+        break;
     }
 }
-
-void Run_Figure8(void){
-    switch(state){
-        case WAIT:
-            strcpy(display_line[0], "FIGURE 8  ");
-            display_changed = TRUE;
-            wait_case();
-            break;
-        case START:
-            start_case();
-            break;
-        case RUN:
-            if(time_change){
-                time_change = 0;
-
-                int current_circle = segment_count / CIRCLE_DISTANCE;
-                if(current_circle % 2 == 0){
-                    Set_Right_Motor_Forward(RIGHT_PWM_CIRCLE);
-                    Set_Left_Motor_Forward(LEFT_PWM_CIRCLE);
-                } else {
-                    Set_Right_Motor_Forward(LEFT_PWM_CIRCLE);
-                    Set_Left_Motor_Forward(RIGHT_PWM_CIRCLE);
-                }
-
-                if(cycle_time++ >= WHEEL_COUNT_TIME){
-                    cycle_time = 0;
-                    segment_count++;
-                }
-                if(segment_count >= (4 * CIRCLE_DISTANCE)){
-                    state = END;
-                }
-            }
-            break;
-        case END:
-            strcpy(display_line[0], "DONE      ");
-            display_changed = TRUE;
-            end_case();
-            break;
-        default:
-            break;
-    }
-}
-
-void Run_Triangle(void){
-    switch(state){
-        case WAIT:
-            strcpy(display_line[0], "TRIANGLE  ");
-            display_changed = TRUE;
-            wait_case();
-            break;
-        case START:
-            start_case();
-            break;
-        case RUN:
-            if(time_change){
-                time_change = 0;
-                
-                unsigned int phase_count = segment_count % (TRIANGLE_LEG + TRIANGLE_TURN);
-                if (phase_count < TRIANGLE_LEG) {
-                    Set_Right_Motor_Forward(RIGHT_PWM_TRIANGLE);
-                    Set_Left_Motor_Forward(LEFT_PWM_TRIANGLE);
-                } else {
-                    Set_Right_Motor_Forward(RIGHT_PWM_TRIANGLE_TURN);
-                    Set_Left_Motor_Forward(LEFT_PWM_TRIANGLE);
-                }
-
-                if(cycle_time++ >= WHEEL_COUNT_TIME){
-                    cycle_time = 0;
-                    segment_count++;
-                }
-
-                unsigned int total_segments = 6 * (TRIANGLE_LEG + TRIANGLE_TURN);
-                if(segment_count >= total_segments){
-                    state = END;
-                }
-            }
-            break;
-        case END:
-            strcpy(display_line[0], "DONE      ");
-            display_changed = TRUE;
-            end_case();
-            break;
-        default:
-            break;
-    }
-}
-
-void Run_Straight_Accel(void){
-    static unsigned int current_speed = 200;
-    static unsigned int step_timer = 0;
-
-    switch(state){
-        case WAIT:
-            strcpy(display_line[0], "RAMP TEST ");
-            display_changed = TRUE;
-            wait_case();
-            break;
-
-        case START:
-            start_case();
-            current_speed = 200;
-            step_timer = 0; // Reset our local delay timer
-            break;
-
-        case RUN:
-            if(time_change){
-                time_change = 0;
-
-                Set_Right_Motor_Forward(current_speed);
-                Set_Left_Motor_Forward(current_speed);
-
-                // 200 ticks at 5ms per tick = 1 full second per speed level
-                if(++step_timer >= 200){
-                    step_timer = 0;
-                    current_speed += 100;
-
-                    // Stop once we exceed 90% duty cycle
-                    if(current_speed > 900){
-                        state = END;
-                    }
-                }
-            }
-            break;
-
-        case END:
-            strcpy(display_line[0], "DONE      ");
-            display_changed = TRUE;
-            end_case();
-            break;
-
-        default:
-            break;
-    }
-}
-
-
-void Run_Wheel_Test(void){
-    switch(state){
-        case WAIT:
-            strcpy(display_line[0], "TEST L/R  ");
-            display_changed = TRUE;
-            wait_case();
-            break;
-
-        case START:
-            start_case();
-            break;
-
-        case RUN:
-            if(time_change){
-                time_change = 0;
-
-                // Phase 1: Left Motor Only (0 to 2 seconds)
-                if (segment_count < 40) {
-                    if (segment_count == 0 && cycle_time == 0) {
-                        strcpy(display_line[0], "LEFT ONLY ");
-                        display_changed = TRUE;
-                    }
-                    Set_Left_Motor_Forward(600);
-                    Set_Right_Motor_Forward(0);
-                }
-                // Phase 2: Right Motor Only (2 to 4 seconds)
-                else if (segment_count < 80) {
-                    if (segment_count == 40 && cycle_time == 0) {
-                        strcpy(display_line[0], "RIGHT ONLY");
-                        display_changed = TRUE;
-                    }
-                    Set_Left_Motor_Forward(0);
-                    Set_Right_Motor_Forward(600);
-                }
-                // End Test
-                else {
-                    state = END;
-                }
-
-                if(cycle_time++ >= WHEEL_COUNT_TIME){
-                    cycle_time = 0;
-                    segment_count++;
-                }
-            }
-            break;
-
-        case END:
-            strcpy(display_line[0], "DONE      ");
-            display_changed = TRUE;
-            end_case();
-            break;
-
-        default:
-            break;
-    }
-}
-
