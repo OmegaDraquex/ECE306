@@ -31,8 +31,10 @@ void enable_interrupts(void);
 void disable_interrupts(void);
 __interrupt void Timer0_B0_ISR(void);
 __interrupt void Timer0_B1_ISR(void);
-__interrupt void ADC_ISR(void);
+__interrupt void switchP4_interrupt(void);
+__interrupt void switchP2_interrupt(void);
 __interrupt void switch_interrupt(void);
+__interrupt void ADC_ISR(void);
 
 //------------------------------------------------------------------------------
 // Clock System Routines

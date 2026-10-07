@@ -1,7 +1,8 @@
 //==============================================================================
 // File Name:    main.c
-// Description:  Main application source file for Project 6 line detection
-//               and circle navigation robot car.
+// Description:  Main application source file for Homework 06.
+//               Initializes system clocks, I/O ports, interrupt-driven timers,
+//               and DOGS104 LCD display. Runs the real-time cooperative foreground loop.
 //
 // Author:       Anthony Bianchi
 // Date:         October 2026
@@ -14,20 +15,22 @@
 #include "Include/LCD.h"
 #include "Include/ports.h"
 #include "Include/macros.h"
-#include "Include/sensor.h"
 
-// System state and active event tracking
+// System state tracking
 volatile char event = NONE;
 volatile char state = WAIT;
 
-extern char display_line[4][11];
+extern char display_line[DISPLAY_LINES][MAX_CHARS];
 extern volatile unsigned char display_changed;
 
 //------------------------------------------------------------------------------
-// Function: main
-// Description: Microcontroller entry point. Initializes peripherals, unlocks
-//              high-impedance GPIO mode, starts background hardware timers and
-//              ADC, and enters the real-time cooperative foreground loop.
+// Function:    main
+// Description: Microcontroller entry point. Unlocks GPIO pins, initializes
+//              clock system, hardware ports, timers, display subsystem, user
+//              pushbutton interrupts, and enters the background operating loop.
+// Inputs:      None
+// Outputs:     None
+// Globals:     PM5CTL0, P3OUT
 //------------------------------------------------------------------------------
 void main(void)
 {
@@ -38,21 +41,17 @@ void main(void)
     Init_Ports();             // Configure all GPIO and multiplexed pins
     Init_Clocks();            // Set MCLK = 8MHz, SMCLK = 8MHz, ACLK = 32.768kHz
     Init_Conditions();        // Clear global motion and tracking flags
-    Init_Timers();            // Configure Timer B0 (5ms periodic time base)
+    Init_Timers();            // Configure Timer B0 (50ms base tick, CCR0/CCR1/CCR2)
     Init_Display();           // Clear LCD display buffers and initialize line pointers
     Init_SPI_B1();            // Initialize SPI peripheral for LCD communication
     Init_LCD();               // Send initialization sequence to DOGS104 LCD
-    All_Motors_Off();         // Ensure motor PWM outputs are off
-    Init_Motors_PWM();        // Configure Timer B3 for 8kHz motor PWM
-    Init_ADC();               // Configure 10-bit ADC for Thumbwheel and IR detectors
+    Init_LEDs();              // Ensure user LEDs start in known off state
+    Init_Switches();          // Configure switch interrupt state
 
-    // Start with IR Emitter OFF for baseline ambient calibration
-    Emitter_On();
-
-    // Display initial Project 6 splash screen
+    // Display initial Homework 06 splash screen
     Display_Text();
 
-    // Enable global maskable interrupts
+    // Enable global maskable interrupts (GIE bit in SR)
     enable_interrupts();
 
     //--------------------------------------------------------------------------
@@ -63,19 +62,10 @@ void main(void)
         // Toggle test probe on P3.0 to measure loop frequency on oscilloscope
         P3OUT ^= TEST_PROBE;
 
-        // Verify H-bridge shoot-through protection
-        Check_Motor_Safety();
-
-        // Format live sensor and line tracking values into display buffers
-        Update_Sensor_Display();
-
-        // Refresh physical LCD screen at 200ms intervals
+        // Refresh physical LCD screen at 200ms intervals or when changes are pending
         Display_Process();
 
-        // Debounce SW1 (Project 6 Start) and SW2 (Emergency Stop / Emitter Toggle)
-        Switches_Process();
-
-        // Execute active autonomous movement state machine
-        switch_state_machine();
+        // Foreground switch hook
+        switch_control();
     }
 }

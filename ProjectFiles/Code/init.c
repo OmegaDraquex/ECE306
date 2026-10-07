@@ -29,6 +29,15 @@ extern unsigned int p5_timer;
 extern unsigned int p6_state;
 extern unsigned int p6_timer;
 
+extern volatile unsigned int backlight_count;
+extern volatile unsigned int display_update_count;
+extern volatile unsigned int sw1_debounce_count;
+extern volatile unsigned int sw2_debounce_count;
+extern volatile unsigned char sw1_debounce_active;
+extern volatile unsigned char sw2_debounce_active;
+extern volatile unsigned int Time_Sequence;
+extern volatile char one_time;
+
 //------------------------------------------------------------------------------
 // Function: Init_Conditions
 // Description: Resets all global state machine variables, timers, movement
@@ -54,6 +63,15 @@ void Init_Conditions(void)
 
     p6_state             = P6_IDLE;
     p6_timer             = STARTCOUNT;
+
+    backlight_count      = STARTCOUNT;
+    display_update_count = STARTCOUNT;
+    sw1_debounce_count   = RESET_STATE;
+    sw2_debounce_count   = RESET_STATE;
+    sw1_debounce_active  = FALSE;
+    sw2_debounce_active  = FALSE;
+    Time_Sequence        = RESET_STATE;
+    one_time             = RESET_STATE;
 
     ADC_Thumb            = RESET_STATE;
     ADC_Left_Det         = RESET_STATE;

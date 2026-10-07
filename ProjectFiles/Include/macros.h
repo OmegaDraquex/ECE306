@@ -42,28 +42,41 @@
 #define FIRST_CHAR              (0)
 
 //------------------------------------------------------------------------------
-// Timer B0 Timing Parameters (Base Interrupt Tick = 5 ms)
+// Timer B0 Timing Parameters (Base Interrupt Tick = 50 ms)
 //------------------------------------------------------------------------------
 // Clock calculation: SMCLK (8MHz) / 2 [ID__2] / 8 [TBIDEX__8] = 500 kHz
-// 500,000 counts/sec / 200 Hz = 2,500 counts per 5 ms
-#define TB0CCR0_INTERVAL        (2500)
-#define DISPLAY_TICKS_200MS     (40)      // 40 * 5ms = 200ms display refresh
-#define TICKS_PER_SECOND        (200)     // 200 * 5ms = 1000ms (1.0 sec)
+// 500,000 counts/sec / 20 Hz = 25,000 counts per 50 ms
+#define TB0CCR0_INTERVAL        (25000)   // 50 ms tick for Backlight & Display
+#define TB0CCR1_INTERVAL        (25000)   // 50 ms tick for SW1 Debounce Timer
+#define TB0CCR2_INTERVAL        (25000)   // 50 ms tick for SW2 Debounce Timer
 
-#define TIME_1_SEC              (1 * TICKS_PER_SECOND) // 200 ticks
-#define TIME_2_SEC              (2 * TICKS_PER_SECOND) // 400 ticks
-#define TIME_3_SEC              (3 * TICKS_PER_SECOND) // 600 ticks
-#define TIME_4_SEC              (4 * TICKS_PER_SECOND) // 800 ticks (in 3-5s window)
-#define TIME_5_SEC              (5 * TICKS_PER_SECOND) // 1000 ticks
+#define BLINK_RATE_TICKS        (4)       // 4 * 50ms = 200ms toggle (2.5 blinks/sec)
+#define DISPLAY_RATE_TICKS      (4)       // 4 * 50ms = 200ms display update rate
+#define DEBOUNCE_THRESHOLD      (20)      // 20 * 50ms = 1000ms debounce (800-1200ms range)
+#define TIME_SEQUENCE_LIMIT     (250)     // Carlson Time_Sequence rollover limit
+#define TIME_SEQUENCE_RATE      (50)      // 50 ms time base
+#define ONE_TIME_VAL            (1)       // Flag value for one_time
+#define TB0IV_TBIFG_MAX         (14)      // Max value for __even_in_range(TB0IV, 14)
+
+#define DISPLAY_TICKS_200MS     (4)       // 4 * 50ms = 200ms display refresh
+#define TICKS_PER_SECOND        (20)      // 20 * 50ms = 1000ms (1.0 sec)
+
+#define TIME_1_SEC              (1 * TICKS_PER_SECOND)
+#define TIME_2_SEC              (2 * TICKS_PER_SECOND)
+#define TIME_3_SEC              (3 * TICKS_PER_SECOND)
+#define TIME_4_SEC              (4 * TICKS_PER_SECOND)
+#define TIME_5_SEC              (5 * TICKS_PER_SECOND)
 
 #define STOPTIMER               (0)
 #define TIMERSTART              (0)
 #define STARTCOUNT              (0)
 #define TIMECHANGEINIT          (1)
-#define GREENLEDBLINKRATE       (100)     // 100 * 5ms = 500ms blink period
+#define GREENLEDBLINKRATE       (10)      // 10 * 50ms = 500ms blink period
 
-// Switch Debouncing
-#define DEBOUNCE_TICKS          (4)       // 4 * 5ms = 20ms stable debounce window
+// Switch Display Strings (Line 4)
+#define SWITCH_1_DISPLAY        ("Switch  1 ")
+#define SWITCH_2_DISPLAY        ("Switch  2 ")
+#define INITIAL_L4_DISPLAY      ("WAITING...")
 
 //------------------------------------------------------------------------------
 // Project Event Identifiers
@@ -276,12 +289,17 @@
 #define P1SEL1_INIT             (A1_SEEED | V_DETECT_L | V_DETECT_R | A4_SEEED | V_THUMB)
 #define P1REN_INIT              (PxREN_DISABLE_ALL)
 
+#define PxIFG_CLEAR_ALL         (0x00)
+
 // Port 2 Initialization Values
 #define P2OUT_INIT              (SW2 | DAC_ENB | IOT_RUN_CPU)
 #define P2DIR_INIT              (CHECK_BAT | IR_LED | IOT_RUN_CPU | DAC_ENB | LFXOUT)
 #define P2SEL0_INIT             (PxSEL_GPIO_ALL)
 #define P2SEL1_INIT             (LFXOUT | LFXIN)
 #define P2REN_INIT              (SW2)
+#define P2IES_INIT              (SW2)     // High-to-low edge interrupt
+#define P2IFG_INIT              (PxIFG_CLEAR_ALL)
+#define P2IE_INIT               (SW2)     // Enable SW2 interrupt
 
 // Port 3 Initialization Values
 #define P3OUT_INIT              (IOT_EN_CPU)
@@ -296,6 +314,9 @@
 #define P4SEL0_INIT             (UCA1RXD | UCA1TXD | UCB1CLK | UCB1SIMO | UCB1SOMI)
 #define P4SEL1_INIT             (PxSEL_GPIO_ALL)
 #define P4REN_INIT              (SW1)
+#define P4IES_INIT              (SW1)     // High-to-low edge interrupt
+#define P4IFG_INIT              (PxIFG_CLEAR_ALL)
+#define P4IE_INIT               (SW1)     // Enable SW1 interrupt
 
 // Port 5 Initialization Values
 #define P5OUT_INIT              (PxOUT_INIT_LOW)

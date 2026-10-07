@@ -31,10 +31,10 @@ extern unsigned int p6_state;
 //------------------------------------------------------------------------------
 void Display_Text(void)
 {
-    strcpy(display_line[LINE_1], " USCN P06 ");
-    strcpy(display_line[LINE_2], "PRESS SW1 ");
-    strcpy(display_line[LINE_3], "TO START  ");
-    strcpy(display_line[LINE_4], "SW2:EM TOG");
+    strcpy(display_line[LINE_1], "  ECE 306 ");
+    strcpy(display_line[LINE_2], "  HW 06   ");
+    strcpy(display_line[LINE_3], "INTERRUPTS");
+    strcpy(display_line[LINE_4], INITIAL_L4_DISPLAY);
     display_changed = TRUE;
 }
 

@@ -69,6 +69,9 @@ void Init_Port2(void)
     P2SEL0 = P2SEL0_INIT;
     P2SEL1 = P2SEL1_INIT;
     P2REN  = P2REN_INIT;
+    P2IES  = P2IES_INIT;   // High-to-low edge interrupt transition
+    P2IFG  = P2IFG_INIT;   // Clear pending interrupt flags
+    P2IE   = P2IE_INIT;    // Enable Port 2 interrupt for SW2
 }
 
 //------------------------------------------------------------------------------
@@ -111,6 +114,9 @@ void Init_Port4(void)
     P4SEL0 = P4SEL0_INIT;
     P4SEL1 = P4SEL1_INIT;
     P4REN  = P4REN_INIT;
+    P4IES  = P4IES_INIT;   // High-to-low edge interrupt transition
+    P4IFG  = P4IFG_INIT;   // Clear pending interrupt flags
+    P4IE   = P4IE_INIT;    // Enable Port 4 interrupt for SW1
 }
 
 //------------------------------------------------------------------------------
