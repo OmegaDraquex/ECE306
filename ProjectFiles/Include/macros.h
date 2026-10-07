@@ -111,9 +111,7 @@
 #define SPIN_SPEED_LEFT         (950)
 
 // Project 6 Motion Speeds & Turn Calibrations
-#define P6_SEARCH_SPEED_LEFT    (700)     // Moderate speed for line search
-#define P6_SEARCH_SPEED_RIGHT   (700)
-#define P6_ALIGN_SPIN_SPEED     (550)     // Controlled spin speed for alignment
+#define P6_ALIGN_SPIN_SPEED     (450)     // Controlled spin speed for alignment
 #define P6_ALIGN_TURN_TIME      (70)      // ~350ms spin duration to straddle circle
 
 // Legacy Project 4 Constants
@@ -154,12 +152,63 @@
 //------------------------------------------------------------------------------
 // Project 6 State Machine States
 //------------------------------------------------------------------------------
-#define P6_IDLE                 (0)       // Idle / sensor monitoring
-#define P6_START_DELAY          (1)       // 1.0 second delay after SW1 press
-#define P6_SEARCH_LINE          (2)       // Driving forward searching for circle
-#define P6_LINE_DETECTED_STOP   (3)       // Stopped for 3-5 seconds after detection
-#define P6_ALIGN_LINE           (4)       // Turning to align over black line circle
-#define P6_LINE_ALIGNED         (5)       // Stopped over circle displaying ADC values
+#define P6_IDLE                 (0)
+#define P6_START_DELAY          (1)       // 1-second required start delay
+#define P6_SEARCH_LINE          (2)       // Driving forward toward circle
+#define P6_LINE_DETECTED_STOP   (3)       // 3-to-5 second required stop
+#define P6_ALIGN_TURN_1         (4)       // Turn 1: Sweep past the line
+#define P6_ALIGN_TURN_2         (5)       // Turn 2: Counter-correct back onto the line
+#define P6_LINE_ALIGNED         (6)       // Aligned and stopped over the line
+
+//------------------------------------------------------------------------------
+// Project 6 Motion Speeds & Turn Durations (5ms Timer B0 ticks)
+//------------------------------------------------------------------------------
+#define P6_SEARCH_SPEED_LEFT    (550)     // Forward search speed
+#define P6_SEARCH_SPEED_RIGHT   (550)
+#define P6_ALIGN_SPIN_FAST      (500)     // Primary sweep speed
+#define P6_ALIGN_SPIN_SLOW      (470)     // Slow, controlled reverse lock speed
+//------------------------------------------------------------------------------
+// Project 6 Line-Walk Parameters
+//------------------------------------------------------------------------------
+#define P6_WALK_TIME_TICKS      (60)      // 60 * 5ms = 300ms line walk to square chassis
+
+#define P6_WALK_SPEED_BASE      (490)     // Slow forward crawl along the tape
+#define P6_WALK_SPEED_STEER     (530)     // Outside wheel push during line adjustment
+#define P6_WALK_SPEED_SLOW      (450)     // Inside wheel crawl during line adjustment
+
+// State name alias
+#define P6_LINE_WALK            (5)       // State 5: Active line crawl
+
+#define TIME_3_5_SEC            (700)     // 700 * 5ms = 3500ms (in the 3-5s window)
+#define P6_TURN_CLEAR_TICKS     (5)      // 5ms (spin clear of initial tape)
+#define P6_OVERSHOOT_TICKS      (90)      // 24ms (carry past the line)
+#define P6_ALIGN_MAX_TICKS      (180)
+// Turn Directions
+#define SPIN_DIR_RIGHT          (1)
+#define SPIN_DIR_LEFT           (2)
+
+// Calibrated Line Thresholds (Adjust to match your current white vs black readings)
+#define BLACK_LINE_THRESHOLD_L  (910)     // White ~970-985, Black ~1020
+#define BLACK_LINE_THRESHOLD_R  (910)     // White ~850-900, Black ~1020
+#define MAX_ALIGN_CYCLES        (3)       // Number of settle cycles (set to 2 or 3)
+#define P6_PIVOT_SPEED          (650)     // Outside wheel speed to swing the arc
+#define P6_PIVOT_TIME_TICKS     (50)
+#define P6_ALIGN_SECANT_L       (7)       // Anchor left wheel, swing right sensor onto tape
+#define P6_ALIGN_SECANT_R       (8)       // Anchor right wheel, swing left sensor onto tape
+
+
+//------------------------------------------------------------------------------
+// Project 6 Alternating-Wheel Alignment Parameters
+//------------------------------------------------------------------------------
+#define P6_STEP_OUTER_WHEEL     (4)       // Rotate outer wheel until white
+#define P6_STEP_INNER_WHEEL     (5)       // Rotate inner wheel until black
+#define P6_LINE_ALIGNED         (6)       // Aligned and stopped over line
+
+#define P6_STEP_SPEED           (500)     // Motor PWM above 450 stall threshold
+#define P6_MAX_WALK_CYCLES      (6)       // Number of alternating step cycles (2 or 3)
+#define P6_STEP_MIN_TICKS       (5)       // 5 * 5ms = 25ms minimum step duration
+#define P6_STEP_TIMEOUT_TICKS   (120)      // 50 * 5ms = 250ms safety timeout per step
+#define TIME_3_5_SEC            (700)     // 700 * 5ms = 3500ms (3.5s pause)
 
 //------------------------------------------------------------------------------
 // ADC & Line Sensor Definitions (Project 6)
@@ -176,10 +225,8 @@
 // Line Detection Thresholds (10-bit ADC: 0 to 1023)
 // White paper reflects IR heavily -> lower voltage (< 400 counts)
 // Black tape absorbs IR -> higher voltage (> 600 counts)
-#define BLACK_LINE_THRESHOLD    (874)     // Cutoff between white paper & black tape
-#define WHITE_SURFACE_MAX       (790)     // Typical white surface ceiling
-#define BLACK_LINE_THRESHOLD_L   (1000)   // White ~782, Black ~966 -> midpoint ~1000
-#define BLACK_LINE_THRESHOLD_R   (935)    // White ~782, Black ~966 -> midpoint ~935
+#define BLACK_LINE_THRESHOLD    (900)     // Cutoff between white paper & black tape
+#define WHITE_SURFACE_MAX       (800)     // Typical white surface ceiling
 // Surface Position Classifications
 #define LINE_NONE               (0)       // Both sensors on white paper
 #define LINE_LEFT               (1)       // Left sensor on black line
@@ -197,6 +244,22 @@
 #define BCD_TENS_WEIGHT         (10)
 #define BCD_ONES_WEIGHT         (1)
 #define ASCII_CHAR_OFFSET       (0x30)    // ORing with 0x30 produces ASCII digit '0'-'9'
+
+
+//------------------------------------------------------------------------------
+// LCD Line Character Index Positions (Eliminating Magic Numbers)
+//------------------------------------------------------------------------------
+#define POS_L_LABEL             (0)
+#define POS_L_THOU              (1)
+#define POS_L_HUND              (2)
+#define POS_L_TENS              (3)
+#define POS_L_ONES              (4)
+#define POS_R_LABEL             (5)
+#define POS_R_THOU              (6)
+#define POS_R_HUND              (7)
+#define POS_R_TENS              (8)
+#define POS_R_ONES              (9)
+
 
 //------------------------------------------------------------------------------
 // Default Hardware Port Register Initializations

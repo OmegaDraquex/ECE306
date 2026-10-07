@@ -187,5 +187,8 @@ void Run_Project_5(void);
 // Project 6 Autonomous Line Detection & Circle Navigation
 void Start_Project_6(void);
 void Run_Project_6(void);
+void Pivot_Right(unsigned int outside_speed);
+void Pivot_Left(unsigned int outside_speed);
+
 
 #endif /* FUNCTIONS_H_ */

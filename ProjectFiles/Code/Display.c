@@ -38,6 +38,7 @@ void Display_Text(void)
     display_changed = TRUE;
 }
 
+
 //------------------------------------------------------------------------------
 // Function: Update_Sensor_Display
 // Description: Formats live analog readings (Thumbwheel, Left IR detector,
@@ -64,46 +65,48 @@ void Update_Sensor_Display(void)
     r_t  = tens;
     r_o  = ones;
 
-    // When vehicle is idle (manual TA inspection mode)
+    //--------------------------------------------------------------------------
+    // Mode A: Vehicle is Idle (Manual TA Inspection & Calibration Mode)
+    //--------------------------------------------------------------------------
     if (event == NONE)
     {
         // Line 1: Emitter state and Thumbwheel value ("EM:ON xxxx" or "EM:OF xxxx")
         HEXtoBCD(ADC_Thumb);
         if (emitter_state == EMITTER_ON)
         {
-            display_line[LINE_1][0] = 'E';
-            display_line[LINE_1][1] = 'M';
-            display_line[LINE_1][2] = ':';
-            display_line[LINE_1][3] = 'O';
-            display_line[LINE_1][4] = 'N';
-            display_line[LINE_1][5] = ' ';
+            display_line[LINE_1][0]           = 'E';
+            display_line[LINE_1][POS_L_THOU]  = 'M';
+            display_line[LINE_1][POS_L_HUND]  = ':';
+            display_line[LINE_1][POS_L_TENS]  = 'O';
+            display_line[LINE_1][POS_L_ONES]  = 'N';
+            display_line[LINE_1][POS_R_LABEL] = ' ';
         }
         else
         {
-            display_line[LINE_1][0] = 'E';
-            display_line[LINE_1][1] = 'M';
-            display_line[LINE_1][2] = ':';
-            display_line[LINE_1][3] = 'O';
-            display_line[LINE_1][4] = 'F';
-            display_line[LINE_1][5] = ' ';
+            display_line[LINE_1][0]           = 'E';
+            display_line[LINE_1][POS_L_THOU]  = 'M';
+            display_line[LINE_1][POS_L_HUND]  = ':';
+            display_line[LINE_1][POS_L_TENS]  = 'O';
+            display_line[LINE_1][POS_L_ONES]  = 'F';
+            display_line[LINE_1][POS_R_LABEL] = ' ';
         }
-        display_line[LINE_1][6] = thousands;
-        display_line[LINE_1][7] = hundreds;
-        display_line[LINE_1][8] = tens;
-        display_line[LINE_1][9] = ones;
+        display_line[LINE_1][POS_R_THOU]      = thousands;
+        display_line[LINE_1][POS_R_HUND]      = hundreds;
+        display_line[LINE_1][POS_R_TENS]      = tens;
+        display_line[LINE_1][POS_R_ONES]      = ones;
         display_line[LINE_1][LAST_CHAR_INDEX] = RESET_STATE;
 
         // Line 2: Left and Right Detector values ("LxxxxRyyyy")
-        display_line[LINE_2][0] = 'L';
-        display_line[LINE_2][1] = l_th;
-        display_line[LINE_2][2] = l_h;
-        display_line[LINE_2][3] = l_t;
-        display_line[LINE_2][4] = l_o;
-        display_line[LINE_2][5] = 'R';
-        display_line[LINE_2][6] = r_th;
-        display_line[LINE_2][7] = r_h;
-        display_line[LINE_2][8] = r_t;
-        display_line[LINE_2][9] = r_o;
+        display_line[LINE_2][POS_L_LABEL]     = 'L';
+        display_line[LINE_2][POS_L_THOU]      = l_th;
+        display_line[LINE_2][POS_L_HUND]      = l_h;
+        display_line[LINE_2][POS_L_TENS]      = l_t;
+        display_line[LINE_2][POS_L_ONES]      = l_o;
+        display_line[LINE_2][POS_R_LABEL]     = 'R';
+        display_line[LINE_2][POS_R_THOU]      = r_th;
+        display_line[LINE_2][POS_R_HUND]      = r_h;
+        display_line[LINE_2][POS_R_TENS]      = r_t;
+        display_line[LINE_2][POS_R_ONES]      = r_o;
         display_line[LINE_2][LAST_CHAR_INDEX] = RESET_STATE;
 
         // Line 3: Surface detection state
@@ -129,42 +132,88 @@ void Update_Sensor_Display(void)
         strcpy(display_line[LINE_4], "PRESS SW1 ");
         display_changed = TRUE;
     }
+    //--------------------------------------------------------------------------
+    // Mode B: Autonomous Project 6 Circle Intercept Run
+    //--------------------------------------------------------------------------
     else if (event == PROJECT6_RUN)
     {
-        // During searching and pause states, display live readings on Line 3
-        if ((p6_state == P6_SEARCH_LINE) || (p6_state == P6_LINE_DETECTED_STOP))
+        switch (p6_state)
         {
-            display_line[LINE_3][0] = 'L';
-            display_line[LINE_3][1] = l_th;
-            display_line[LINE_3][2] = l_h;
-            display_line[LINE_3][3] = l_t;
-            display_line[LINE_3][4] = l_o;
-            display_line[LINE_3][5] = 'R';
-            display_line[LINE_3][6] = r_th;
-            display_line[LINE_3][7] = r_h;
-            display_line[LINE_3][8] = r_t;
-            display_line[LINE_3][9] = r_o;
+        case P6_START_DELAY:
+            strcpy(display_line[LINE_1], "PROJECT 06");
+            strcpy(display_line[LINE_2], "START IN  ");
+            strcpy(display_line[LINE_3], "  1 SEC   ");
+            strcpy(display_line[LINE_4], "WAITING...");
+            break;
+
+        case P6_SEARCH_LINE:
+            strcpy(display_line[LINE_1], "PROJECT 06");
+            strcpy(display_line[LINE_2], "SEARCHING ");
+
+            // Line 3: Live sensor readings ("LxxxxRyyyy")
+            display_line[LINE_3][POS_L_LABEL]     = 'L';
+            display_line[LINE_3][POS_L_THOU]      = l_th;
+            display_line[LINE_3][POS_L_HUND]      = l_h;
+            display_line[LINE_3][POS_L_TENS]      = l_t;
+            display_line[LINE_3][POS_L_ONES]      = l_o;
+            display_line[LINE_3][POS_R_LABEL]     = 'R';
+            display_line[LINE_3][POS_R_THOU]      = r_th;
+            display_line[LINE_3][POS_R_HUND]      = r_h;
+            display_line[LINE_3][POS_R_TENS]      = r_t;
+            display_line[LINE_3][POS_R_ONES]      = r_o;
             display_line[LINE_3][LAST_CHAR_INDEX] = RESET_STATE;
-            display_changed = TRUE;
-        }
-        // Once stopped and aligned over the line, show values on Line 2
-        else if (p6_state == P6_LINE_ALIGNED)
-        {
-            display_line[LINE_2][0] = 'L';
-            display_line[LINE_2][1] = l_th;
-            display_line[LINE_2][2] = l_h;
-            display_line[LINE_2][3] = l_t;
-            display_line[LINE_2][4] = l_o;
-            display_line[LINE_2][5] = 'R';
-            display_line[LINE_2][6] = r_th;
-            display_line[LINE_2][7] = r_h;
-            display_line[LINE_2][8] = r_t;
-            display_line[LINE_2][9] = r_o;
+
+            strcpy(display_line[LINE_4], "FORWARD   ");
+            break;
+
+        case P6_LINE_DETECTED_STOP:
+            // Required by Carlson rubric: "Black Line" & "Detected"
+            strcpy(display_line[LINE_1], "PROJECT 06");
+            strcpy(display_line[LINE_2], "BLACK LINE");
+            strcpy(display_line[LINE_3], " DETECTED ");
+            strcpy(display_line[LINE_4], "STOP 3-5S ");
+            break;
+
+        case P6_ALIGN_TURN_1:
+            strcpy(display_line[LINE_1], "PROJECT 06");
+            strcpy(display_line[LINE_2], "ALIGNING  ");
+            strcpy(display_line[LINE_3], "SWEEP PAST");
+            strcpy(display_line[LINE_4], " TURN 1   ");
+            break;
+        case P6_LINE_WALK:
+            strcpy(display_line[LINE_1], "PROJECT 06");
+            strcpy(display_line[LINE_2], "WALKING   ");
+            strcpy(display_line[LINE_3], "TRACK LINE");
+            strcpy(display_line[LINE_4], "ALIGNING  ");
+            break;
+
+
+
+        case P6_LINE_ALIGNED:
+        default:
+            strcpy(display_line[LINE_1], "PROJECT 06");
+
+            // Required by Carlson rubric: display values of being over the black line
+            display_line[LINE_2][POS_L_LABEL]     = 'L';
+            display_line[LINE_2][POS_L_THOU]      = l_th;
+            display_line[LINE_2][POS_L_HUND]      = l_h;
+            display_line[LINE_2][POS_L_TENS]      = l_t;
+            display_line[LINE_2][POS_L_ONES]      = l_o;
+            display_line[LINE_2][POS_R_LABEL]     = 'R';
+            display_line[LINE_2][POS_R_THOU]      = r_th;
+            display_line[LINE_2][POS_R_HUND]      = r_h;
+            display_line[LINE_2][POS_R_TENS]      = r_t;
+            display_line[LINE_2][POS_R_ONES]      = r_o;
             display_line[LINE_2][LAST_CHAR_INDEX] = RESET_STATE;
-            display_changed = TRUE;
+
+            strcpy(display_line[LINE_3], "BLACK LINE");
+            strcpy(display_line[LINE_4], " ALIGNED  ");
+            break;
         }
+        display_changed = TRUE;
     }
 }
+
 
 //------------------------------------------------------------------------------
 // Function: Display_Process

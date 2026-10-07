@@ -16,19 +16,20 @@
 #include "Include/sensor.h"
 #include <string.h>
 
-extern char display_line[4][11];
+// External display and system tick tracking
+extern char display_line[DISPLAY_LINES][MAX_CHARS];
 extern volatile unsigned char display_changed;
-extern volatile unsigned int time_ticks_5ms;
-extern volatile char event;
+extern volatile unsigned int  time_ticks_5ms;
+extern volatile char          event;
 
 // Project 5 sequence control variables
 unsigned int p5_state = P5_IDLE;
-unsigned int p5_timer = 0;
+unsigned int p5_timer = STARTCOUNT;
 
-// Project 6 sequence control variables
-unsigned int p6_state            = P6_IDLE;
-unsigned int p6_timer            = 0;
-unsigned char line_first_detected = DETECTOR_NONE;
+// Project 6 sequence control variables (Allocates global memory for linker)
+volatile unsigned char p6_state            = P6_IDLE;
+volatile unsigned int  p6_timer            = STARTCOUNT;
+unsigned char          line_first_detected = DETECTOR_NONE;
 
 //------------------------------------------------------------------------------
 // Function: Init_Motors_PWM
@@ -65,10 +66,10 @@ void Init_Motors_PWM(void)
 //------------------------------------------------------------------------------
 void All_Motors_Off(void)
 {
-    RIGHT_FORWARD_SPEED = 0;
-    RIGHT_REVERSE_SPEED = 0;
-    LEFT_FORWARD_SPEED  = 0;
-    LEFT_REVERSE_SPEED  = 0;
+    RIGHT_FORWARD_SPEED = WHEEL_OFF;
+    RIGHT_REVERSE_SPEED = WHEEL_OFF;
+    LEFT_FORWARD_SPEED  = WHEEL_OFF;
+    LEFT_REVERSE_SPEED  = WHEEL_OFF;
 }
 
 //------------------------------------------------------------------------------
@@ -76,26 +77,26 @@ void All_Motors_Off(void)
 //------------------------------------------------------------------------------
 void Set_Right_Motor_Forward(unsigned int speed)
 {
-    RIGHT_REVERSE_SPEED = 0;
+    RIGHT_REVERSE_SPEED = WHEEL_OFF;
     RIGHT_FORWARD_SPEED = speed;
 }
 
 void Set_Left_Motor_Forward(unsigned int speed)
 {
-    LEFT_REVERSE_SPEED = 0;
-    LEFT_FORWARD_SPEED = speed;
+    LEFT_REVERSE_SPEED  = WHEEL_OFF;
+    LEFT_FORWARD_SPEED  = speed;
 }
 
 void Set_Right_Motor_Reverse(unsigned int speed)
 {
-    RIGHT_FORWARD_SPEED = 0;
+    RIGHT_FORWARD_SPEED = WHEEL_OFF;
     RIGHT_REVERSE_SPEED = speed;
 }
 
 void Set_Left_Motor_Reverse(unsigned int speed)
 {
-    LEFT_FORWARD_SPEED = 0;
-    LEFT_REVERSE_SPEED = speed;
+    LEFT_FORWARD_SPEED  = WHEEL_OFF;
+    LEFT_REVERSE_SPEED  = speed;
 }
 
 //------------------------------------------------------------------------------
@@ -123,6 +124,22 @@ void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed)
 {
     Set_Left_Motor_Reverse(left_speed);
     Set_Right_Motor_Forward(right_speed);
+}
+
+void Pivot_Right(unsigned int outside_speed)
+{
+    LEFT_REVERSE_SPEED  = WHEEL_OFF;
+    RIGHT_REVERSE_SPEED = WHEEL_OFF;
+    RIGHT_FORWARD_SPEED = WHEEL_OFF;
+    LEFT_FORWARD_SPEED  = outside_speed;
+}
+
+void Pivot_Left(unsigned int outside_speed)
+{
+    LEFT_REVERSE_SPEED  = WHEEL_OFF;
+    RIGHT_REVERSE_SPEED = WHEEL_OFF;
+    LEFT_FORWARD_SPEED  = WHEEL_OFF;
+    RIGHT_FORWARD_SPEED = outside_speed;
 }
 
 //------------------------------------------------------------------------------
@@ -158,15 +175,10 @@ void Start_Project_6(void)
 {
     All_Motors_Off();
     Emitter_On();                   // Turn on IR emitter to settle before reading
-    p6_timer = 0;
+    p6_timer = STARTCOUNT;
     p6_state = P6_START_DELAY;
     event = PROJECT6_RUN;
     line_first_detected = DETECTOR_NONE;
-
-    strcpy(display_line[LINE_1], "STARTING..");
-    strcpy(display_line[LINE_2], "DELAY 1s  ");
-    strcpy(display_line[LINE_3], "PROJECT 06");
-    strcpy(display_line[LINE_4], "  WAIT    ");
     display_changed = TRUE;
 }
 
@@ -176,15 +188,17 @@ void Start_Project_6(void)
 //              1. Delays 1 second after SW1 press.
 //              2. Drives forward to find the 3-foot black line circle.
 //              3. Stops when either detector senses the black line.
-//              4. Holds stop for 4 seconds displaying "Black Line" "Detected".
-//              5. Turns and aligns detectors directly above the black line circle.
+//              4. Holds stop for 3.5 seconds displaying "Black Line" "Detected".
+//              5. Alternating-wheel stepper: rotates outer wheel until white,
+//                 then inner wheel until black, repeating for N cycles.
 //              6. Halts over the line and displays detected ADC values.
 //------------------------------------------------------------------------------
 void Run_Project_6(void)
 {
-    static unsigned int last_ticks = 0;
-    unsigned int current_ticks = time_ticks_5ms;
-    unsigned int elapsed_ticks = current_ticks - last_ticks;
+    static unsigned int  last_ticks  = STARTCOUNT;
+    unsigned int         current_ticks = time_ticks_5ms;
+    unsigned int         elapsed_ticks = current_ticks - last_ticks;
+    static unsigned char walk_cycle  = STARTCOUNT;
 
     // Run on 5 ms interrupt time base without dropping coalesced ticks
     if (elapsed_ticks == 0)
@@ -200,127 +214,196 @@ void Run_Project_6(void)
         All_Motors_Off();
         break;
 
+    //--------------------------------------------------------------------------
+    // State 1: 1-Second Mandatory Start Delay
+    //--------------------------------------------------------------------------
     case P6_START_DELAY:
-        // Wait 1.0 second (200 ticks * 5ms) before initiating movement
         All_Motors_Off();
         if (p6_timer >= TIME_1_SEC)
         {
-            p6_timer = 0;
+            p6_timer = STARTCOUNT;
+            walk_cycle = STARTCOUNT;
+            line_first_detected = DETECTOR_NONE;
+
+            // Drive forward searching for the circle
             Move_Forward(P6_SEARCH_SPEED_LEFT, P6_SEARCH_SPEED_RIGHT);
             p6_state = P6_SEARCH_LINE;
-
-            strcpy(display_line[LINE_1], " SEARCHING");
-            strcpy(display_line[LINE_2], " FOR LINE ");
-            strcpy(display_line[LINE_3], "  MOVING  ");
-            strcpy(display_line[LINE_4], "FORWARD...");
-            display_changed = TRUE;
         }
         break;
 
+    //--------------------------------------------------------------------------
+    // State 2: Drive Forward Searching for Circle
+    //--------------------------------------------------------------------------
     case P6_SEARCH_LINE:
-        // Keep driving forward until a detector crosses onto black tape
         Move_Forward(P6_SEARCH_SPEED_LEFT, P6_SEARCH_SPEED_RIGHT);
 
-        if ((ADC_Left_Det >= BLACK_LINE_THRESHOLD) || (ADC_Right_Det >= BLACK_LINE_THRESHOLD))
+        // Track whichever detector crosses onto the tape first
+        if ((ADC_Left_Det >= BLACK_LINE_THRESHOLD_L) && (line_first_detected == DETECTOR_NONE))
         {
-            // Immediate stop upon line detection
+            line_first_detected = DETECTOR_LEFT;
+        }
+        else if ((ADC_Right_Det >= BLACK_LINE_THRESHOLD_R) && (line_first_detected == DETECTOR_NONE))
+        {
+            line_first_detected = DETECTOR_RIGHT;
+        }
+
+        // Stop immediately when either sensor senses black line
+        if ((ADC_Left_Det >= BLACK_LINE_THRESHOLD_L) || (ADC_Right_Det >= BLACK_LINE_THRESHOLD_R))
+        {
             All_Motors_Off();
 
-            // Track which detector struck the line first to choose turn direction
-            if (ADC_Left_Det > ADC_Right_Det)
+            if (line_first_detected == DETECTOR_NONE)
             {
-                line_first_detected = DETECTOR_LEFT;
-            }
-            else
-            {
-                line_first_detected = DETECTOR_RIGHT;
+                line_first_detected = (ADC_Left_Det >= ADC_Right_Det) ? DETECTOR_LEFT : DETECTOR_RIGHT;
             }
 
-            p6_timer = 0;
+            p6_timer = STARTCOUNT;
+            walk_cycle = STARTCOUNT;
             p6_state = P6_LINE_DETECTED_STOP;
-
-            strcpy(display_line[LINE_1], "BLACK LINE");
-            strcpy(display_line[LINE_2], " DETECTED ");
-            strcpy(display_line[LINE_3], "  STOPPED ");
-            strcpy(display_line[LINE_4], " WAIT 4s  ");
-            display_changed = TRUE;
         }
         break;
 
+    //--------------------------------------------------------------------------
+    // State 3: Stop for 3.5 Seconds (TA Rubric Verification)
+    //--------------------------------------------------------------------------
     case P6_LINE_DETECTED_STOP:
-        // Vehicle remains stopped for 4 seconds (within required 3 to 5 sec window)
         All_Motors_Off();
-        strcpy(display_line[LINE_1], "BLACK LINE");
-        strcpy(display_line[LINE_2], " DETECTED ");
-        display_changed = TRUE;
-
-        if (p6_timer >= TIME_4_SEC)
+        if (p6_timer >= TIME_3_5_SEC)
         {
-            p6_timer = 0;
-            p6_state = P6_ALIGN_LINE;
+            p6_timer = STARTCOUNT;
+            walk_cycle = STARTCOUNT;
 
-            // Turn towards the side of first detection to align over circle
-            if (line_first_detected == DETECTOR_LEFT)
+            // Step 1: Start rotating outer wheel forward
+            if (line_first_detected == DETECTOR_RIGHT)
             {
-                Spin_Counterclockwise(P6_ALIGN_SPIN_SPEED, P6_ALIGN_SPIN_SPEED);
+                // Aligning Right: Outer wheel is Left
+                Set_Left_Motor_Forward(P6_STEP_SPEED);
+                Set_Right_Motor_Forward(WHEEL_OFF);
             }
             else
             {
-                Spin_Clockwise(P6_ALIGN_SPIN_SPEED, P6_ALIGN_SPIN_SPEED);
+                // Aligning Left: Outer wheel is Right
+                Set_Right_Motor_Forward(P6_STEP_SPEED);
+                Set_Left_Motor_Forward(WHEEL_OFF);
             }
 
-            strcpy(display_line[LINE_1], " ALIGNING ");
-            strcpy(display_line[LINE_2], " TO LINE  ");
-            strcpy(display_line[LINE_3], " TURNING  ");
-            strcpy(display_line[LINE_4], "..........");
-            display_changed = TRUE;
+            p6_state = P6_STEP_OUTER_WHEEL;
         }
         break;
 
-    case P6_ALIGN_LINE:
-        // Continue turning until both sensors see black or calibration turn finishes
-        if ((p6_timer >= P6_ALIGN_TURN_TIME) ||
-            ((ADC_Left_Det >= BLACK_LINE_THRESHOLD) && (ADC_Right_Det >= BLACK_LINE_THRESHOLD)))
+    //--------------------------------------------------------------------------
+    // State 4: Rotate Outer Wheel Forward Until Outer Sensor Sees White
+    //--------------------------------------------------------------------------
+    case P6_STEP_OUTER_WHEEL:
         {
-            All_Motors_Off();
-            p6_timer = 0;
-            p6_state = P6_LINE_ALIGNED;
+            unsigned char outer_sees_white;
 
-            strcpy(display_line[LINE_1], "BLACK LINE");
-            strcpy(display_line[LINE_3], " ALIGNED  ");
-            strcpy(display_line[LINE_4], " COMPLETE ");
-            display_changed = TRUE;
+            if (line_first_detected == DETECTOR_RIGHT)
+            {
+                // Outer sensor is Left
+                outer_sees_white = (ADC_Left_Det < BLACK_LINE_THRESHOLD_L);
+            }
+            else
+            {
+                // Outer sensor is Right
+                outer_sees_white = (ADC_Right_Det < BLACK_LINE_THRESHOLD_R);
+            }
+
+            // Stop outer wheel once it swings off tape onto white (with minimum step & timeout)
+            if ((outer_sees_white && (p6_timer >= P6_STEP_MIN_TICKS)) || (p6_timer >= P6_STEP_TIMEOUT_TICKS))
+            {
+                All_Motors_Off();
+                p6_timer = STARTCOUNT;
+
+                // Step 2: Now rotate inner wheel forward toward the line
+                if (line_first_detected == DETECTOR_RIGHT)
+                {
+                    // Inner wheel is Right
+                    Set_Right_Motor_Forward(P6_STEP_SPEED);
+                    Set_Left_Motor_Forward(WHEEL_OFF);
+                }
+                else
+                {
+                    // Inner wheel is Left
+                    Set_Left_Motor_Forward(P6_STEP_SPEED);
+                    Set_Right_Motor_Forward(WHEEL_OFF);
+                }
+
+                p6_state = P6_STEP_INNER_WHEEL;
+            }
         }
         break;
 
-    case P6_LINE_ALIGNED:
-        // Final state: car stationary with sensors straddling the circle
-        All_Motors_Off();
-        strcpy(display_line[LINE_1], "BLACK LINE");
-        strcpy(display_line[LINE_3], " ALIGNED  ");
-        strcpy(display_line[LINE_4], " COMPLETE ");
-        display_changed = TRUE;
+    //--------------------------------------------------------------------------
+    // State 5: Rotate Inner Wheel Forward Until Inner Sensor Catches Black Tape
+    //--------------------------------------------------------------------------
+    case P6_STEP_INNER_WHEEL:
+        {
+            unsigned char inner_sees_black;
+
+            if (line_first_detected == DETECTOR_RIGHT)
+            {
+                // Inner sensor is Right
+                inner_sees_black = (ADC_Right_Det >= BLACK_LINE_THRESHOLD_R);
+            }
+            else
+            {
+                // Inner sensor is Left
+                inner_sees_black = (ADC_Left_Det >= BLACK_LINE_THRESHOLD_L);
+            }
+
+            // Stop inner wheel once black line is touched
+            if ((inner_sees_black && (p6_timer >= P6_STEP_MIN_TICKS)) || (p6_timer >= P6_STEP_TIMEOUT_TICKS))
+            {
+                All_Motors_Off();
+                p6_timer = STARTCOUNT;
+                walk_cycle++;
+
+                unsigned char both_black = (ADC_Left_Det >= BLACK_LINE_THRESHOLD_L) &&
+                                           (ADC_Right_Det >= BLACK_LINE_THRESHOLD_R);
+
+                // Stop if both sensors are over the black tape OR cycle limit reached
+                if (both_black || (walk_cycle >= P6_MAX_WALK_CYCLES))
+                {
+                    p6_state = P6_LINE_ALIGNED;
+                }
+                else
+                {
+                    // Repeat next alternating step cycle
+                    if (line_first_detected == DETECTOR_RIGHT)
+                    {
+                        Set_Left_Motor_Forward(P6_STEP_SPEED);
+                        Set_Right_Motor_Forward(WHEEL_OFF);
+                    }
+                    else
+                    {
+                        Set_Right_Motor_Forward(P6_STEP_SPEED);
+                        Set_Left_Motor_Forward(WHEEL_OFF);
+                    }
+                    p6_state = P6_STEP_OUTER_WHEEL;
+                }
+            }
+        }
         break;
 
+    //--------------------------------------------------------------------------
+    // State 6: Aligned & Stopped Squarely Over Black Line Circle
+    //--------------------------------------------------------------------------
+    case P6_LINE_ALIGNED:
     default:
         All_Motors_Off();
-        p6_state = P6_IDLE;
         break;
     }
 }
 
 //==============================================================================
-// PROJECT 5: Timed Movement Sequence (Preserved & Optimized)
+// PROJECT 5: Timed Movement Sequence (Preserved for Backwards Compatibility)
 //==============================================================================
 
-//------------------------------------------------------------------------------
-// Function: Start_Project_5
-// Description: Initiates Project 5 motion sequence.
-//------------------------------------------------------------------------------
 void Start_Project_5(void)
 {
     All_Motors_Off();
-    p5_timer = 0;
+    p5_timer = STARTCOUNT;
     p5_state = P5_START_DELAY;
     event = PROJECT5_RUN;
     strcpy(display_line[LINE_1], "START IN 3");
@@ -328,14 +411,9 @@ void Start_Project_5(void)
     display_changed = TRUE;
 }
 
-//------------------------------------------------------------------------------
-// Function: Run_Project_5
-// Description: Optimized Project 5 sequence using accumulator tick tracking
-//              to eliminate lost ticks and slow movement pacing.
-//------------------------------------------------------------------------------
 void Run_Project_5(void)
 {
-    static unsigned int last_ticks = 0;
+    static unsigned int last_ticks = STARTCOUNT;
     unsigned int current_ticks = time_ticks_5ms;
     unsigned int elapsed_ticks = current_ticks - last_ticks;
 
@@ -365,7 +443,7 @@ void Run_Project_5(void)
 
         if (p5_timer >= TIME_3_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             Move_Forward(FWD_SPEED_LEFT, FWD_SPEED_RIGHT);
             p5_state = P5_FWD_1;
         }
@@ -376,7 +454,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             All_Motors_Off();
             p5_state = P5_PAUSE_1;
         }
@@ -387,7 +465,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             Move_Reverse(REV_SPEED_LEFT, REV_SPEED_RIGHT);
             p5_state = P5_REV_2;
         }
@@ -398,7 +476,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_2_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             All_Motors_Off();
             p5_state = P5_PAUSE_2;
         }
@@ -409,7 +487,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             Move_Forward(FWD_SPEED_LEFT, FWD_SPEED_RIGHT);
             p5_state = P5_FWD_2;
         }
@@ -420,7 +498,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             All_Motors_Off();
             p5_state = P5_PAUSE_3;
         }
@@ -431,7 +509,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_1_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             Spin_Clockwise(SPIN_SPEED_LEFT, SPIN_SPEED_RIGHT);
             p5_state = P5_SPIN_CW;
         }
@@ -442,7 +520,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_3_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             All_Motors_Off();
             p5_state = P5_PAUSE_4;
         }
@@ -453,7 +531,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_2_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             Spin_Counterclockwise(SPIN_SPEED_LEFT, SPIN_SPEED_RIGHT);
             p5_state = P5_SPIN_CCW;
         }
@@ -464,7 +542,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_3_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             All_Motors_Off();
             p5_state = P5_PAUSE_5;
         }
@@ -475,7 +553,7 @@ void Run_Project_5(void)
         display_changed = TRUE;
         if (p5_timer >= TIME_2_SEC)
         {
-            p5_timer = 0;
+            p5_timer = STARTCOUNT;
             p5_state = P5_DONE;
         }
         break;
