@@ -176,9 +176,10 @@
 // Line Detection Thresholds (10-bit ADC: 0 to 1023)
 // White paper reflects IR heavily -> lower voltage (< 400 counts)
 // Black tape absorbs IR -> higher voltage (> 600 counts)
-#define BLACK_LINE_THRESHOLD    (550)     // Cutoff between white paper & black tape
-#define WHITE_SURFACE_MAX       (400)     // Typical white surface ceiling
-
+#define BLACK_LINE_THRESHOLD    (874)     // Cutoff between white paper & black tape
+#define WHITE_SURFACE_MAX       (790)     // Typical white surface ceiling
+#define BLACK_LINE_THRESHOLD_L   (1000)   // White ~782, Black ~966 -> midpoint ~1000
+#define BLACK_LINE_THRESHOLD_R   (935)    // White ~782, Black ~966 -> midpoint ~935
 // Surface Position Classifications
 #define LINE_NONE               (0)       // Both sensors on white paper
 #define LINE_LEFT               (1)       // Left sensor on black line

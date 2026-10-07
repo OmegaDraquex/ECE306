@@ -76,7 +76,13 @@ __interrupt void Timer0_B0_ISR(void)
     if (++adc_sample_divider >= 2)
     {
         adc_sample_divider = 0;
-        Start_ADC_Sequence();
+        if (!(ADCCTL0 & ADCENC))
+            {
+                adc_char = ADC_CHANNEL_THUMB;
+                ADCCTL0 &= ~ADCENC;
+                ADCMCTL0 = ADCINCH_5;
+                ADCCTL0 |= ADCENC | ADCSC;
+            }
     }
 
     // Toggle Green LED every 500 ms (100 * 5 ms) as heartbeat indicator

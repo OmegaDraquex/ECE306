@@ -83,8 +83,8 @@ void Init_ADC(void)
 //------------------------------------------------------------------------------
 void Start_ADC_Sequence(void)
 {
-    // Only trigger if no conversion is currently active
-    if (!(ADCCTL0 & ADCENC))
+    // Start sequence only if ADC is not currently converting
+    if (!(ADCCTL1 & ADCBUSY))
     {
         adc_char = ADC_CHANNEL_THUMB;
         ADCCTL0 &= ~ADCENC;
@@ -149,6 +149,7 @@ __interrupt void ADC_ISR(void)
             ADC_Right_Det = ADCMEM0;
             adc_char = ADC_CHANNEL_THUMB;
             adc_data_ready = TRUE;
+            ADCCTL0 &= ~ADCENC;
             break;
 
         default:

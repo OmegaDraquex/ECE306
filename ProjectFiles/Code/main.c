@@ -47,7 +47,7 @@ void main(void)
     Init_ADC();               // Configure 10-bit ADC for Thumbwheel and IR detectors
 
     // Start with IR Emitter OFF for baseline ambient calibration
-    Emitter_Off();
+    Emitter_On();
 
     // Display initial Project 6 splash screen
     Display_Text();
