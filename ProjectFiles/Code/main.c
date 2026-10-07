@@ -1,6 +1,8 @@
 //==============================================================================
 // File Name:    main.c
-// Description:  Main application source file for Project 5.
+// Description:  Main application source file for Project 6 line detection
+//               and circle navigation robot car.
+//
 // Author:       Anthony Bianchi
 // Date:         October 2026
 // Built with:   Code Composer Studio v12+
@@ -12,50 +14,68 @@
 #include "Include/LCD.h"
 #include "Include/ports.h"
 #include "Include/macros.h"
+#include "Include/sensor.h"
 
-// --- Global Variable Definitions ---
-volatile char event = NONE;   // <--- Added to resolve linker error
-volatile char state = WAIT;   // <--- Added
+// System state and active event tracking
+volatile char event = NONE;
+volatile char state = WAIT;
 
 extern char display_line[4][11];
-extern char *display[4];
 extern volatile unsigned char display_changed;
-extern volatile unsigned char update_display;
 
+//------------------------------------------------------------------------------
+// Function: main
+// Description: Microcontroller entry point. Initializes peripherals, unlocks
+//              high-impedance GPIO mode, starts background hardware timers and
+//              ADC, and enters the real-time cooperative foreground loop.
+//------------------------------------------------------------------------------
 void main(void)
 {
-    PM5CTL0 &= ~LOCKLPM5; // Unlock GPIO pins
+    // Unlock GPIO pins from high-impedance power-on state
+    PM5CTL0 &= ~LOCKLPM5;
 
-    Init_Ports();         // Initialize I/O Ports
-    Init_Clocks();        // Initialize Clock System (MCLK=8MHz, SMCLK=8MHz)
-    Init_Timers();        // Configure Timer B0 (5ms tick)
-    Init_Display();       // Clear LCD buffers
-    Init_SPI_B1();        // Initialize SPI for LCD
-    Init_LCD();           // Initialize LCD Controller
-    All_Motors_Off();     // Ensure motors are completely off
-    Init_Motors_PWM();    // Configure Timer B3 for motor PWM
+    // Peripheral and Hardware Initializations
+    Init_Ports();             // Configure all GPIO and multiplexed pins
+    Init_Clocks();            // Set MCLK = 8MHz, SMCLK = 8MHz, ACLK = 32.768kHz
+    Init_Conditions();        // Clear global motion and tracking flags
+    Init_Timers();            // Configure Timer B0 (5ms periodic time base)
+    Init_Display();           // Clear LCD display buffers and initialize line pointers
+    Init_SPI_B1();            // Initialize SPI peripheral for LCD communication
+    Init_LCD();               // Send initialization sequence to DOGS104 LCD
+    All_Motors_Off();         // Ensure motor PWM outputs are off
+    Init_Motors_PWM();        // Configure Timer B3 for 8kHz motor PWM
+    Init_ADC();               // Configure 10-bit ADC for Thumbwheel and IR detectors
 
-    // Display initial splash
+    // Start with IR Emitter OFF for baseline ambient calibration
+    Emitter_Off();
+
+    // Display initial Project 6 splash screen
     Display_Text();
-    strcpy(display_line[0], "PRESS SW1 ");
-    strcpy(display_line[1], "PROJECT 05");
-    display_changed = TRUE;
 
-    // Enable global interrupts
-    __bis_SR_register(GIE);
+    // Enable global maskable interrupts
+    enable_interrupts();
 
     //--------------------------------------------------------------------------
     // Operating System Foreground Loop
     //--------------------------------------------------------------------------
     while (ALWAYS)
     {
-        P6OUT |= LCD_BACKLITE;       // Maintain LCD backlight
-        P3OUT ^= TEST_PROBE;         // Test probe toggle
+        // Toggle test probe on P3.0 to measure loop frequency on oscilloscope
+        P3OUT ^= TEST_PROBE;
 
-        Check_Motor_Safety();        // Hardware shoot-through protection (Step 12)
-        Display_Process();           // Update LCD screen every 200ms
-        Switches_Process();          // Poll SW1 & SW2 using 5ms ticks
-        switch_state_machine();      // Run active motion sequence
+        // Verify H-bridge shoot-through protection
+        Check_Motor_Safety();
+
+        // Format live sensor and line tracking values into display buffers
+        Update_Sensor_Display();
+
+        // Refresh physical LCD screen at 200ms intervals
+        Display_Process();
+
+        // Debounce SW1 (Project 6 Start) and SW2 (Emergency Stop / Emitter Toggle)
+        Switches_Process();
+
+        // Execute active autonomous movement state machine
+        switch_state_machine();
     }
 }
-

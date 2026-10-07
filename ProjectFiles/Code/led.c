@@ -1,39 +1,57 @@
 //==============================================================================
 // File Name:    led.c
-// Description:  Source file containing led configuration.
+// Description:  Indicator LED control, IR emitter switching, and LCD backlight
+//               hardware output routines.
 //
 // Author:       Anthony Bianchi
-// Date:         September 2026
+// Date:         October 2026
 // Built with:   Code Composer Studio v12+
-// Globals:      None
 //==============================================================================
 
-//------------------------------------------------------------------------------
-// Utilization
-//------------------------------------------------------------------------------
-// Init_LEDs - configures the LED pins to a known startup state.
-//------------------------------------------------------------------------------
-
+#include "msp430.h"
 #include "Include/LCD.h"
 #include "Include/macros.h"
-#include "msp430.h"
+#include "Include/ports.h"
 #include "Include/functions.h"
 
 //------------------------------------------------------------------------------
 // Function: Init_LEDs
-// Description: Configures the LED outputs to a known off state so the board
-//              starts in a clean, deterministic condition before application
-//              tasks begin toggling or driving indicators.
-// Parameters: None
-// Returns: None
+// Description: Configures the user LEDs to a known off state at system startup.
 //------------------------------------------------------------------------------
 void Init_LEDs(void)
 {
-  //------------------------------------------------------------------------------
-  // LED Configurations
-  //------------------------------------------------------------------------------
-  // Turns on both LEDs
-  P1OUT &= ~RED_LED;
-  P6OUT &= ~GRN_LED;
-  //------------------------------------------------------------------------------
+    P1OUT &= ~RED_LED;    // Turn off Red LED (P1.0)
+    P6OUT &= ~GRN_LED;    // Turn off Green LED (P6.6)
+}
+
+//------------------------------------------------------------------------------
+// Function: IR_LED_control
+// Description: Controls power to the center IR LED emitter (P2.2).
+//------------------------------------------------------------------------------
+void IR_LED_control(char selection)
+{
+    if (selection == ON)
+    {
+        P2OUT |= IR_LED;
+    }
+    else
+    {
+        P2OUT &= ~IR_LED;
+    }
+}
+
+//------------------------------------------------------------------------------
+// Function: Backlite_control
+// Description: Controls the LCD backlight pin (P6.0).
+//------------------------------------------------------------------------------
+void Backlite_control(char selection)
+{
+    if (selection == ON)
+    {
+        P6OUT |= LCD_BACKLITE;
+    }
+    else
+    {
+        P6OUT &= ~LCD_BACKLITE;
+    }
 }

@@ -1,7 +1,9 @@
 //==============================================================================
 // File Name:    clocks.c
-// Description:  Source file containing microcontroller clock system initialization
-//               and frequency trimming routines.
+// Description:  Clock system configuration for the MSP430FR2355.
+//               Configures ACLK = 32.768 kHz (XT1 crystal),
+//               MCLK = 8.0 MHz (DCO FLL), and SMCLK = 8.0 MHz.
+//
 // Author:       Anthony Bianchi
 // Date:         October 2026
 // Built with:   Code Composer Studio v12+
@@ -13,54 +15,74 @@
 
 //------------------------------------------------------------------------------
 // Function: Init_Clocks
-// Description: Configures ACLK = 32768Hz, MCLK = 8MHz, SMCLK = 8MHz.
+// Description: Configures the MSP430FR2355 Clock System (CS) to provide:
+//              - ACLK  = 32.768 kHz from external low-frequency crystal (XT1)
+//              - MCLK  = 8.0 MHz from Frequency Locked Loop (FLL) digitally trimmed
+//              - SMCLK = 8.0 MHz derived from MCLK for timers and peripherals
 //------------------------------------------------------------------------------
 void Init_Clocks(void)
 {
-    WDTCTL = WDTPW | WDTHOLD; // Disable watchdog
+    // Halt Watchdog Timer during clock initialization
+    WDTCTL = WDTPW | WDTHOLD;
 
+    // Clear oscillator fault flags until crystal and DCO stabilize
     do {
-        CSCTL7 &= ~XT1OFFG;   // Clear XT1 fault flag
-        CSCTL7 &= ~DCOFFG;   // Clear DCO fault flag
-        SFRIFG1 &= ~OFIFG;
+        CSCTL7 &= ~XT1OFFG;         // Clear XT1 oscillator fault flag
+        CSCTL7 &= ~DCOFFG;          // Clear DCO oscillator fault flag
+        SFRIFG1 &= ~OFIFG;          // Clear system oscillator fault flag
     } while (SFRIFG1 & OFIFG);
 
-    __bis_SR_register(SCG0); // Disable FLL
+    // Disable Frequency Locked Loop (FLL) while reconfiguring registers
+    __bis_SR_register(SCG0);
 
+    // CSCTL1: Enable DCO frequency trim and select 8MHz frequency range (DCORSEL_3)
     CSCTL1 = DCOFTRIMEN_1 | DCOFTRIM0 | DCOFTRIM1 | DCORSEL_3;
-    CSCTL2 = FLLD_0 + 243;   // DCODIV = 8MHz
-    CSCTL3 |= SELREF__XT1CLK;// Set XT1CLK as FLL reference source
 
-    __delay_cycles(3);
-    __bic_SR_register(SCG0); // Enable FLL
+    // CSCTL2: Multiplier for 8MHz from 32.768kHz reference: (243 + 1) * 32768 = 7.995 MHz ≈ 8 MHz
+    CSCTL2 = FLLD_0 + FLL_FLLN_8MHZ;
+
+    // CSCTL3: Set external XT1 32.768 kHz crystal as FLL reference clock
+    CSCTL3 |= SELREF__XT1CLK;
+
+    // Allow clock system settling time
+    __delay_cycles(FLL_LOOP_DELAY);
+
+    // Re-enable FLL and run dynamic software trim algorithm
+    __bic_SR_register(SCG0);
     Software_Trim();
 
+    // CSCTL4: SELA = XT1CLK (32.768 kHz), SELMS = DCOCLKDIV (8 MHz)
     CSCTL4 = SELA__XT1CLK | SELMS__DCOCLKDIV;
-    CSCTL5 |= DIVM__1 | DIVS__1; // MCLK = 8MHz, SMCLK = 8MHz
 
+    // CSCTL5: MCLK divider = 1 (8 MHz), SMCLK divider = 1 (8 MHz)
+    CSCTL5 |= DIVM__1 | DIVS__1;
+
+    // Unlock GPIO power configuration
     PM5CTL0 &= ~LOCKLPM5;
 }
 
 //------------------------------------------------------------------------------
 // Function: Software_Trim
+// Description: Optimizes the DCO tap setting to minimize frequency error
+//              relative to the target 8 MHz operating point.
 //------------------------------------------------------------------------------
 void Software_Trim(void)
 {
-    unsigned int oldDcoTap = 0xffff;
-    unsigned int newDcoTap = 0xffff;
-    unsigned int newDcoDelta = 0xffff;
-    unsigned int bestDcoDelta = 0xffff;
-    unsigned int csCtl0Copy = 0;
-    unsigned int csCtl1Copy = 0;
-    unsigned int csCtl0Read = 0;
-    unsigned int csCtl1Read = 0;
-    unsigned int dcoFreqTrim = 3;
-    unsigned char endLoop = 0;
+    unsigned int oldDcoTap     = DCO_MAX_DELTA_INIT;
+    unsigned int newDcoTap     = DCO_MAX_DELTA_INIT;
+    unsigned int newDcoDelta   = DCO_MAX_DELTA_INIT;
+    unsigned int bestDcoDelta  = DCO_MAX_DELTA_INIT;
+    unsigned int csCtl0Copy    = CLEAR_REGISTER;
+    unsigned int csCtl1Copy    = CLEAR_REGISTER;
+    unsigned int csCtl0Read    = CLEAR_REGISTER;
+    unsigned int csCtl1Read    = CLEAR_REGISTER;
+    unsigned int dcoFreqTrim   = DCO_FREQ_TRIM_DEFAULT;
+    unsigned char endLoop      = FALSE;
 
     do {
-        CSCTL0 = 0x100; // DCO Tap = 256
+        CSCTL0 = DCO_TAP_DEFAULT;   // Set starting DCO tap to midpoint (256)
         do {
-            CSCTL7 &= ~DCOFFG;
+            CSCTL7 &= ~DCOFFG;      // Clear DCO fault flag
         } while (CSCTL7 & DCOFFG);
 
         __delay_cycles((unsigned int)3000 * MCLK_FREQ_MHZ);
@@ -68,37 +90,47 @@ void Software_Trim(void)
 
         csCtl0Read = CSCTL0;
         csCtl1Read = CSCTL1;
-        oldDcoTap = newDcoTap;
-        newDcoTap = csCtl0Read & 0x01ff;
-        dcoFreqTrim = (csCtl1Read & 0x0070) >> 4;
+        oldDcoTap  = newDcoTap;
+        newDcoTap  = csCtl0Read & 0x01FF;
+        dcoFreqTrim = (csCtl1Read & 0x0070) >> DCO_TRIM_SHIFT;
 
-        if (newDcoTap < 256) {
-            newDcoDelta = 256 - newDcoTap;
-            if ((oldDcoTap != 0xffff) && (oldDcoTap >= 256)) {
-                endLoop = 1;
-            } else {
-                dcoFreqTrim--;
-                CSCTL1 = (csCtl1Read & (~DCOFTRIM)) | (dcoFreqTrim << 4);
+        if (newDcoTap < DCO_TAP_MIDPOINT)
+        {
+            newDcoDelta = DCO_TAP_MIDPOINT - newDcoTap;
+            if ((oldDcoTap != DCO_MAX_DELTA_INIT) && (oldDcoTap >= DCO_TAP_MIDPOINT))
+            {
+                endLoop = TRUE;
             }
-        } else {
-            newDcoDelta = newDcoTap - 256;
-            if (oldDcoTap < 256) {
-                endLoop = 1;
-            } else {
+            else
+            {
+                dcoFreqTrim--;
+                CSCTL1 = (csCtl1Read & (~DCOFTRIM)) | (dcoFreqTrim << DCO_TRIM_SHIFT);
+            }
+        }
+        else
+        {
+            newDcoDelta = newDcoTap - DCO_TAP_MIDPOINT;
+            if (oldDcoTap < DCO_TAP_MIDPOINT)
+            {
+                endLoop = TRUE;
+            }
+            else
+            {
                 dcoFreqTrim++;
-                CSCTL1 = (csCtl1Read & (~DCOFTRIM)) | (dcoFreqTrim << 4);
+                CSCTL1 = (csCtl1Read & (~DCOFTRIM)) | (dcoFreqTrim << DCO_TRIM_SHIFT);
             }
         }
 
-        if (newDcoDelta < bestDcoDelta) {
-            csCtl0Copy = csCtl0Read;
-            csCtl1Copy = csCtl1Read;
+        if (newDcoDelta < bestDcoDelta)
+        {
+            csCtl0Copy    = csCtl0Read;
+            csCtl1Copy    = csCtl1Read;
             bestDcoDelta = newDcoDelta;
         }
-    } while (endLoop == 0);
+    } while (endLoop == FALSE);
 
+    // Apply the best identified calibration tap and trim settings
     CSCTL0 = csCtl0Copy;
     CSCTL1 = csCtl1Copy;
     while (CSCTL7 & (FLLUNLOCK0 | FLLUNLOCK1));
-
 }
