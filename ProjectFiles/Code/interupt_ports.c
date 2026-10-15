@@ -67,10 +67,20 @@ __interrupt void switchP4_interrupt(void)
         TB0CCTL1 &= ~CCIFG;
         TB0CCTL1 |= CCIE;
 
-        // 6. Update Line 4 display to indicate Switch 1 pressed
-        strcpy(display_line[LINE_4], SWITCH_1_DISPLAY);
-        display_changed = TRUE;
-        update_display  = TRUE;
+        // 6. Update Line 4 display to indicate Switch 1 pressed ("Switch  1 ")
+                display_line[LINE_4][0]  = 'S';
+                display_line[LINE_4][1]  = 'w';
+                display_line[LINE_4][2]  = 'i';
+                display_line[LINE_4][3]  = 't';
+                display_line[LINE_4][4]  = 'c';
+                display_line[LINE_4][5]  = 'h';
+                display_line[LINE_4][6]  = ' ';
+                display_line[LINE_4][7]  = ' ';
+                display_line[LINE_4][8]  = '1';
+                display_line[LINE_4][9]  = ' ';
+                display_line[LINE_4][10] = '\0';
+                display_changed = TRUE;
+                update_display  = TRUE;
     }
 }
 
@@ -114,8 +124,18 @@ __interrupt void switchP2_interrupt(void)
         TB0CCTL2 &= ~CCIFG;
         TB0CCTL2 |= CCIE;
 
-        // 6. Update Line 4 display to indicate Switch 2 pressed
-        strcpy(display_line[LINE_4], SWITCH_2_DISPLAY);
+        // 6. Update Line 4 display to indicate Switch 2 pressed ("Switch  2 ")
+        display_line[LINE_4][0]  = 'S';
+        display_line[LINE_4][1]  = 'w';
+        display_line[LINE_4][2]  = 'i';
+        display_line[LINE_4][3]  = 't';
+        display_line[LINE_4][4]  = 'c';
+        display_line[LINE_4][5]  = 'h';
+        display_line[LINE_4][6]  = ' ';
+        display_line[LINE_4][7]  = ' ';
+        display_line[LINE_4][8]  = '2';
+        display_line[LINE_4][9]  = ' ';
+        display_line[LINE_4][10] = '\0';
         display_changed = TRUE;
         update_display  = TRUE;
     }

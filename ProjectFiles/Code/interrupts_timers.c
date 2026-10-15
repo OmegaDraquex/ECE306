@@ -26,7 +26,8 @@ volatile unsigned int Time_Sequence         = RESET_STATE;
 volatile char one_time                      = RESET_STATE;
 
 extern volatile unsigned char update_display;
-
+volatile unsigned int time_ticks_5ms        = STARTCOUNT;
+volatile unsigned int time_change           = RESET_STATE;
 //------------------------------------------------------------------------------
 // Function:          Timer0_B0_ISR
 // Description:       Dedicated Interrupt Service Routine for Timer B0 CCR0 compare
