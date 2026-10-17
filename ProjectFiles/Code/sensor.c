@@ -1,12 +1,14 @@
 //==============================================================================
-// File Name:    sensor.c
-// Description:  Analog-to-Digital Converter (ADC) configuration, interrupt
-//               sequencer, IR line detector processing, thumbwheel reading,
-//               and BCD display conversion.
+// File Name: sensor.c
+// Description: Analog-to-Digital Converter (ADC) configuration, 4-channel
+//              interrupt sequencer (Thumbwheel A5, Left Detector A2, Right
+//              Detector A3, Battery Monitor A8), EMA-filtered 2x 18650 battery
+//              voltage tracking, IR emitter control, division-free BCD
+//              conversion, and Project 7 calibration engine.
 //
-// Author:       Anthony Bianchi
-// Date:         October 2026
-// Built with:   Code Composer Studio v12+
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
 //==============================================================================
 
 #include "msp430.h"
@@ -15,75 +17,70 @@
 #include "Include/functions.h"
 #include "Include/sensor.h"
 
-//------------------------------------------------------------------------------
-// Global BCD Character Storage (Required by Carlson Project 6)
-//------------------------------------------------------------------------------
 char thousands = '0';
 char hundreds  = '0';
 char tens      = '0';
 char ones      = '0';
 
-//------------------------------------------------------------------------------
-// ADC Conversion Results and Sequencing Flags
-//------------------------------------------------------------------------------
-volatile unsigned int ADC_Thumb     = 0;  // Channel A5 (P1.5)
-volatile unsigned int ADC_Left_Det  = 0;  // Channel A2 (P1.2)
-volatile unsigned int ADC_Right_Det = 0;  // Channel A3 (P1.3)
+volatile unsigned int ADC_Thumb     = RESET_STATE; // Channel A5 (P1.5)
+volatile unsigned int ADC_Left_Det  = RESET_STATE; // Channel A2 (P1.2)
+volatile unsigned int ADC_Right_Det = RESET_STATE; // Channel A3 (P1.3)
+volatile unsigned int ADC_Bat       = RESET_STATE; // Channel A8 (P5.0)
+volatile unsigned int bat_voltage_hundredths = RESET_STATE; // e.g. 815 = 8.15V
 
 volatile unsigned char adc_char       = ADC_CHANNEL_THUMB;
 volatile unsigned char adc_data_ready = FALSE;
 
-// IR Emitter State (Defaults to OFF on startup, enabled during active tasks)
 unsigned char emitter_state = EMITTER_OFF;
 
-//------------------------------------------------------------------------------
-// Function: Init_ADC
-// Description: Configures the 10-bit Analog-to-Digital Converter (ADC) to
-//              sample the Thumbwheel (A5), Left Detector (A2), and Right
-//              Detector (A3). Sourced by SMCLK (8MHz) with interrupt-driven
-//              channel switching.
-//------------------------------------------------------------------------------
+unsigned char cal_step         = CAL_STEP_LIVE;
+unsigned int cal_ambient_left  = DEFAULT_AMBIENT_L;
+unsigned int cal_ambient_right = DEFAULT_AMBIENT_R;
+unsigned int cal_white_left    = DEFAULT_WHITE_L;
+unsigned int cal_white_right   = DEFAULT_WHITE_R;
+unsigned int cal_black_left    = DEFAULT_BLACK_L;
+unsigned int cal_black_right   = DEFAULT_BLACK_R;
+
+unsigned int thresh_black_left  = BLACK_LINE_THRESHOLD_L;
+unsigned int thresh_black_right = BLACK_LINE_THRESHOLD_R;
+unsigned int thresh_gray_left   = GRAY_LINE_THRESHOLD_L;
+unsigned int thresh_gray_right  = GRAY_LINE_THRESHOLD_R;
+
 void Init_ADC(void)
 {
-    // Ensure conversion is disabled before altering settings
     ADCCTL0 &= ~ADCENC;
 
-    // ADCCTL0:
-    // - ADCSHT_2: 16 ADC clock cycles sample-and-hold duration
-    // - ADCON: Turn on the ADC core
-    ADCCTL0 = ADCSHT_2 | ADCON;
+    ADCCTL0 = CLEAR_REGISTER;
+    ADCCTL0 |= ADCSHT_2;
+    ADCCTL0 |= ADCMSC;
+    ADCCTL0 |= ADCON;
 
-    // ADCCTL1:
-    // - ADCSSEL_2: Clock sourced from SMCLK (8 MHz)
-    // - ADCSHP: Sample-and-hold signal sourced from internal sampling timer
-    // - ADCCONSEQ_0: Single-channel, single-conversion mode
-    ADCCTL1 = ADCSSEL_2 | ADCSHP;
+    ADCCTL1 = CLEAR_REGISTER;
+    ADCCTL1 |= ADCSHS_0;
+    ADCCTL1 |= ADCSHP;
+    ADCCTL1 &= ~ADCISSH;
+    ADCCTL1 |= ADCDIV_0;
+    ADCCTL1 |= ADCSSEL_0;
+    ADCCTL1 |= ADCCONSEQ_0;
 
-    // ADCCTL2:
-    // - ADCRES_1: 10-bit resolution (values from 0x0000 to 0x03FF / 0 to 1023)
-    ADCCTL2 = ADCRES_1;
+    ADCCTL2 = CLEAR_REGISTER;
+    ADCCTL2 |= ADCPDIV0;
+    ADCCTL2 |= ADCRES_2;
+    ADCCTL2 &= ~ADCDF;
+    ADCCTL2 &= ~ADCSR;
 
-    // ADCMCTL0:
-    // - ADCSREF_0: Reference voltages VR+ = AVCC, VR- = AVSS
-    // - ADCINCH_5: Initial channel set to A5 (Thumbwheel)
-    ADCMCTL0 = ADCINCH_5;
+    ADCMCTL0 = CLEAR_REGISTER;
+    ADCMCTL0 |= ADCSREF_0;
+    ADCMCTL0 |= ADCINCH_5;
 
-    // Enable ADC conversion complete interrupt
-    ADCIE |= ADCIE0;
-
-    // Clear interrupt flags
     ADCIFG = CLEAR_REGISTER;
+    ADCIE |= ADCIE0;
+    ADCCTL0 |= ADCENC;
+    ADCCTL0 |= ADCSC;
 }
 
-//------------------------------------------------------------------------------
-// Function: Start_ADC_Sequence
-// Description: Initiates a non-blocking 3-channel ADC sweep starting with
-//              the Thumbwheel (A5), followed by Left Det (A2) and Right Det (A3)
-//              via the ADC interrupt service routine.
-//------------------------------------------------------------------------------
 void Start_ADC_Sequence(void)
 {
-    // Start sequence only if ADC is not currently converting
     if (!(ADCCTL1 & ADCBUSY))
     {
         adc_char = ADC_CHANNEL_THUMB;
@@ -93,84 +90,88 @@ void Start_ADC_Sequence(void)
     }
 }
 
-//------------------------------------------------------------------------------
-// Function: ADC_ISR
-// Description: Interrupt Service Routine for the ADC. Implements Carlson's
-//              recommended jump-table case statement using ADCIV to rapidly
-//              service conversions and cycle through analog channels.
-//------------------------------------------------------------------------------
 #pragma vector = ADC_VECTOR
 __interrupt void ADC_ISR(void)
 {
+    unsigned int raw_bat_hundredths;
+
     switch (__even_in_range(ADCIV, ADCIV_ADCIFG))
     {
-    case ADCIV_NONE:
-        break;
-
-    case ADCIV_ADCOVIFG:    // ADC memory overflow
-        break;
-
-    case ADCIV_ADCTOVIFG:   // ADC conversion time overflow
-        break;
-
-    case ADCIV_ADCHIIFG:    // Window comparator high limit
-        break;
-
-    case ADCIV_ADCLOIFG:    // Window comparator low limit
-        break;
-
-    case ADCIV_ADCINIFG:    // Window comparator in-range
-        break;
-
-    case ADCIV_ADCIFG:      // ADCMEM0 conversion result ready
-        switch (adc_char)
-        {
-        case ADC_CHANNEL_THUMB:
-            ADC_Thumb = ADCMEM0;
-            adc_char = ADC_CHANNEL_LEFT;
-
-            // Switch to Left IR Detector (Channel A2, P1.2)
-            ADCCTL0 &= ~ADCENC;
-            ADCMCTL0 = ADCINCH_2;
-            ADCCTL0 |= ADCENC | ADCSC;
+        case ADCIV_NONE:
+        case ADCIV_ADCOVIFG:
+        case ADCIV_ADCTOVIFG:
+        case ADCIV_ADCHIIFG:
+        case ADCIV_ADCLOIFG:
+        case ADCIV_ADCINIFG:
             break;
 
-        case ADC_CHANNEL_LEFT:
-            ADC_Left_Det = ADCMEM0;
-            adc_char = ADC_CHANNEL_RIGHT;
-
-            // Switch to Right IR Detector (Channel A3, P1.3)
+        case ADCIV_ADCIFG:
             ADCCTL0 &= ~ADCENC;
-            ADCMCTL0 = ADCINCH_3;
-            ADCCTL0 |= ADCENC | ADCSC;
-            break;
+            switch (adc_char)
+            {
+                case ADC_CHANNEL_THUMB:
+                    ADC_Thumb = ADCMEM0 >> ADC_SHIFT_12_TO_10;
+                    ADCMCTL0 &= ~ADCINCH_5;
+                    ADCMCTL0 |= ADCINCH_2;
+                    adc_char = ADC_CHANNEL_LEFT;
+                    ADCCTL0 |= ADCENC | ADCSC;
+                    break;
 
-        case ADC_CHANNEL_RIGHT:
-            ADC_Right_Det = ADCMEM0;
-            adc_char = ADC_CHANNEL_THUMB;
-            adc_data_ready = TRUE;
-            ADCCTL0 &= ~ADCENC;
+                case ADC_CHANNEL_LEFT:
+                    ADC_Left_Det = ADCMEM0 >> ADC_SHIFT_12_TO_10;
+                    ADCMCTL0 &= ~ADCINCH_2;
+                    ADCMCTL0 |= ADCINCH_3;
+                    adc_char = ADC_CHANNEL_RIGHT;
+                    ADCCTL0 |= ADCENC | ADCSC;
+                    break;
+
+                case ADC_CHANNEL_RIGHT:
+                    ADC_Right_Det = ADCMEM0 >> ADC_SHIFT_12_TO_10;
+                    ADCMCTL0 &= ~ADCINCH_3;
+                    ADCMCTL0 |= ADCINCH_8;
+                    adc_char = ADC_CHANNEL_BAT;
+                    ADCCTL0 |= ADCENC | ADCSC;
+                    break;
+
+                case ADC_CHANNEL_BAT:
+                    ADC_Bat = ADCMEM0 >> ADC_SHIFT_12_TO_10;
+                    raw_bat_hundredths = (unsigned int)(((unsigned long)ADC_Bat * BAT_MULT_HUNDREDTHS) / ADC_MAX_10BIT);
+                    if (bat_voltage_hundredths == RESET_STATE)
+                    {
+                        bat_voltage_hundredths = raw_bat_hundredths;
+                    }
+                    else
+                    {
+                        // Division-free 4-sample EMA filter: (3 * old + new) >> 2
+                        bat_voltage_hundredths = (unsigned int)(((bat_voltage_hundredths * BAT_EMA_WEIGHT_OLD) + raw_bat_hundredths) >> BAT_EMA_SHIFT);
+                    }
+                    ADCMCTL0 &= ~ADCINCH_8;
+                    ADCMCTL0 |= ADCINCH_5;
+                    adc_char = ADC_CHANNEL_THUMB;
+                    adc_data_ready = TRUE;
+                    ADCCTL0 |= ADCENC;
+                    break;
+
+                default:
+                    adc_char = ADC_CHANNEL_THUMB;
+                    ADCMCTL0 = ADCINCH_5;
+                    ADCCTL0 |= ADCENC;
+                    break;
+            }
             break;
 
         default:
-            adc_char = ADC_CHANNEL_THUMB;
             break;
-        }
-        break;
-
-    default:
-        break;
     }
 }
 
-//------------------------------------------------------------------------------
-// Function: HEXtoBCD
-// Description: Converts a 10-bit binary ADC value (0-1023) into 4 decimal
-//              ASCII characters (thousands, hundreds, tens, ones) using
-//              repeated subtraction loops, avoiding division and modulo.
-//------------------------------------------------------------------------------
 void HEXtoBCD(int hex_value)
 {
+    if (hex_value < RESET_STATE)
+    {
+        hex_value = RESET_STATE;
+    }
+
     thousands = RESET_STATE;
     while (hex_value >= BCD_THOUSANDS_WEIGHT)
     {
@@ -199,16 +200,12 @@ void HEXtoBCD(int hex_value)
         ones++;
     }
 
-    // Convert decimal numbers to ASCII characters by ORing with 0x30 ('0')
     thousands |= ASCII_CHAR_OFFSET;
     hundreds  |= ASCII_CHAR_OFFSET;
     tens      |= ASCII_CHAR_OFFSET;
     ones      |= ASCII_CHAR_OFFSET;
 }
 
-//------------------------------------------------------------------------------
-// IR Emitter Control Functions
-//------------------------------------------------------------------------------
 void Emitter_On(void)
 {
     P2OUT |= IR_LED;
@@ -233,28 +230,119 @@ void Emitter_Toggle(void)
     }
 }
 
-//------------------------------------------------------------------------------
-// Function: Evaluate_Line_Position
-// Description: Compares current left and right detector readings against
-//              the black line threshold to identify the surface state.
-// Returns: LINE_NONE, LINE_LEFT, LINE_RIGHT, or LINE_CENTER
-//------------------------------------------------------------------------------
+void Init_Calibration(void)
+{
+    cal_step          = CAL_STEP_LIVE;
+    cal_ambient_left  = DEFAULT_AMBIENT_L;
+    cal_ambient_right = DEFAULT_AMBIENT_R;
+    cal_white_left    = DEFAULT_WHITE_L;
+    cal_white_right   = DEFAULT_WHITE_R;
+    cal_black_left    = DEFAULT_BLACK_L;
+    cal_black_right   = DEFAULT_BLACK_R;
+
+    thresh_black_left  = BLACK_LINE_THRESHOLD_L;
+    thresh_black_right = BLACK_LINE_THRESHOLD_R;
+    thresh_gray_left   = GRAY_LINE_THRESHOLD_L;
+    thresh_gray_right  = GRAY_LINE_THRESHOLD_R;
+}
+
+void Compute_Calibration_Thresholds(void)
+{
+    unsigned int span_left;
+    unsigned int span_right;
+
+    if ((cal_black_left > cal_white_left) &&
+        ((cal_black_left - cal_white_left) >= MIN_CAL_SPAN))
+    {
+        span_left = cal_black_left - cal_white_left;
+        thresh_gray_left  = cal_white_left + (span_left >> SHIFT_DIV_4);
+        thresh_black_left = cal_white_left + (span_left >> SHIFT_DIV_2) + (span_left >> SHIFT_DIV_8);
+    }
+    else
+    {
+        thresh_gray_left  = GRAY_LINE_THRESHOLD_L;
+        thresh_black_left = BLACK_LINE_THRESHOLD_L;
+    }
+
+    if ((cal_black_right > cal_white_right) &&
+        ((cal_black_right - cal_white_right) >= MIN_CAL_SPAN))
+    {
+        span_right = cal_black_right - cal_white_right;
+        thresh_gray_right  = cal_white_right + (span_right >> SHIFT_DIV_4);
+        thresh_black_right = cal_white_right + (span_right >> SHIFT_DIV_2) + (span_right >> SHIFT_DIV_8);
+    }
+    else
+    {
+        thresh_gray_right  = GRAY_LINE_THRESHOLD_R;
+        thresh_black_right = BLACK_LINE_THRESHOLD_R;
+    }
+}
+
+void Advance_Calibration_Step(void)
+{
+    switch (cal_step)
+    {
+        case CAL_STEP_LIVE:
+            Emitter_Off();
+            cal_step = CAL_STEP_AMBIENT;
+            break;
+
+        case CAL_STEP_AMBIENT:
+            cal_ambient_left  = ADC_Left_Det;
+            cal_ambient_right = ADC_Right_Det;
+            Emitter_On();
+            cal_step = CAL_STEP_WHITE;
+            break;
+
+        case CAL_STEP_WHITE:
+            cal_white_left  = ADC_Left_Det;
+            cal_white_right = ADC_Right_Det;
+            Emitter_On();
+            cal_step = CAL_STEP_BLACK;
+            break;
+
+        case CAL_STEP_BLACK:
+            cal_black_left  = ADC_Left_Det;
+            cal_black_right = ADC_Right_Det;
+            Compute_Calibration_Thresholds();
+            Emitter_Off();
+            cal_step = CAL_STEP_SUMMARY;
+            break;
+
+        case CAL_STEP_SUMMARY:
+        default:
+            Emitter_On();
+            cal_step = CAL_STEP_LIVE;
+            break;
+    }
+}
+
 unsigned char Evaluate_Line_Position(void)
 {
-    unsigned char left_detected  = (ADC_Left_Det >= BLACK_LINE_THRESHOLD);
-    unsigned char right_detected = (ADC_Right_Det >= BLACK_LINE_THRESHOLD);
+    unsigned char left_black  = (ADC_Left_Det  >= thresh_black_left);
+    unsigned char right_black = (ADC_Right_Det >= thresh_black_right);
+    unsigned char left_gray   = (ADC_Left_Det  >= thresh_gray_left);
+    unsigned char right_gray  = (ADC_Right_Det >= thresh_gray_right);
 
-    if (left_detected && right_detected)
+    if (left_black && right_black)
     {
         return LINE_CENTER;
     }
-    else if (left_detected)
+    else if (left_black)
     {
         return LINE_LEFT;
     }
-    else if (right_detected)
+    else if (right_black)
     {
         return LINE_RIGHT;
+    }
+    else if (left_gray)
+    {
+        return LINE_GRAY_LEFT;
+    }
+    else if (right_gray)
+    {
+        return LINE_GRAY_RIGHT;
     }
     else
     {

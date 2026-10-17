@@ -1,11 +1,11 @@
 //==============================================================================
-// File Name:    led.c
-// Description:  Indicator LED control, IR emitter switching, and LCD backlight
-//               hardware output routines.
+// File Name: led.c
+// Description: Indicator LED control, IR emitter switching, and LCD backlight
+//              hardware output routines.
 //
-// Author:       Anthony Bianchi
-// Date:         October 2026
-// Built with:   Code Composer Studio v12+
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
 //==============================================================================
 
 #include "msp430.h"
@@ -16,17 +16,24 @@
 
 //------------------------------------------------------------------------------
 // Function: Init_LEDs
-// Description: Configures the user LEDs to a known off state at system startup.
+// Description: Configures the LaunchPad user LEDs (Red on P1.0, Green on P6.6)
+//              to a known off state at system startup.
+// Inputs: None
+// Outputs: None
+// Globals: P1OUT, P6OUT
 //------------------------------------------------------------------------------
 void Init_LEDs(void)
 {
-    P1OUT &= ~RED_LED;    // Turn off Red LED (P1.0)
-    P6OUT &= ~GRN_LED;    // Turn off Green LED (P6.6)
+    P1OUT &= ~RED_LED; // Turn off Red LED (P1.0)
+    P6OUT &= ~GRN_LED; // Turn off Green LED (P6.6)
 }
 
 //------------------------------------------------------------------------------
 // Function: IR_LED_control
-// Description: Controls power to the center IR LED emitter (P2.2).
+// Description: Controls power to the center IR emitter LED (P2.2).
+// Inputs: selection - ON (1) or OFF (0)
+// Outputs: None
+// Globals: P2OUT
 //------------------------------------------------------------------------------
 void IR_LED_control(char selection)
 {
@@ -42,7 +49,10 @@ void IR_LED_control(char selection)
 
 //------------------------------------------------------------------------------
 // Function: Backlite_control
-// Description: Controls the LCD backlight pin (P6.0).
+// Description: Controls the DOGS104 LCD backlight output pin (P6.0).
+// Inputs: selection - ON (1) or OFF (0)
+// Outputs: None
+// Globals: P6OUT
 //------------------------------------------------------------------------------
 void Backlite_control(char selection)
 {

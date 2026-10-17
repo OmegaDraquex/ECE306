@@ -1,11 +1,14 @@
 //==============================================================================
-// File Name:    main.c
-// Description:  Main application source file for Project 6 line detection
-//               and circle navigation robot car.
+// File Name: main.c
+// Description: Main application entry point for ECE 306 Project 7 (Black Line
+//              Circle Navigation). Merges Homework 6 interrupt-driven switches
+//              and timers with Project 6 line-intercept/alternating-wheel pivot
+//              and Project 7 ambient/white/black calibration, 2-lap circle
+//              following, center exit, and 0.2s display clock.
 //
-// Author:       Anthony Bianchi
-// Date:         October 2026
-// Built with:   Code Composer Studio v12+
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
 //==============================================================================
 
 #include "msp430.h"
@@ -16,66 +19,71 @@
 #include "Include/macros.h"
 #include "Include/sensor.h"
 
-// System state and active event tracking
+// System state and active project event tracking
 volatile char event = NONE;
 volatile char state = WAIT;
 
-extern char display_line[4][11];
+extern char display_line[DISPLAY_LINES][MAX_CHARS];
 extern volatile unsigned char display_changed;
 
 //------------------------------------------------------------------------------
 // Function: main
-// Description: Microcontroller entry point. Initializes peripherals, unlocks
-//              high-impedance GPIO mode, starts background hardware timers and
-//              ADC, and enters the real-time cooperative foreground loop.
+// Description: Microcontroller entry point. Unlocks high-impedance GPIO mode,
+//              initializes clocks, ports, DAC motor power rail, Timer B0/B3,
+//              LCD SPI display, 12-bit/10-bit ADC sequencer, and port switch
+//              interrupts, then enters the real-time foreground loop.
+// Inputs: None
+// Outputs: None
+// Globals: PM5CTL0, P3OUT
 //------------------------------------------------------------------------------
 void main(void)
 {
     // Unlock GPIO pins from high-impedance power-on state
     PM5CTL0 &= ~LOCKLPM5;
 
-    // Peripheral and Hardware Initializations
-    Init_Ports();             // Configure all GPIO and multiplexed pins
-    Init_Clocks();            // Set MCLK = 8MHz, SMCLK = 8MHz, ACLK = 32.768kHz
-    Init_Conditions();        // Clear global motion and tracking flags
-    Init_Timers();            // Configure Timer B0 (5ms periodic time base)
-    Init_Display();           // Clear LCD display buffers and initialize line pointers
-    Init_SPI_B1();            // Initialize SPI peripheral for LCD communication
-    Init_LCD();               // Send initialization sequence to DOGS104 LCD
-    All_Motors_Off();         // Ensure motor PWM outputs are off
-    Init_Motors_PWM();        // Configure Timer B3 for 8kHz motor PWM
-    Init_ADC();               // Configure 10-bit ADC for Thumbwheel and IR detectors
+    // Hardware & Peripheral Initializations
+    Init_Ports();            // Configure GPIO pins and port interrupts
+    Init_Clocks();           // Set MCLK = 8MHz, SMCLK = 8MHz, ACLK = 32.768kHz
+    Init_Conditions();       // Reset global state machines and calibration vars
+    Init_DAC();              // Configure SAC3 DAC buffer (~2.0V initial soft-start)
+    Init_Timers();           // Configure Timer B0 (5ms tick, CCR1/CCR2 debounce)
+    Init_Display();          // Clear LCD line buffers and assign line pointers
+    Init_SPI_B1();           // Initialize SPI peripheral for DOGS104 LCD
+    Init_LCD();              // Send startup sequence to DOGS104 LCD
+    Init_LEDs();             // Ensure indicator LEDs start OFF
+    Init_Switches();         // Enable Port 4 (SW1) and Port 2 (SW2) interrupts
+    All_Motors_Off();        // Ensure all H-Bridge PWM outputs are 0% duty
+    Init_Motors_PWM();       // Configure Timer B3 for 8 kHz motor PWM
+    Init_ADC();              // Configure ADC for Thumbwheel, IR, and Battery
 
-    // Start with IR Emitter OFF for baseline ambient calibration
-    Emitter_On();
+    // Keep IR Emitter OFF at startup to conserve battery and prevent USB
+    // current overload during CCS flashing (enabled on calibration or run).
+    Emitter_Off();
 
-    // Display initial Project 6 splash screen
+    // Load initial Project 7 splash text into LCD buffers
     Display_Text();
 
-    // Enable global maskable interrupts
+    // Enable global maskable interrupts (GIE)
     enable_interrupts();
 
     //--------------------------------------------------------------------------
-    // Operating System Foreground Loop
+    // Cooperative Foreground Loop
     //--------------------------------------------------------------------------
     while (ALWAYS)
     {
-        // Toggle test probe on P3.0 to measure loop frequency on oscilloscope
+        // Toggle test probe on P3.0 for oscilloscope loop timing verification
         P3OUT ^= TEST_PROBE;
 
-        // Verify H-bridge shoot-through protection
+        // Monitor H-Bridge outputs to prevent shoot-through damage
         Check_Motor_Safety();
 
-        // Format live sensor and line tracking values into display buffers
-        Update_Sensor_Display();
+        // Dispatch interrupt-latched switch events (SW1 Start / SW2 Cal & Stop)
+        switch_control();
 
-        // Refresh physical LCD screen at 200ms intervals
-        Display_Process();
-
-        // Debounce SW1 (Project 6 Start) and SW2 (Emergency Stop / Emitter Toggle)
-        Switches_Process();
-
-        // Execute active autonomous movement state machine
+        // Execute active autonomous movement state machine (Project 7 / 6 / 5)
         switch_state_machine();
+
+        // Push updated text to the physical LCD screen every 200ms
+        Display_Process();
     }
 }

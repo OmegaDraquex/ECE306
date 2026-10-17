@@ -1,11 +1,11 @@
 //==============================================================================
-// File Name:    functions.h
-// Description:  Central function prototype definitions and system interface
-//               declarations for all robot car modules.
+// File Name: functions.h
+// Description: Central function prototype definitions and module interface
+//              declarations for the ECE 306 robot car codebase.
 //
-// Author:       Anthony Bianchi
-// Date:         October 2026
-// Built with:   Code Composer Studio v12+
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
 //==============================================================================
 
 #ifndef FUNCTIONS_H_
@@ -15,30 +15,33 @@
 #include "Include/sensor.h"
 
 //------------------------------------------------------------------------------
-// Main Entry Point
+// Main Entry Point & System Initialization
 //------------------------------------------------------------------------------
 void main(void);
-
-//------------------------------------------------------------------------------
-// System Initialization
-//------------------------------------------------------------------------------
 void Init_Conditions(void);
 
 //------------------------------------------------------------------------------
-// Interrupt Control & Handlers
+// Interrupt Control & Hardware ISRs
 //------------------------------------------------------------------------------
 void enable_interrupts(void);
 void disable_interrupts(void);
 __interrupt void Timer0_B0_ISR(void);
 __interrupt void Timer0_B1_ISR(void);
+__interrupt void switchP4_interrupt(void);
+__interrupt void switchP2_interrupt(void);
 __interrupt void ADC_ISR(void);
-__interrupt void switch_interrupt(void);
 
 //------------------------------------------------------------------------------
 // Clock System Routines
 //------------------------------------------------------------------------------
 void Init_Clocks(void);
 void Software_Trim(void);
+
+//------------------------------------------------------------------------------
+// DAC Power Supply Control (SAC3 Buffer Mode)
+//------------------------------------------------------------------------------
+void Init_DAC(void);
+void Set_DAC_Target(unsigned int target_dac);
 
 //------------------------------------------------------------------------------
 // LED & Emitter Control
@@ -54,11 +57,13 @@ void Init_Display(void);
 void Display_Text(void);
 void Display_Process(void);
 void Update_Sensor_Display(void);
+void Format_4Digits_At(char *line_buf, unsigned char start_col, unsigned int value);
+void Format_Timer_Line(char *line_buf, unsigned int tenths_sec);
 void Display_Update(char p_L1, char p_L2, char p_L3, char p_L4);
 void enable_display_update(void);
 void update_string(char *string_data, int string);
 
-// Low-Level LCD Driver Routines
+// Low-Level LCD Driver Routines (Provided by LCD.obj)
 void Init_LCD(void);
 void lcd_clear(void);
 void lcd_putc(char c);
@@ -90,13 +95,6 @@ void LCD_test(void);
 void LCD_iot_meassage_print(int nema_index);
 
 //------------------------------------------------------------------------------
-// Menu Routines
-//------------------------------------------------------------------------------
-void Menu_Process(void);
-void menu_act(void);
-void menu_select(void);
-
-//------------------------------------------------------------------------------
 // Port Configuration
 //------------------------------------------------------------------------------
 void Init_Ports(void);
@@ -121,19 +119,15 @@ void WriteIns(char instruction);
 void WriteData(char data);
 
 //------------------------------------------------------------------------------
-// Switch Processing & Debouncing
+// Switch Processing & Interrupt Debouncing
 //------------------------------------------------------------------------------
 void Init_Switches(void);
-void Init_Switch(void);
-void switch_control(void);
 void enable_switch_SW1(void);
 void enable_switch_SW2(void);
 void disable_switch_SW1(void);
 void disable_switch_SW2(void);
+void switch_control(void);
 void Switches_Process(void);
-void Switch_Process(void);
-void Switch1_Process(void);
-void Switch2_Process(void);
 void switch_state_machine(void);
 
 //------------------------------------------------------------------------------
@@ -141,22 +135,19 @@ void switch_state_machine(void);
 //------------------------------------------------------------------------------
 void Init_Timers(void);
 void Init_Timer_B0(void);
-void Init_Timer_B1(void);
-void Init_Timer_B2(void);
-void Init_Timer_B3(void);
 void usleep(unsigned int usec);
 void usleep10(unsigned int usec);
 void five_msec_sleep(unsigned int msec);
 void measure_delay(void);
 void out_control_words(void);
-void pseudo_clock(void);
 
 //------------------------------------------------------------------------------
-// Motors & Motion Control
+// Motors, H-Bridge Dead-Time Guard & Autonomous Motion Control
 //------------------------------------------------------------------------------
 void Init_Motors_PWM(void);
 void All_Motors_Off(void);
 void Check_Motor_Safety(void);
+void Update_Project7_Time_Math(void);
 
 void Set_Right_Motor_Forward(unsigned int speed);
 void Set_Left_Motor_Forward(unsigned int speed);
@@ -167,28 +158,21 @@ void Move_Forward(unsigned int left_speed, unsigned int right_speed);
 void Move_Reverse(unsigned int left_speed, unsigned int right_speed);
 void Spin_Clockwise(unsigned int left_speed, unsigned int right_speed);
 void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed);
-
-// Project 4 Movement Routines
-void Run_Straight(void);
-void Run_Circle(void);
-void Run_Figure8(void);
-void Run_Triangle(void);
-void Run_Straight_Accel(void);
-void Run_Wheel_Test(void);
-void wait_case(void);
-void start_case(void);
-void run_case(void);
-void end_case(void);
-
-// Project 5 Movement Routines
-void Start_Project_5(void);
-void Run_Project_5(void);
-
-// Project 6 Autonomous Line Detection & Circle Navigation
-void Start_Project_6(void);
-void Run_Project_6(void);
 void Pivot_Right(unsigned int outside_speed);
 void Pivot_Left(unsigned int outside_speed);
 
+// Project 5 Movement Routines (Retained)
+void Start_Project_5(void);
+void Run_Project_5(void);
+
+// Project 6 Autonomous Line Detection & Alignment (Retained)
+void Start_Project_6(void);
+void Run_Project_6(void);
+
+// Project 7 Autonomous Black Line Circle Navigation (2 Laps + Center Exit)
+void Start_Project_7(void);
+void Stop_Project_7(void);
+void Run_Project_7(void);
+void Format_Battery_Line(char *line_buf, unsigned int hundredths_val);
 
 #endif /* FUNCTIONS_H_ */

@@ -1,11 +1,12 @@
 //==============================================================================
-// File Name:    sensor.h
-// Description:  Header file for Project 6 ADC subsystem, IR line sensors,
-//               thumbwheel conversion, and emitter control.
+// File Name: sensor.h
+// Description: Header file for the ADC subsystem, IR line detectors, ambient/
+//              white/black calibration engine, thumbwheel reading, and BCD
+//              display conversion.
 //
-// Author:       Anthony Bianchi
-// Date:         October 2026
-// Built with:   Code Composer Studio v12+
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
 //==============================================================================
 
 #ifndef SENSOR_H_
@@ -14,7 +15,7 @@
 #include "Include/macros.h"
 
 //------------------------------------------------------------------------------
-// Global BCD Digits (Carlson Project 6 Architecture)
+// Global BCD Digits (Carlson HEXtoBCD Architecture)
 //------------------------------------------------------------------------------
 extern char thousands;
 extern char hundreds;
@@ -22,7 +23,7 @@ extern char tens;
 extern char ones;
 
 //------------------------------------------------------------------------------
-// Global ADC Conversion Results
+// Global ADC Conversion Results (10-bit Scaled: 0 to 1023)
 //------------------------------------------------------------------------------
 extern volatile unsigned int ADC_Thumb;
 extern volatile unsigned int ADC_Left_Det;
@@ -32,7 +33,26 @@ extern volatile unsigned char adc_data_ready;
 extern unsigned char emitter_state;
 
 //------------------------------------------------------------------------------
-// Sensor & ADC Function Prototypes
+// Project 7 Calibration & Dynamic Threshold Globals
+//------------------------------------------------------------------------------
+extern unsigned char cal_step;
+extern unsigned int cal_ambient_left;
+extern unsigned int cal_ambient_right;
+extern unsigned int cal_white_left;
+extern unsigned int cal_white_right;
+extern unsigned int cal_black_left;
+extern unsigned int cal_black_right;
+
+extern unsigned int thresh_black_left;
+extern unsigned int thresh_black_right;
+extern unsigned int thresh_gray_left;
+extern unsigned int thresh_gray_right;
+
+extern volatile unsigned int ADC_Bat;
+extern volatile unsigned int bat_voltage_hundredths;
+
+//------------------------------------------------------------------------------
+// Sensor, Calibration & ADC Function Prototypes
 //------------------------------------------------------------------------------
 void Init_ADC(void);
 void Start_ADC_Sequence(void);
@@ -40,6 +60,10 @@ void HEXtoBCD(int hex_value);
 void Emitter_On(void);
 void Emitter_Off(void);
 void Emitter_Toggle(void);
+
+void Init_Calibration(void);
+void Advance_Calibration_Step(void);
+void Compute_Calibration_Thresholds(void);
 unsigned char Evaluate_Line_Position(void);
 
 #endif /* SENSOR_H_ */

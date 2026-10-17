@@ -1,11 +1,11 @@
 //==============================================================================
-// File Name:    system.c
-// Description:  Low-level microcontroller system utility routines and interrupt
-//               management functions.
+// File Name: system.c
+// Description: Low-level microcontroller system utility routines and global
+//              interrupt enable/disable functions.
 //
-// Author:       Anthony Bianchi
-// Date:         October 2026
-// Built with:   Code Composer Studio v12+
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
 //==============================================================================
 
 #include "Include/functions.h"
@@ -14,8 +14,11 @@
 
 //------------------------------------------------------------------------------
 // Function: enable_interrupts
-// Description: Sets the Global Interrupt Enable (GIE) bit in the Status Register
-//              (SR) to permit peripheral and timer interrupt servicing.
+// Description: Sets the Global Interrupt Enable (GIE) bit in the Status
+//              Register (SR) to permit peripheral, port, and timer interrupts.
+// Inputs: None
+// Outputs: None
+// Globals: SR
 //------------------------------------------------------------------------------
 void enable_interrupts(void)
 {
@@ -24,8 +27,11 @@ void enable_interrupts(void)
 
 //------------------------------------------------------------------------------
 // Function: disable_interrupts
-// Description: Clears the Global Interrupt Enable (GIE) bit in the Status Register
-//              (SR) to atomically protect critical hardware sections.
+// Description: Clears the Global Interrupt Enable (GIE) bit in the Status
+//              Register (SR) to protect critical hardware sections.
+// Inputs: None
+// Outputs: None
+// Globals: SR
 //------------------------------------------------------------------------------
 void disable_interrupts(void)
 {
