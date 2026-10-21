@@ -519,12 +519,12 @@ void Run_Project_7(void)
         case P7_INTERCEPTING:
             Move_Forward(P7_INTERCEPT_SPEED_L, P7_INTERCEPT_SPEED_R);
 
-            // Ignore initial motor startup transient for 100 ms
+
             if (p7_timer >= P7_INTERCEPT_BLIND_TICKS)
             {
-                // Smart Pre-Braking: Step down DAC voltage in one step as soon
+                // Slow down: Step down DAC voltage as soon
                 // as either detector enters the gray approach zone OR once the
-                // car reaches the predicted deceleration window. Zero back-EMF!
+                // car reaches the predicted deceleration window.
                 if ((p7_timer >= dynamic_intercept_decel) ||
                     (ADC_Left_Det >= thresh_gray_left) ||
                     (ADC_Right_Det >= thresh_gray_right))
@@ -569,7 +569,7 @@ void Run_Project_7(void)
                     measured_intercept_ticks = p7_timer;
                     Update_Project7_Time_Math();
 
-                    // Phase 1 of Smart Stop: Turn all FETs OFF and drop DAC to
+                    // Stop: Turn all FETs OFF and drop DAC to
                     // minimum (~2.0V) for 25ms dead-time before any check pulse
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);

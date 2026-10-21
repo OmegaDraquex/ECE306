@@ -297,7 +297,7 @@
 #define P7_TURN_SPIN_SPEED_L   (PWM_DRIVE_LEFT)
 #define P7_TURN_SPIN_SPEED_R   (PWM_DRIVE_RIGHT)
 #define P7_TURN_INIT_MIN_TICKS (35)   // 175ms minimum initial turn before sensor lock
-#define P7_TURN_INIT_MAX_TICKS (220)  // 1.1s nominal maximum initial turn timeout
+#define P7_TURN_INIT_MAX_TICKS (400)  // 1.1s nominal maximum initial turn timeout
 #define P7_STEP_SPEED_L        (PWM_DRIVE_LEFT)
 #define P7_STEP_SPEED_R        (PWM_DRIVE_RIGHT)
 #define P7_STEP_MIN_TICKS      (5)    // 25ms minimum per wheel step
@@ -325,16 +325,16 @@
 #define PROGRESS_WEIGHT_PIVOT    (2)
 #define PROGRESS_WEIGHT_STOPPED  (0)
 
-#define P7_SINGLE_LAP_TICKS    (2800) // 14.0s nominal full-speed equivalent per lap
-#define P7_TWO_LAPS_TICKS      (5600) // 28.0s nominal full-speed equivalent for 2 laps
-#define P7_SINGLE_LAP_UNITS    (11200UL) // 2800 * 4 kinematic progress units per lap
-#define P7_TWO_LAPS_UNITS      (22400UL) // 5600 * 4 kinematic progress units for 2 laps
+#define P7_SINGLE_LAP_TICKS    (2080) // 14.0s nominal full-speed equivalent per lap
+#define P7_TWO_LAPS_TICKS      (4160) // 28.0s nominal full-speed equivalent for 2 laps
+#define P7_SINGLE_LAP_UNITS    (5973UL) // 2800 * 4 kinematic progress units per lap
+#define P7_TWO_LAPS_UNITS      (11947UL) // 5600 * 4 kinematic progress units for 2 laps
 #define P7_MAX_ALIGN_CREDIT_TICKS (200)  // Max equivalent lap ticks credited from alignment
 
 // 5. Exit Into Circle Center Timing (Nominal @ 7.60V 2x 18650 reference)
 #define P7_EXIT_TURN_SPEED_L   (PWM_DRIVE_LEFT)
 #define P7_EXIT_TURN_SPEED_R   (PWM_DRIVE_RIGHT)
-#define P7_EXIT_TURN_TICKS     (75)   // 375ms nominal 90-degree inward turn
+#define P7_EXIT_TURN_TICKS     (150)   // 375ms nominal 90-degree inward turn
 #define P7_EXIT_DRIVE_SPEED_L  (PWM_DRIVE_LEFT)
 #define P7_EXIT_DRIVE_SPEED_R  (PWM_DRIVE_RIGHT)
 #define P7_EXIT_DRIVE_TICKS    (180)  // 900ms nominal forward travel to circle center
