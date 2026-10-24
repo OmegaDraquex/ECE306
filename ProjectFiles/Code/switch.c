@@ -1,8 +1,8 @@
 //==============================================================================
 // File Name: switch.c
-// Description: Pushbutton interrupt management, calibration wizard stepping,
-//              Project 7 autonomous sequence initiation, emergency stop
-//              handling, and active state machine dispatch.
+// Description: Pushbutton interrupt management, Thumbwheel test mode dispatch,
+//              Project 7 autonomous sequence initiation, and emergency stop
+//              handling for Project 8.
 //
 // Author: Anthony Bianchi
 // Date: October 2026
@@ -15,72 +15,38 @@
 #include "Include/ports.h"
 #include "Include/functions.h"
 #include "Include/sensor.h"
+#include "Include/test_modes.h"
 
 extern volatile char state;
 extern volatile char event;
 extern volatile unsigned char sw1_pressed_flag;
 extern volatile unsigned char sw2_pressed_flag;
 extern volatile unsigned char display_changed;
+extern volatile unsigned int DAC_data;
 
-//------------------------------------------------------------------------------
-// Function: Init_Switches
-// Description: Clears any pending port interrupt flags and enables hardware
-//              edge interrupts for Switch 1 (P4.1) and Switch 2 (P2.3).
-// Inputs: None
-// Outputs: None
-// Globals: P4IFG, P4IE, P2IFG, P2IE
-//------------------------------------------------------------------------------
 void Init_Switches(void)
 {
     enable_switch_SW1();
     enable_switch_SW2();
 }
 
-//------------------------------------------------------------------------------
-// Function: enable_switch_SW1
-// Description: Clears pending interrupt flag on Port 4 for SW1 and enables IRQ.
-// Inputs: None
-// Outputs: None
-// Globals: P4IFG, P4IE
-//------------------------------------------------------------------------------
 void enable_switch_SW1(void)
 {
     P4IFG &= ~SW1;
     P4IE  |= SW1;
 }
 
-//------------------------------------------------------------------------------
-// Function: enable_switch_SW2
-// Description: Clears pending interrupt flag on Port 2 for SW2 and enables IRQ.
-// Inputs: None
-// Outputs: None
-// Globals: P2IFG, P2IE
-//------------------------------------------------------------------------------
 void enable_switch_SW2(void)
 {
     P2IFG &= ~SW2;
     P2IE  |= SW2;
 }
 
-//------------------------------------------------------------------------------
-// Function: disable_switch_SW1
-// Description: Disables Port 4 interrupt generation for SW1.
-// Inputs: None
-// Outputs: None
-// Globals: P4IE
-//------------------------------------------------------------------------------
 void disable_switch_SW1(void)
 {
     P4IE &= ~SW1;
 }
 
-//------------------------------------------------------------------------------
-// Function: disable_switch_SW2
-// Description: Disables Port 2 interrupt generation for SW2.
-// Inputs: None
-// Outputs: None
-// Globals: P2IE
-//------------------------------------------------------------------------------
 void disable_switch_SW2(void)
 {
     P2IE &= ~SW2;
@@ -88,28 +54,58 @@ void disable_switch_SW2(void)
 
 //------------------------------------------------------------------------------
 // Function: switch_control
-// Description: Cooperative foreground dispatcher for interrupt-latched switch
-//              events:
-//              - SW1 Press: Starts Project 7 autonomous circle navigation
-//                           (automatically finalizes any pending calibration).
-//              - SW2 Press:
-//                * When idle (event == NONE): Advances through the Project 7
-//                  Calibration Wizard (Live -> Ambient -> White -> Black ->
-//                  Summary/Thresholds -> Live).
-//                * When running (event != NONE): Executes an immediate
-//                  Emergency Stop, halts the 0.2s clock, and turns off Emitter.
-// Inputs: None
-// Outputs: None
-// Globals: sw1_pressed_flag, sw2_pressed_flag, event, P1OUT, display_changed
+// Description: Dispatches SW1 and SW2 actuation based on active test mode.
 //------------------------------------------------------------------------------
 void switch_control(void)
 {
-    // Handle Switch 1 actuation (Start Project 7 Autonomous Sequence)
+    unsigned char mode;
+
+    // Handle Switch 1 actuation
     if (sw1_pressed_flag)
     {
         sw1_pressed_flag = FALSE;
 
-        // If user pressed SW1 while on the Black calibration step, save it first
+        if (test_mode_running)
+        {
+            // If in Mode 3 (Voltage Calibrator), SW1 advances through calibration states
+            if (current_test_mode == TEST_MODE_VOLTAGE_CALIB)
+            {
+                switch (volt_cal_state)
+                {
+                    case VOLT_CAL_PROMPT_DISCONNECT:
+                        // Move to Min Voltage test: set initial soft-start DAC count
+                        Set_DAC_Target(DAC_CREEP_VALUE);
+                        volt_cal_state = VOLT_CAL_MEASURING_MIN;
+                        break;
+
+                    case VOLT_CAL_MEASURING_MIN:
+                        // Latch measured min voltage DAC count
+                        reported_min_dac_macro = DAC_data;
+                        // Move to Max Voltage test
+                        Set_DAC_Target(DAC_TARGET_6V);
+                        volt_cal_state = VOLT_CAL_MEASURING_MAX;
+                        break;
+
+                    case VOLT_CAL_MEASURING_MAX:
+                        // Latch measured max voltage DAC count
+                        reported_max_dac_macro = DAC_data;
+                        // Reset DAC to safe brake voltage
+                        Set_DAC_Target(DAC_BRAKE_VALUE);
+                        volt_cal_state = VOLT_CAL_REPORT_MACROS;
+                        break;
+
+                    case VOLT_CAL_REPORT_MACROS:
+                    default:
+                        Stop_Active_Test_Mode();
+                        volt_cal_state = VOLT_CAL_PROMPT_DISCONNECT;
+                        break;
+                }
+                display_changed = TRUE;
+                return;
+            }
+        }
+
+        // If idle: start the test mode selected by the Thumbwheel
         if (cal_step == CAL_STEP_BLACK)
         {
             cal_black_left  = ADC_Left_Det;
@@ -119,66 +115,55 @@ void switch_control(void)
         }
 
         P1OUT |= RED_LED;
-        Start_Project_7();
+        Start_Selected_Test_Mode();
     }
 
-    // Handle Switch 2 actuation (Calibration Wizard when idle / E-Stop when moving)
+    // Handle Switch 2 actuation
     if (sw2_pressed_flag)
     {
         sw2_pressed_flag = FALSE;
 
-        if (event != NONE)
+        if (test_mode_running)
         {
-            // Vehicle is in motion or in run state: perform Emergency Stop
+            // Emergency Stop if vehicle is in motion
+            Stop_Active_Test_Mode();
             Stop_Project_7();
             P1OUT &= ~RED_LED;
         }
         else
         {
-            // Vehicle is idle: step through Ambient -> White -> Black calibration
-            Advance_Calibration_Step();
+            mode = Get_Selected_Test_Mode();
+            if (mode == TEST_MODE_STRAIGHT_CALIB)
+            {
+                // In Mode 2, SW2 cycles between Low, Med, High speeds
+                if (++straight_calib_speed_idx > STRAIGHT_SPEED_HIGH)
+                {
+                    straight_calib_speed_idx = STRAIGHT_SPEED_LOW;
+                }
+            }
+            else
+            {
+                // In Mode 4 (or general idle), SW2 advances calibration wizard
+                Advance_Calibration_Step();
+            }
         }
         display_changed = TRUE;
     }
 }
 
-//------------------------------------------------------------------------------
-// Function: Switches_Process
-// Description: Legacy wrapper calling switch_control() for compatibility.
-// Inputs: None
-// Outputs: None
-// Globals: None
-//------------------------------------------------------------------------------
 void Switches_Process(void)
 {
     switch_control();
 }
 
-//------------------------------------------------------------------------------
-// Function: switch_state_machine
-// Description: Dispatches foreground execution to the active project state
-//              machine (Project 7 by default, retaining Project 6 and Project 5).
-// Inputs: None
-// Outputs: None
-// Globals: event
-//------------------------------------------------------------------------------
 void switch_state_machine(void)
 {
-    switch (event)
+    if (test_mode_running)
     {
-        case PROJECT7_RUN:
-            Run_Project_7();
-            break;
-
-        case PROJECT6_RUN:
-            Run_Project_6();
-            break;
-
-        case PROJECT5_RUN:
-            Run_Project_5();
-            break;
-
-        default:
-            break;
+        Run_Selected_Test_Mode();
+    }
+    else if (event == PROJECT7_RUN)
+    {
+        Run_Project_7();
     }
 }

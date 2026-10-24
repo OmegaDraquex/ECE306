@@ -1,0 +1,424 @@
+//==============================================================================
+// File Name: bno055.c
+// Description: Software bit-banged I2C driver and BNO055 IMU interface on:
+//              - P2.0: SDA (Open-drain with internal/external pull-up)
+//              - P3.4: SCL (J16 header / SMCLK test pin, open-drain with pull-up)
+//              Features clock-stretching detection with timeout and safe fallback
+//              when the BNO055 is not physically attached yet.
+//
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
+//==============================================================================
+
+#include "msp430.h"
+#include "Include/macros.h"
+#include "Include/ports.h"
+#include "Include/functions.h"
+#include "Include/bno055.h"
+
+// Connection and live telemetry flags
+unsigned char bno055_present = FALSE;
+int bno055_current_heading = 0;
+int bno055_current_yaw_rate = 0;
+
+// Internal timing delays for ~50kHz - 100kHz bit-banging at 8MHz MCLK
+#define I2C_DELAY()             __delay_cycles(16)
+#define I2C_CLOCK_STRETCH_LIMIT (4000)
+
+//------------------------------------------------------------------------------
+// Low-Level I2C Pin Control (Open-Drain Simulation)
+// For Open-Drain:
+//   To drive LOW: DIR=1 (Output), OUT=0
+//   To release HIGH: DIR=0 (Input), OUT=1 (Internal pull-up enabled with REN=1)
+//------------------------------------------------------------------------------
+static void SCL_Low(void)
+{
+    P3DIR |= SMCLK;   // Drive output
+    P3OUT &= ~SMCLK;  // Low
+}
+
+static unsigned char SCL_High_CheckStretch(void)
+{
+    unsigned int timeout = I2C_CLOCK_STRETCH_LIMIT;
+    P3DIR &= ~SMCLK;  // Release to input (pulled high)
+    P3OUT |= SMCLK;   // Keep pull-up enabled
+
+    // Wait for slave to release clock stretch
+    while (!(P3IN & SMCLK))
+    {
+        if (--timeout == 0)
+        {
+            return FALSE; // Clock stretch timeout
+        }
+    }
+    return TRUE;
+}
+
+static void SDA_Low(void)
+{
+    P2DIR |= SLOW_CLK;   // Drive output
+    P2OUT &= ~SLOW_CLK;  // Low
+}
+
+static void SDA_High(void)
+{
+    P2DIR &= ~SLOW_CLK;  // Release to input (pulled high)
+    P2OUT |= SLOW_CLK;   // Keep pull-up enabled
+}
+
+static unsigned char SDA_Read(void)
+{
+    return (P2IN & SLOW_CLK) ? 1 : 0;
+}
+
+//------------------------------------------------------------------------------
+// Function: Init_I2C_BitBang
+// Description: Configures P2.0 (SDA) and P3.4 (SCL) as GPIO open-drain with
+//              pull-up resistors enabled.
+//------------------------------------------------------------------------------
+void Init_I2C_BitBang(void)
+{
+    // Configure P2.0 (SLOW_CLK pin reused for SDA)
+    P2SEL0 &= ~SLOW_CLK;
+    P2SEL1 &= ~SLOW_CLK;
+    P2REN  |= SLOW_CLK;
+    P2OUT  |= SLOW_CLK;
+    P2DIR  &= ~SLOW_CLK; // Start released (High)
+
+    // Configure P3.4 (SMCLK pin / J16 reused for SCL)
+    P3SEL0 &= ~SMCLK;
+    P3SEL1 &= ~SMCLK;
+    P3REN  |= SMCLK;
+    P3OUT  |= SMCLK;
+    P3DIR  &= ~SMCLK; // Start released (High)
+
+    I2C_DELAY();
+}
+
+//------------------------------------------------------------------------------
+// Function: I2C_Start
+// Description: Generates I2C START condition: SDA transitions High->Low while SCL is High.
+//------------------------------------------------------------------------------
+unsigned char I2C_Start(void)
+{
+    SDA_High();
+    I2C_DELAY();
+    if (!SCL_High_CheckStretch())
+    {
+        return FALSE;
+    }
+    I2C_DELAY();
+    SDA_Low();
+    I2C_DELAY();
+    SCL_Low();
+    I2C_DELAY();
+    return TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: I2C_Stop
+// Description: Generates I2C STOP condition: SDA transitions Low->High while SCL is High.
+//------------------------------------------------------------------------------
+void I2C_Stop(void)
+{
+    SDA_Low();
+    I2C_DELAY();
+    SCL_High_CheckStretch();
+    I2C_DELAY();
+    SDA_High();
+    I2C_DELAY();
+}
+
+//------------------------------------------------------------------------------
+// Function: I2C_Write_Byte
+// Description: Sends one byte MSB first and returns ACK status (TRUE = ACK, FALSE = NACK).
+//------------------------------------------------------------------------------
+unsigned char I2C_Write_Byte(unsigned char data)
+{
+    unsigned char i;
+    unsigned char ack;
+
+    for (i = 0; i < 8; i++)
+    {
+        if (data & 0x80)
+        {
+            SDA_High();
+        }
+        else
+        {
+            SDA_Low();
+        }
+        I2C_DELAY();
+
+        if (!SCL_High_CheckStretch())
+        {
+            return FALSE;
+        }
+        I2C_DELAY();
+
+        SCL_Low();
+        I2C_DELAY();
+        data <<= 1;
+    }
+
+    // Read ACK from slave
+    SDA_High(); // Release SDA
+    I2C_DELAY();
+
+    if (!SCL_High_CheckStretch())
+    {
+        return FALSE;
+    }
+    I2C_DELAY();
+
+    ack = (SDA_Read() == 0) ? TRUE : FALSE; // Low = ACK
+
+    SCL_Low();
+    I2C_DELAY();
+
+    return ack;
+}
+
+//------------------------------------------------------------------------------
+// Function: I2C_Read_Byte
+// Description: Reads one byte MSB first and sends ACK (if ack=TRUE) or NACK (if ack=FALSE).
+//------------------------------------------------------------------------------
+unsigned char I2C_Read_Byte(unsigned char ack)
+{
+    unsigned char i;
+    unsigned char data = 0;
+
+    SDA_High(); // Release SDA to be driven by slave
+    I2C_DELAY();
+
+    for (i = 0; i < 8; i++)
+    {
+        data <<= 1;
+        if (!SCL_High_CheckStretch())
+        {
+            return 0xFF;
+        }
+        I2C_DELAY();
+
+        if (SDA_Read())
+        {
+            data |= 1;
+        }
+
+        SCL_Low();
+        I2C_DELAY();
+    }
+
+    // Send ACK or NACK
+    if (ack)
+    {
+        SDA_Low();
+    }
+    else
+    {
+        SDA_High();
+    }
+    I2C_DELAY();
+
+    if (!SCL_High_CheckStretch())
+    {
+        return data;
+    }
+    I2C_DELAY();
+
+    SCL_Low();
+    I2C_DELAY();
+    SDA_High(); // Release SDA
+
+    return data;
+}
+
+//------------------------------------------------------------------------------
+// High-Level BNO055 Register Access
+//------------------------------------------------------------------------------
+unsigned char BNO055_Write_Register(unsigned char reg, unsigned char value)
+{
+    if (!I2C_Start())
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+    if (!I2C_Write_Byte((BNO055_I2C_ADDR << 1) | 0x00)) // Write address
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+    if (!I2C_Write_Byte(reg))
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+    if (!I2C_Write_Byte(value))
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+    I2C_Stop();
+    return TRUE;
+}
+
+unsigned char BNO055_Read_Register(unsigned char reg, unsigned char *value)
+{
+    return BNO055_Read_Bytes(reg, value, 1);
+}
+
+unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsigned char length)
+{
+    unsigned char i;
+
+    if (!I2C_Start())
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+    if (!I2C_Write_Byte((BNO055_I2C_ADDR << 1) | 0x00)) // Write address
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+    if (!I2C_Write_Byte(reg))
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+
+    // Repeated Start
+    if (!I2C_Start())
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+    if (!I2C_Write_Byte((BNO055_I2C_ADDR << 1) | 0x01)) // Read address
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+
+    for (i = 0; i < length; i++)
+    {
+        // ACK all except last byte
+        buffer[i] = I2C_Read_Byte((i == (length - 1)) ? FALSE : TRUE);
+    }
+
+    I2C_Stop();
+    return TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Init_BNO055
+// Description: Probes and configures the Adafruit BNO055 IMU in IMU fusion mode.
+//              If the device is not connected, it cleanly exits with
+//              bno055_present = FALSE so other features continue running.
+//------------------------------------------------------------------------------
+unsigned char Init_BNO055(void)
+{
+    unsigned char chip_id = 0;
+    unsigned int retry = 5;
+
+    Init_I2C_BitBang();
+
+    // Check device presence
+    while (retry--)
+    {
+        if (BNO055_Read_Register(BNO055_CHIP_ID_ADDR, &chip_id))
+        {
+            if (chip_id == BNO055_CHIP_ID_VAL)
+            {
+                break;
+            }
+        }
+        __delay_cycles(200000); // 25ms delay
+    }
+
+    if (chip_id != BNO055_CHIP_ID_VAL)
+    {
+        bno055_present = FALSE;
+        return FALSE;
+    }
+
+    // Switch to CONFIG mode to configure
+    BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_CONFIG);
+    __delay_cycles(200000); // 25ms
+
+    // Set normal power mode
+    BNO055_Write_Register(BNO055_PWR_MODE_ADDR, BNO055_PWR_MODE_NORMAL);
+    __delay_cycles(80000);  // 10ms
+
+    // Select Page 0
+    BNO055_Write_Register(BNO055_PAGE_ID_ADDR, 0x00);
+
+    // Set units: Celsius, Degrees, dps, m/s^2 (default 0x00)
+    BNO055_Write_Register(BNO055_UNIT_SEL_ADDR, 0x00);
+
+    // Switch to IMU mode (Gyro + Accel fusion, immune to motor magnets!)
+    BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU);
+    __delay_cycles(200000); // 25ms
+
+    bno055_present = TRUE;
+    return TRUE;
+}
+
+unsigned char BNO055_Is_Connected(void)
+{
+    return bno055_present;
+}
+
+//------------------------------------------------------------------------------
+// Function: BNO055_Get_Heading_Degrees
+// Description: Reads 16-bit fused Euler Heading angle and converts to 0..359 degrees.
+//------------------------------------------------------------------------------
+int BNO055_Get_Heading_Degrees(void)
+{
+    unsigned char buf[2];
+    int raw_heading;
+
+    if (!bno055_present)
+    {
+        return 0;
+    }
+
+    if (BNO055_Read_Bytes(BNO055_EULER_H_LSB_ADDR, buf, 2))
+    {
+        raw_heading = (int)((buf[1] << 8) | buf[0]);
+        // 1 degree = 16 LSBs
+        bno055_current_heading = (raw_heading >> 4);
+        if (bno055_current_heading < 0)
+        {
+            bno055_current_heading += 360;
+        }
+        else if (bno055_current_heading >= 360)
+        {
+            bno055_current_heading %= 360;
+        }
+    }
+    return bno055_current_heading;
+}
+
+//------------------------------------------------------------------------------
+// Function: BNO055_Get_Yaw_Rate
+// Description: Reads instantaneous Z-axis angular velocity in deg/sec.
+//------------------------------------------------------------------------------
+int BNO055_Get_Yaw_Rate(void)
+{
+    unsigned char buf[2];
+    int raw_rate;
+
+    if (!bno055_present)
+    {
+        return 0;
+    }
+
+    if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 2))
+    {
+        raw_rate = (int)((buf[1] << 8) | buf[0]);
+        // 1 dps = 16 LSBs
+        bno055_current_yaw_rate = (raw_rate >> 4);
+    }
+    return bno055_current_yaw_rate;
+}

@@ -1,7 +1,7 @@
 //==============================================================================
 // File Name: functions.h
 // Description: Central function prototype definitions and module interface
-//              declarations for the ECE 306 robot car codebase.
+//              declarations for the ECE 306 robot car codebase (Project 8).
 //
 // Author: Anthony Bianchi
 // Date: October 2026
@@ -13,6 +13,8 @@
 
 #include "msp430.h"
 #include "Include/sensor.h"
+#include "Include/bno055.h"
+#include "Include/test_modes.h"
 
 //------------------------------------------------------------------------------
 // Main Entry Point & System Initialization
@@ -160,14 +162,6 @@ void Spin_Clockwise(unsigned int left_speed, unsigned int right_speed);
 void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed);
 void Pivot_Right(unsigned int outside_speed);
 void Pivot_Left(unsigned int outside_speed);
-
-// Project 5 Movement Routines (Retained)
-void Start_Project_5(void);
-void Run_Project_5(void);
-
-// Project 6 Autonomous Line Detection & Alignment (Retained)
-void Start_Project_6(void);
-void Run_Project_6(void);
 
 // Project 7 Autonomous Black Line Circle Navigation (2 Laps + Center Exit)
 void Start_Project_7(void);

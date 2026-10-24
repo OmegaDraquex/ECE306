@@ -1,10 +1,9 @@
 //==============================================================================
 // File Name: main.c
-// Description: Main application entry point for ECE 306 Project 7 (Black Line
-//              Circle Navigation). Merges Homework 6 interrupt-driven switches
-//              and timers with Project 6 line-intercept/alternating-wheel pivot
-//              and Project 7 ambient/white/black calibration, 2-lap circle
-//              following, center exit, and 0.2s display clock.
+// Description: Main application entry point for ECE 306 Project 8:
+//              - BNO055 9-DOF IMU software bit-banged I2C initialization
+//              - Thumbwheel multi-mode testing & calibration dispatcher
+//              - Project 7 2-lap black line circle navigation fallback
 //
 // Author: Anthony Bianchi
 // Date: October 2026
@@ -18,8 +17,9 @@
 #include "Include/ports.h"
 #include "Include/macros.h"
 #include "Include/sensor.h"
+#include "Include/bno055.h"
+#include "Include/test_modes.h"
 
-// System state and active project event tracking
 volatile char event = NONE;
 volatile char state = WAIT;
 
@@ -28,13 +28,9 @@ extern volatile unsigned char display_changed;
 
 //------------------------------------------------------------------------------
 // Function: main
-// Description: Microcontroller entry point. Unlocks high-impedance GPIO mode,
-//              initializes clocks, ports, DAC motor power rail, Timer B0/B3,
-//              LCD SPI display, 12-bit/10-bit ADC sequencer, and port switch
-//              interrupts, then enters the real-time foreground loop.
-// Inputs: None
-// Outputs: None
-// Globals: PM5CTL0, P3OUT
+// Description: Microcontroller entry point. Configures system clocks, ports,
+//              timers, SAC3 DAC, ADC sequencer, switches, DOGS104 LCD, and
+//              probes the BNO055 IMU before launching foreground execution.
 //------------------------------------------------------------------------------
 void main(void)
 {
@@ -56,11 +52,14 @@ void main(void)
     Init_Motors_PWM();       // Configure Timer B3 for 8 kHz motor PWM
     Init_ADC();              // Configure ADC for Thumbwheel, IR, and Battery
 
+    // Probe and initialize Adafruit 9-DOF BNO055 IMU (graceful fallback if absent)
+    Init_BNO055();
+
     // Keep IR Emitter OFF at startup to conserve battery and prevent USB
-    // current overload during CCS flashing (enabled on calibration or run).
+    // current overload during CCS flashing.
     Emitter_Off();
 
-    // Load initial Project 7 splash text into LCD buffers
+    // Load initial Project 8 splash text into LCD buffers
     Display_Text();
 
     // Enable global maskable interrupts (GIE)
@@ -77,10 +76,10 @@ void main(void)
         // Monitor H-Bridge outputs to prevent shoot-through damage
         Check_Motor_Safety();
 
-        // Dispatch interrupt-latched switch events (SW1 Start / SW2 Cal & Stop)
+        // Dispatch interrupt-latched switch events
         switch_control();
 
-        // Execute active autonomous movement state machine (Project 7 / 6 / 5)
+        // Execute active test mode or Project 7 state machine
         switch_state_machine();
 
         // Push updated text to the physical LCD screen every 200ms

@@ -3,7 +3,7 @@
 // Description: Central project definitions, timing constants, state machine
 //              enumerations, calibration parameters, ADC thresholds, DAC
 //              settings, battery-compensated kinematic time math constants,
-//              and hardware port register initializations.
+//              and hardware port register initializations for Project 8.
 //
 // Author: Anthony Bianchi
 // Date: October 2026
@@ -56,7 +56,7 @@
 #define COL_8                  (8)
 #define COL_9                  (9)
 
-// Legacy Display Column Aliases (Used in Display.c)
+// Display Column Aliases for Two-Value Telemetry (e.g. LxxxxRyyyy)
 #define POS_L_LABEL            (0)
 #define POS_L_THOU             (1)
 #define POS_L_HUND             (2)
@@ -84,7 +84,7 @@
 #define TICKS_PER_TENTH_SEC    (20)    // 20 * 5ms = 0.100 second
 #define GREENLEDBLINKRATE      (100)   // 100 * 5ms = 500ms heartbeat toggle
 
-// HW6 Interrupt Debounce Parameters (50 ms per CCR1/CCR2 tick)
+// Hardware Switch Debounce Parameters (50 ms per CCR1/CCR2 tick)
 #define DEBOUNCE_THRESHOLD     (16)    // 16 * 50ms = 800ms debounce window
 #define DEBOUNCE_TICKS         (4)
 #define TIME_SEQUENCE_LIMIT    (250)
@@ -100,7 +100,7 @@
 #define TIME_4_SEC             (800)   // 4.0 seconds
 #define TIME_5_SEC             (1000)  // 5.0 seconds
 
-// Project 7 0.2-Second Display Clock Constants
+// 0.2-Second Display Clock Constants
 #define TIMER_STEP_0_2_SEC     (2)     // +0.2 seconds per 200ms display refresh
 #define MAX_TIMER_TENTHS       (9998)  // 999.8 seconds maximum display value
 
@@ -117,23 +117,22 @@
 //------------------------------------------------------------------------------
 // DAC Power Board Configuration (SAC3 Buffer Mode)
 // Higher DAC count = Lower motor voltage (controls overall vehicle speed!)
-//   1200 -> ~6.2V (Fast)
+//   1200 -> ~6.2V (Fast speed limit)
 //   1800 -> ~4.9V (Medium cruise)
-//   2100 -> ~4.4V (Controlled cruise)
-//   2400 -> ~3.6V (Pre-intercept creep / gentle approach)
+//   2100 -> ~4.4V (Controlled approach)
+//   2400 -> ~3.6V (Slow creep / approach)
 //   2725 -> ~2.0V (Minimum rail voltage for startup & low-current arrest)
 //------------------------------------------------------------------------------
 #define DAC_INIT_VALUE         (2725)  // Startup DAC count (~2.0V per Carlson lecture)
-#define DAC_TARGET_6V          (1800)  // Steady analog voltage for controlled cruise
-#define DAC_CRUISE_VALUE       (1600)  // Normal line-following & intercept DAC target
-#define DAC_CREEP_VALUE        (1800)  // Reduced voltage when approaching line / turning
+#define DAC_TARGET_6V          (1200)  // Fast calibration limit (~6.2V)
+#define DAC_CRUISE_VALUE       (1800)  // Medium cruise DAC target (~4.9V)
+#define DAC_CREEP_VALUE        (2400)  // Slow creep DAC target (~3.6V)
 #define DAC_BRAKE_VALUE        (2725)  // Lowest motor rail voltage during stop / arrest
 #define DAC_RAMP_STEP          (100)   // Step down per Timer B0 overflow (~131ms)
 #define DAC_ENABLE_OVERFLOWS   (3)     // Enable LT1935 after 3 timer overflows
 
 // Minimum battery voltage (5.00V = 500 hundredths) required before enabling
-// LT1935 DAC board or auto-enabling IR emitter, preventing eZ-FET USB brownout
-// during CCS flashing when the battery switch is OFF.
+// LT1935 DAC board or auto-enabling IR emitter, preventing eZ-FET USB brownout.
 #define BAT_MIN_ENABLE_HUNDREDTHS (500)
 
 //------------------------------------------------------------------------------
@@ -154,23 +153,13 @@
 // Project Event Identifiers
 //------------------------------------------------------------------------------
 #define NONE                   ('N')
-#define PROJECT5_RUN           ('5')
-#define PROJECT6_RUN           ('6')
 #define PROJECT7_RUN           ('7')
+#define PROJECT8_RUN           ('8')
 
-// Legacy Movement Identifiers
-#define STRAIGHT               ('L')
-#define CIRCLE                 ('C')
-#define FIGURE8                ('F')
-#define TRIANGLE               ('T')
-#define STRAIGHT_TEST          ('A')
-#define WHEEL_TEST             ('P')
 #define WAIT                   ('W')
 #define START                  ('S')
 #define RUN                    ('R')
 #define END                    ('E')
-#define WAITING2START          (50)
-#define WHEEL_COUNT_TIME       (10)
 
 //------------------------------------------------------------------------------
 // Motor PWM Configuration (Timer B3 - 8 kHz PWM)
@@ -196,71 +185,6 @@
 #define MOTOR_DIR_FWD          (1)
 #define MOTOR_DIR_REV          (2)
 
-// Project 5 Speed Settings (Full matched PWM; no PWM speed throttling)
-#define FWD_SPEED_LEFT         (PWM_DRIVE_LEFT)
-#define FWD_SPEED_RIGHT        (PWM_DRIVE_RIGHT)
-#define REV_SPEED_LEFT         (PWM_DRIVE_LEFT)
-#define REV_SPEED_RIGHT        (PWM_DRIVE_RIGHT)
-#define SPIN_SPEED_LEFT        (PWM_DRIVE_LEFT)
-#define SPIN_SPEED_RIGHT       (PWM_DRIVE_RIGHT)
-
-// Legacy Project 4 Constants
-#define RIGHT_PWM_STRAIGHT     (PWM_DRIVE_RIGHT)
-#define LEFT_PWM_STRAIGHT      (PWM_DRIVE_LEFT)
-#define TRAVEL_DISTANCE        (33)
-#define RIGHT_PWM_CIRCLE       (PWM_DRIVE_RIGHT)
-#define LEFT_PWM_CIRCLE        (PWM_DRIVE_LEFT)
-#define CIRCLE_DISTANCE        (119)
-#define RIGHT_PWM_TRIANGLE     (PWM_DRIVE_RIGHT)
-#define LEFT_PWM_TRIANGLE      (PWM_DRIVE_LEFT)
-#define RIGHT_PWM_TRIANGLE_TURN (WHEEL_OFF)
-#define TRIANGLE_LEG           (38)
-#define TRIANGLE_TURN          (52)
-#define ACCEL_SPEED_START      (PWM_DRIVE_RIGHT)
-#define ACCEL_SPEED_MAX        (PWM_FULL)
-#define ACCEL_SPEED_STEP       (50)
-#define ACCEL_STEP_TIME        (20)
-
-//------------------------------------------------------------------------------
-// Project 5 State Machine States
-//------------------------------------------------------------------------------
-#define P5_IDLE                (0)
-#define P5_WAIT_START          (0)
-#define P5_START_DELAY         (1)
-#define P5_FWD_1               (2)
-#define P5_PAUSE_1             (3)
-#define P5_REV_2               (4)
-#define P5_PAUSE_2             (5)
-#define P5_FWD_2               (6)
-#define P5_PAUSE_3             (7)
-#define P5_SPIN_CW             (8)
-#define P5_PAUSE_4             (9)
-#define P5_SPIN_CCW            (10)
-#define P5_PAUSE_5             (11)
-#define P5_DONE                (12)
-
-//------------------------------------------------------------------------------
-// Project 6 State Machine & Alignment Parameters (Retained, Matched PWM)
-//------------------------------------------------------------------------------
-#define P6_IDLE                (0)
-#define P6_START_DELAY         (1)
-#define P6_SEARCH_LINE         (2)
-#define P6_LINE_DETECTED_STOP  (3)
-#define P6_STEP_OUTER_WHEEL    (4)
-#define P6_STEP_INNER_WHEEL    (5)
-#define P6_LINE_ALIGNED        (6)
-#define P6_ALIGN_TURN_1        (4)
-#define P6_LINE_WALK           (5)
-
-#define P6_SEARCH_SPEED_LEFT   (PWM_DRIVE_LEFT)
-#define P6_SEARCH_SPEED_RIGHT  (PWM_DRIVE_RIGHT)
-#define P6_STEP_SPEED_LEFT     (PWM_DRIVE_LEFT)
-#define P6_STEP_SPEED_RIGHT    (PWM_DRIVE_RIGHT)
-#define P6_STEP_SPEED          (PWM_FULL)
-#define P6_MAX_WALK_CYCLES     (6)
-#define P6_STEP_MIN_TICKS      (5)
-#define P6_STEP_TIMEOUT_TICKS  (120)
-
 //------------------------------------------------------------------------------
 // Project 7 State Machine States (Black Line Circle Navigation)
 //------------------------------------------------------------------------------
@@ -270,8 +194,8 @@
 #define P7_BRAKE_PULSE         (3)    // Smart coast dead-time + conditional check
 #define P7_WAIT_AT_LINE        (4)    // Pause on intercepted line ("Waiting")
 #define P7_TURNING_INIT        (5)    // Initial turn toward circle tangent ("Turning")
-#define P7_STEP_OUTER_WHEEL    (6)    // Project 6 outer-wheel pivot step ("Turning")
-#define P7_STEP_INNER_WHEEL    (7)    // Project 6 inner-wheel pivot step ("Turning")
+#define P7_STEP_OUTER_WHEEL    (6)    // Outer-wheel pivot step ("Turning")
+#define P7_STEP_INNER_WHEEL    (7)    // Inner-wheel pivot step ("Turning")
 #define P7_CIRCLING            (8)    // Following black line for 2 laps ("Circling")
 #define P7_TURN_INTO_CENTER    (9)    // 90-deg turn into circle center ("Turning")
 #define P7_DRIVE_INTO_CENTER   (10)   // Drive forward to center of circle ("Turning")
@@ -279,10 +203,7 @@
 #define P7_OFFLINE_DEADTIME    (12)   // FET dead-time before center exit turn
 #define P7_EXIT_DRIVE_DEADTIME (13)   // FET dead-time between center turn & drive
 
-//------------------------------------------------------------------------------
-// Project 7 Speeds (PWM is strictly 100% minus straight-line motor trim)
-//------------------------------------------------------------------------------
-// 1. Intercept Phase Speeds & Timing
+// Project 7 Speeds & Timing
 #define P7_INTERCEPT_SPEED_L   (PWM_DRIVE_LEFT)
 #define P7_INTERCEPT_SPEED_R   (PWM_DRIVE_RIGHT)
 #define P7_INTERCEPT_BLIND_TICKS (25) // 100ms startup settling before line check
@@ -293,7 +214,6 @@
 #define P7_BRAKE_SPEED_R       (PWM_DRIVE_RIGHT)
 #define P7_LINE_PAUSE_TICKS    (300)  // 1.5s pause on line before turning
 
-// 2. Turn & Alternating-Wheel Pivot Alignment
 #define P7_TURN_SPIN_SPEED_L   (PWM_DRIVE_LEFT)
 #define P7_TURN_SPIN_SPEED_R   (PWM_DRIVE_RIGHT)
 #define P7_TURN_INIT_MIN_TICKS (35)   // 175ms minimum initial turn before sensor lock
@@ -304,7 +224,6 @@
 #define P7_STEP_TIMEOUT_TICKS  (150)  // 750ms max per wheel step
 #define P7_MAX_WALK_CYCLES     (4)    // Max alternating-wheel alignment steps
 
-// 3. Circle Line-Following (Pure Matched PWM + Time-Sliced Gentle Steering)
 #define P7_FOLLOW_BASE_L       (PWM_DRIVE_LEFT)
 #define P7_FOLLOW_BASE_R       (PWM_DRIVE_RIGHT)
 #define P7_FOLLOW_FAST_L       (PWM_DRIVE_LEFT)
@@ -316,22 +235,18 @@
 #define P7_RECOVERY_REV_R      (PWM_DRIVE_RIGHT)
 #define P7_GENTLE_MOD_MASK     (0x01) // Alternate straight/pivot every 5ms tick on gray
 
-// 4. Two-Lap Circle Duration & Kinematic Progress Integration Math
-//    Each 5ms tick is weighted by chassis center-of-mass forward velocity:
-//      - Both wheels forward (LINE_CENTER):        4 progress units / tick (1.00 * v0)
-//      - Single-wheel pivot (LINE_LEFT / RIGHT):   2 progress units / tick (0.50 * v0)
-//      - Stopped / Deadtime / Spin-in-place:       0 progress units / tick (0.00 * v0)
+// Two-Lap Circle Progress Integration Math
 #define PROGRESS_WEIGHT_STRAIGHT (4)
 #define PROGRESS_WEIGHT_PIVOT    (2)
 #define PROGRESS_WEIGHT_STOPPED  (0)
 
-#define P7_SINGLE_LAP_TICKS    (2080) // 14.0s nominal full-speed equivalent per lap
-#define P7_TWO_LAPS_TICKS      (4160) // 28.0s nominal full-speed equivalent for 2 laps
+#define P7_SINGLE_LAP_TICKS    (2080) // ~14.0s nominal full-speed equivalent per lap
+#define P7_TWO_LAPS_TICKS      (4160) // ~28.0s nominal full-speed equivalent for 2 laps
 #define P7_SINGLE_LAP_UNITS    (5973UL) // 2800 * 4 kinematic progress units per lap
 #define P7_TWO_LAPS_UNITS      (11947UL) // 5600 * 4 kinematic progress units for 2 laps
 #define P7_MAX_ALIGN_CREDIT_TICKS (200)  // Max equivalent lap ticks credited from alignment
 
-// 5. Exit Into Circle Center Timing (Nominal @ 7.60V 2x 18650 reference)
+// Exit Into Circle Center Timing
 #define P7_EXIT_TURN_SPEED_L   (PWM_DRIVE_LEFT)
 #define P7_EXIT_TURN_SPEED_R   (PWM_DRIVE_RIGHT)
 #define P7_EXIT_TURN_TICKS     (150)   // 375ms nominal 90-degree inward turn
@@ -347,7 +262,6 @@
 //   2x 18650 Nominal     = 7.60V (760 hundredths)
 //   2x 18650 Depleted    = 6.40V (640 hundredths)
 //   DC Motor Deadzone    = 1.20V (120 hundredths stiction/brush drop)
-//   Net Effective Reference Voltage = 760 - 120 = 640 hundredths
 //------------------------------------------------------------------------------
 #define P7_REF_BAT_HUNDREDTHS      (760)
 #define P7_MOTOR_DEADZONE_HUNDREDTHS (120)
@@ -362,7 +276,7 @@
 #define DIR_CCW                (2)    // Counter-Clockwise (Center is to the Left)
 
 //------------------------------------------------------------------------------
-// ADC, Calibration & Line Sensor Definitions (Project 6 & Project 7)
+// ADC, Calibration & Line Sensor Definitions
 //------------------------------------------------------------------------------
 #define ADC_CHANNEL_THUMB      (0)    // Sequence Step 0: Channel A5 (Thumbwheel)
 #define ADC_CHANNEL_LEFT       (1)    // Sequence Step 1: Channel A2 (Left Detector)
@@ -447,25 +361,25 @@
 #define P1SELC_ANALOG_PINS     (A1_SEEED | V_DETECT_L | V_DETECT_R | A4_SEEED | V_THUMB)
 #define P1REN_INIT             (PxREN_DISABLE_ALL)
 
-// Port 2 Initialization Values (CHECK_BAT high enables Q2 & battery sense FETs;
-// IR_LED and DAC_ENB start LOW so USB flashing is never overloaded)
-#define P2OUT_INIT             (SW2 | CHECK_BAT)
+// Port 2 Initialization Values
+// P2.0 (SLOW_CLK) is initialized as input with pull-up for BNO055 SDA
+#define P2OUT_INIT             (SW2 | CHECK_BAT | SLOW_CLK)
 #define P2DIR_INIT             (CHECK_BAT | IR_LED | IOT_RUN_CPU | DAC_ENB | LFXOUT)
 #define P2SEL0_INIT            (PxSEL_GPIO_ALL)
 #define P2SEL1_INIT            (LFXOUT | LFXIN)
-#define P2REN_INIT             (SW2)
+#define P2REN_INIT             (SW2 | SLOW_CLK)
 #define P2IES_INIT             (SW2)
 #define P2IFG_INIT             (PxIFG_CLEAR_ALL)
 #define P2IE_INIT              (SW2)
 
-// Port 3 Initialization Values (IOT_EN_CPU held LOW in Project 7 so ESP32 does
-// not draw boot current during USB flashing or circle runs)
-#define P3OUT_INIT             (PxOUT_INIT_LOW)
-#define P3DIR_INIT             (TEST_PROBE | OA2O | SMCLK | DAC_CNTL1 | IOT_EN_CPU)
-#define P3SEL0_INIT            (SMCLK)
+// Port 3 Initialization Values
+// P3.4 (SMCLK) is initialized as input with pull-up for BNO055 SCL
+#define P3OUT_INIT             (SMCLK)
+#define P3DIR_INIT             (TEST_PROBE | OA2O | DAC_CNTL1 | IOT_EN_CPU)
+#define P3SEL0_INIT            (PxSEL_GPIO_ALL)
 #define P3SEL1_INIT            (PxSEL_GPIO_ALL)
 #define P3SELC_ANALOG_PINS     (OA2O | OA2N | OA2P | DAC_CNTL)
-#define P3REN_INIT             (PxREN_DISABLE_ALL)
+#define P3REN_INIT             (SMCLK)
 
 // Port 4 Initialization Values
 #define P4OUT_INIT             (RESET_LCD | SW1 | UCB1_CS_LCD)
