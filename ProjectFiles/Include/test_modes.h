@@ -38,6 +38,19 @@
 #define STRAIGHT_SPEED_LOW          (1)
 #define STRAIGHT_SPEED_MED          (2)
 #define STRAIGHT_SPEED_HIGH         (3)
+#define STRAIGHT_SPEED_REPORT       (4)
+
+// Mode 2 Auto-Calibration Durations (twice as far: distance = time * speed)
+// Slow:  ~4.2V (DAC 1900) -> 12.0s run, 600ms sample interval
+// Med:   ~4.9V (DAC 1800) ->  8.0s run, 400ms sample interval
+// Fast:  ~6.0V (DAC 1200) ->  5.0s run, 250ms sample interval
+#define STRAIGHT_TIME_SLOW_TICKS    (2400) // 12.0s
+#define STRAIGHT_TIME_MED_TICKS     (1600) // 8.0s
+#define STRAIGHT_TIME_FAST_TICKS    (1000) // 5.0s
+
+#define STRAIGHT_SAMP_SLOW_TICKS    (120)  // 600ms
+#define STRAIGHT_SAMP_MED_TICKS     (80)   // 400ms
+#define STRAIGHT_SAMP_FAST_TICKS    (50)   // 250ms
 
 // Mode 1 Inscribed Polygon Navigation States (Reuses P7 Front-End)
 #define MODE1_STATE_WAIT_START      (0) // 1.0s startup pause
@@ -102,6 +115,12 @@ void Test_Modes_Process_Display(void);
 extern unsigned char current_test_mode;
 extern unsigned char test_mode_running;
 extern unsigned int straight_calib_speed_idx;
+extern unsigned int trim_low_val;
+extern char trim_low_side;
+extern unsigned int trim_med_val;
+extern char trim_med_side;
+extern unsigned int trim_high_val;
+extern char trim_high_side;
 extern unsigned int volt_cal_state;
 extern unsigned int reported_min_dac_macro;
 extern unsigned int reported_max_dac_macro;

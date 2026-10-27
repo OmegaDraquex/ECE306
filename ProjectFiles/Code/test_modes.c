@@ -27,6 +27,12 @@ unsigned char current_test_mode = TEST_MODE_CIRCLE_IMU;
 unsigned char test_mode_running = FALSE;
 
 unsigned int straight_calib_speed_idx = STRAIGHT_SPEED_LOW;
+unsigned int trim_low_val = 0;
+char trim_low_side = 'R';
+unsigned int trim_med_val = 10;
+char trim_med_side = 'R';
+unsigned int trim_high_val = 15;
+char trim_high_side = 'R';
 unsigned int volt_cal_state = VOLT_CAL_PROMPT_DISCONNECT;
 unsigned int reported_min_dac_macro = DAC_INIT_VALUE;
 unsigned int reported_max_dac_macro = DAC_TARGET_6V;
@@ -67,7 +73,6 @@ static long accumulated_heading_delta = 0;
 static int last_sampled_heading = 0;
 
 // PID Controllers
-static PID_Controller_t straight_pid;
 
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
 extern volatile unsigned char display_changed;
@@ -351,9 +356,6 @@ void Run_Test_Mode_1_IMU_Circle(void)
     int current_heading;
     int delta;
     int error;
-    int correction;
-    int left_speed;
-    int right_speed;
     unsigned int total_sides;
     unsigned char aligned_sensor_black;
     unsigned char outer_sees_white;
@@ -765,27 +767,9 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 break;
             }
 
-            // Drive straight along chord with PID heading lock
-            if (bno055_present)
-            {
-                error = PID_Compute_Heading_Error(mode1_target_heading, current_heading) * mode1_cw_heading_sign;
-                correction = PID_Compute(&mode1_chord_pid, error);
-
-                left_speed = (int)PWM_DRIVE_LEFT + correction;
-                right_speed = (int)PWM_DRIVE_RIGHT - correction;
-
-                if (left_speed < 400) left_speed = 400;
-                if (left_speed > (int)PWM_FULL) left_speed = PWM_FULL;
-                if (right_speed < 400) right_speed = 400;
-                if (right_speed > (int)PWM_FULL) right_speed = PWM_FULL;
-
-                Set_Left_Motor_Forward((unsigned int)left_speed);
-                Set_Right_Motor_Forward((unsigned int)right_speed);
-            }
-            else
-            {
-                Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
-            }
+            // Drive straight along chord: BOTH MOTORS AT FULL POWER WITH STEERING TRIM (PWM NEVER for steering!)
+            // Speed is governed by the SAC3 DAC motor rail, PWM is 100% minus straight trim.
+            Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
 
             // Check for black line intercept at next vertex (after 800ms blanking period to clear departure line)
             if (mode1_sub_timer >= POLY_BLANKING_TICKS)
@@ -879,39 +863,78 @@ void Run_Test_Mode_1_IMU_Circle(void)
 //==============================================================================
 // MODE 2: Straight-Line Drive Calibration with Closed-Loop PID Heading Lock
 //==============================================================================
+// Mode 2 calibration working variables
+static int mode2_baseline_heading = 0;
+static unsigned int mode2_sample_timer = 0;
+static unsigned int mode2_sample_interval = STRAIGHT_SAMP_SLOW_TICKS;
+static unsigned int mode2_target_duration = STRAIGHT_TIME_SLOW_TICKS;
+static int mode2_accum_error = 0;
+static unsigned int mode2_sample_count = 0;
+static int mode2_current_trim = 0; // Negative = trim Left motor down, Positive = trim Right motor down
+static unsigned int mode2_pwm_left = PWM_FULL;
+static unsigned int mode2_pwm_right = PWM_FULL;
+
 void Start_Test_Mode_2_Straight(void)
 {
     All_Motors_Off();
     Emitter_Off();
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
+    mode2_sample_timer = 0;
+    mode2_accum_error = 0;
+    mode2_sample_count = 0;
 
     P2OUT |= DAC_ENB; // Force motor rail enabled
+
     switch (straight_calib_speed_idx)
     {
         case STRAIGHT_SPEED_LOW:
-            Set_DAC_Target(1900); // ~4.2V low speed with enough starting torque
+            Set_DAC_Target(1900); // ~4.2V low speed
+            mode2_target_duration = STRAIGHT_TIME_SLOW_TICKS; // 12.0s
+            mode2_sample_interval = STRAIGHT_SAMP_SLOW_TICKS; // 600ms
+            mode2_current_trim = (trim_low_side == 'R') ? (int)trim_low_val : -(int)trim_low_val;
             break;
 
         case STRAIGHT_SPEED_MED:
             Set_DAC_Target(DAC_CRUISE_VALUE); // ~4.9V medium
+            mode2_target_duration = STRAIGHT_TIME_MED_TICKS;  // 8.0s
+            mode2_sample_interval = STRAIGHT_SAMP_MED_TICKS;  // 400ms
+            mode2_current_trim = (trim_med_side == 'R') ? (int)trim_med_val : -(int)trim_med_val;
             break;
 
         case STRAIGHT_SPEED_HIGH:
-        default:
             Set_DAC_Target(DAC_TARGET_6V); // ~6.0V fast
+            mode2_target_duration = STRAIGHT_TIME_FAST_TICKS; // 5.0s
+            mode2_sample_interval = STRAIGHT_SAMP_FAST_TICKS; // 250ms
+            mode2_current_trim = (trim_high_side == 'R') ? (int)trim_high_val : -(int)trim_high_val;
             break;
+
+        case STRAIGHT_SPEED_REPORT:
+        default:
+            // Report summary state - do not run motors
+            test_mode_running = FALSE;
+            display_changed = TRUE;
+            return;
     }
 
     if (bno055_present)
     {
-        initial_heading = BNO055_Get_Heading_Degrees();
+        mode2_baseline_heading = BNO055_Get_Heading_Degrees();
     }
 
-    // Initialize PID for straight-line lock: Kp=6, Ki=1, Kd=4, limit correction to +/-250
-    PID_Init(&straight_pid, 6, 1, 4, -250, 250);
+    // Set initial motor PWM: one motor is 100% (PWM_FULL), the other trimmed down
+    if (mode2_current_trim >= 0)
+    {
+        mode2_pwm_left = PWM_FULL;
+        mode2_pwm_right = (mode2_current_trim > 200) ? (PWM_FULL - 200) : (PWM_FULL - (unsigned int)mode2_current_trim);
+    }
+    else
+    {
+        mode2_pwm_right = PWM_FULL;
+        mode2_pwm_left = ((-mode2_current_trim) > 200) ? (PWM_FULL - 200) : (PWM_FULL - (unsigned int)(-mode2_current_trim));
+    }
 
-    Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+    Move_Forward(mode2_pwm_left, mode2_pwm_right);
     display_changed = TRUE;
 }
 
@@ -920,10 +943,8 @@ void Run_Test_Mode_2_Straight(void)
     unsigned int current_ticks = time_ticks_5ms;
     unsigned int elapsed = current_ticks - mode_last_ticks;
     int current_heading;
-    int heading_error;
-    int correction;
-    int left_speed;
-    int right_speed;
+    int heading_err;
+    int avg_err;
 
     if (elapsed == 0)
     {
@@ -931,51 +952,109 @@ void Run_Test_Mode_2_Straight(void)
     }
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
+    mode2_sample_timer += elapsed;
 
-    // Run straight burst for 5.0 seconds (1000 ticks)
-    if (test_timer >= TIME_5_SEC)
-    {
-        Stop_Active_Test_Mode();
-        return;
-    }
-
-    // If IMU is present, run closed-loop PID heading correction to track dead straight
     if (bno055_present)
     {
         current_heading = BNO055_Get_Heading_Degrees();
-        heading_error = PID_Compute_Heading_Error(initial_heading, current_heading);
-        correction = PID_Compute(&straight_pid, heading_error);
+        heading_err = PID_Compute_Heading_Error(mode2_baseline_heading, current_heading);
 
-        left_speed = (int)PWM_DRIVE_LEFT - correction;
-        right_speed = (int)PWM_DRIVE_RIGHT + correction;
+        // Accumulate running error samples over the speed-dependent sampling interval
+        mode2_accum_error += heading_err;
+        mode2_sample_count++;
 
-        if (left_speed < 200)
+        if (mode2_sample_timer >= mode2_sample_interval)
         {
-            left_speed = 200;
-        }
-        else if (left_speed > (int)PWM_FULL)
-        {
-            left_speed = PWM_FULL;
-        }
+            mode2_sample_timer = 0;
+            avg_err = mode2_accum_error / (int)mode2_sample_count;
+            mode2_accum_error = 0;
+            mode2_sample_count = 0;
 
-        if (right_speed < 200)
-        {
-            right_speed = 200;
-        }
-        else if (right_speed > (int)PWM_FULL)
-        {
-            right_speed = PWM_FULL;
-        }
+            // Trim calibration update:
+            // If vehicle drifted Right (heading_err > 0), the left wheel is spinning faster:
+            // reduce left wheel PWM (make mode2_current_trim more negative).
+            // If vehicle drifted Left (heading_err < 0), the right wheel is spinning faster:
+            // reduce right wheel PWM (make mode2_current_trim more positive).
+            if (avg_err > 0)
+            {
+                mode2_current_trim -= (avg_err >= 2) ? 2 : 1;
+            }
+            else if (avg_err < 0)
+            {
+                mode2_current_trim += (avg_err <= -2) ? 2 : 1;
+            }
 
-        Set_Left_Motor_Forward((unsigned int)left_speed);
-        Set_Right_Motor_Forward((unsigned int)right_speed);
+            // Clamp trim adjustments to safe range [-200, +200]
+            if (mode2_current_trim > 200) mode2_current_trim = 200;
+            if (mode2_current_trim < -200) mode2_current_trim = -200;
+
+            // Enforce RULE: One motor is ALWAYS PWM_FULL (100%), the other trimmed down!
+            if (mode2_current_trim >= 0)
+            {
+                mode2_pwm_left = PWM_FULL;
+                mode2_pwm_right = PWM_FULL - (unsigned int)mode2_current_trim;
+            }
+            else
+            {
+                mode2_pwm_right = PWM_FULL;
+                mode2_pwm_left = PWM_FULL - (unsigned int)(-mode2_current_trim);
+            }
+
+            Set_Left_Motor_Forward(mode2_pwm_left);
+            Set_Right_Motor_Forward(mode2_pwm_right);
+        }
     }
-    else
+
+    // When run duration completes (distance = time * speed), save the learned trim!
+    if (test_timer >= mode2_target_duration)
     {
-        Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+        All_Motors_Off();
+        test_mode_running = FALSE;
+
+        // Save into global calibration variables
+        if (straight_calib_speed_idx == STRAIGHT_SPEED_LOW)
+        {
+            if (mode2_current_trim >= 0)
+            {
+                trim_low_side = 'R';
+                trim_low_val = (unsigned int)mode2_current_trim;
+            }
+            else
+            {
+                trim_low_side = 'L';
+                trim_low_val = (unsigned int)(-mode2_current_trim);
+            }
+        }
+        else if (straight_calib_speed_idx == STRAIGHT_SPEED_MED)
+        {
+            if (mode2_current_trim >= 0)
+            {
+                trim_med_side = 'R';
+                trim_med_val = (unsigned int)mode2_current_trim;
+            }
+            else
+            {
+                trim_med_side = 'L';
+                trim_med_val = (unsigned int)(-mode2_current_trim);
+            }
+        }
+        else if (straight_calib_speed_idx == STRAIGHT_SPEED_HIGH)
+        {
+            if (mode2_current_trim >= 0)
+            {
+                trim_high_side = 'R';
+                trim_high_val = (unsigned int)mode2_current_trim;
+            }
+            else
+            {
+                trim_high_side = 'L';
+                trim_high_val = (unsigned int)(-mode2_current_trim);
+            }
+        }
+
+        display_changed = TRUE;
     }
 }
-
 //==============================================================================
 // MODE 3: Safe Bench Min/Max Motor Voltage Macro Calibrator
 //==============================================================================
@@ -1384,40 +1463,100 @@ void Test_Modes_Process_Display(void)
         case TEST_MODE_STRAIGHT_CALIB:
             if (!test_mode_running)
             {
-                strcpy(display_line[LINE_1], "MODE 2:STR");
-                if (straight_calib_speed_idx == STRAIGHT_SPEED_LOW)
+                if (straight_calib_speed_idx == STRAIGHT_SPEED_REPORT)
                 {
-                    strcpy(display_line[LINE_2], "SPD: LOW  ");
-                }
-                else if (straight_calib_speed_idx == STRAIGHT_SPEED_MED)
-                {
-                    strcpy(display_line[LINE_2], "SPD: MED  ");
+                    strcpy(display_line[LINE_1], "TRIM REPT ");
+
+                    // Line 2: Low Speed Trim
+                    display_line[LINE_2][0] = 'L';
+                    display_line[LINE_2][1] = 'O';
+                    display_line[LINE_2][2] = ':';
+                    display_line[LINE_2][3] = trim_low_side;
+                    display_line[LINE_2][4] = '-';
+                    Format_4Digits_At(display_line[LINE_2], 5, trim_low_val);
+                    display_line[LINE_2][9] = ' ';
+                    display_line[LINE_2][10] = '\0';
+
+                    // Line 3: Med Speed Trim
+                    display_line[LINE_3][0] = 'M';
+                    display_line[LINE_3][1] = 'D';
+                    display_line[LINE_3][2] = ':';
+                    display_line[LINE_3][3] = trim_med_side;
+                    display_line[LINE_3][4] = '-';
+                    Format_4Digits_At(display_line[LINE_3], 5, trim_med_val);
+                    display_line[LINE_3][9] = ' ';
+                    display_line[LINE_3][10] = '\0';
+
+                    // Line 4: High Speed Trim
+                    display_line[LINE_4][0] = 'H';
+                    display_line[LINE_4][1] = 'I';
+                    display_line[LINE_4][2] = ':';
+                    display_line[LINE_4][3] = trim_high_side;
+                    display_line[LINE_4][4] = '-';
+                    Format_4Digits_At(display_line[LINE_4], 5, trim_high_val);
+                    display_line[LINE_4][9] = ' ';
+                    display_line[LINE_4][10] = '\0';
                 }
                 else
                 {
-                    strcpy(display_line[LINE_2], "SPD: HIGH ");
+                    strcpy(display_line[LINE_1], "TRIM CALIB");
+                    if (straight_calib_speed_idx == STRAIGHT_SPEED_LOW)
+                    {
+                        strcpy(display_line[LINE_2], "CALIB: LOW");
+                        display_line[LINE_3][0] = 'T';
+                        display_line[LINE_3][1] = 'R';
+                        display_line[LINE_3][2] = 'M';
+                        display_line[LINE_3][3] = ':';
+                        display_line[LINE_3][4] = trim_low_side;
+                        Format_4Digits_At(display_line[LINE_3], 5, trim_low_val);
+                        display_line[LINE_3][9] = ' ';
+                        display_line[LINE_3][10] = '\0';
+                    }
+                    else if (straight_calib_speed_idx == STRAIGHT_SPEED_MED)
+                    {
+                        strcpy(display_line[LINE_2], "CALIB: MED");
+                        display_line[LINE_3][0] = 'T';
+                        display_line[LINE_3][1] = 'R';
+                        display_line[LINE_3][2] = 'M';
+                        display_line[LINE_3][3] = ':';
+                        display_line[LINE_3][4] = trim_med_side;
+                        Format_4Digits_At(display_line[LINE_3], 5, trim_med_val);
+                        display_line[LINE_3][9] = ' ';
+                        display_line[LINE_3][10] = '\0';
+                    }
+                    else
+                    {
+                        strcpy(display_line[LINE_2], "CALIB: HIGH");
+                        display_line[LINE_3][0] = 'T';
+                        display_line[LINE_3][1] = 'R';
+                        display_line[LINE_3][2] = 'M';
+                        display_line[LINE_3][3] = ':';
+                        display_line[LINE_3][4] = trim_high_side;
+                        Format_4Digits_At(display_line[LINE_3], 5, trim_high_val);
+                        display_line[LINE_3][9] = ' ';
+                        display_line[LINE_3][10] = '\0';
+                    }
+                    strcpy(display_line[LINE_4], "SW1: RUN  ");
                 }
-                strcpy(display_line[LINE_3], "SW2: CHG-S");
-                strcpy(display_line[LINE_4], "SW1: START");
             }
             else
             {
-                strcpy(display_line[LINE_1], "STR PID   ");
-                display_line[LINE_2][0] = 'D';
-                display_line[LINE_2][1] = 'A';
-                display_line[LINE_2][2] = 'C';
+                strcpy(display_line[LINE_1], "CALIBRATNG");
+                display_line[LINE_2][0] = 'H';
+                display_line[LINE_2][1] = 'D';
+                display_line[LINE_2][2] = 'G';
                 display_line[LINE_2][3] = ':';
-                Format_4Digits_At(display_line[LINE_2], 4, DAC_data);
+                Format_4Digits_At(display_line[LINE_2], 4, (unsigned int)bno055_current_heading);
                 display_line[LINE_2][8] = ' ';
                 display_line[LINE_2][9] = ' ';
                 display_line[LINE_2][10] = '\0';
 
-                display_line[LINE_3][0] = 'H';
-                display_line[LINE_3][1] = 'E';
-                display_line[LINE_3][2] = 'A';
-                display_line[LINE_3][3] = 'D';
-                display_line[LINE_3][4] = ':';
-                Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)bno055_current_heading);
+                display_line[LINE_3][0] = 'T';
+                display_line[LINE_3][1] = 'R';
+                display_line[LINE_3][2] = 'M';
+                display_line[LINE_3][3] = ':';
+                display_line[LINE_3][4] = (mode2_current_trim >= 0) ? 'R' : 'L';
+                Format_4Digits_At(display_line[LINE_3], 5, (mode2_current_trim >= 0) ? (unsigned int)mode2_current_trim : (unsigned int)(-mode2_current_trim));
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
                 Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
