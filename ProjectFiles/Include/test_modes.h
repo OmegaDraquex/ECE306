@@ -68,10 +68,14 @@
 
 // Mode 3 Minimum Speed / Stiction Calibrator States
 #define MIN_SPD_STATE_IDLE          (0)
-#define MIN_SPD_STATE_RAMPING       (1)
-#define MIN_SPD_STATE_FOUND         (2)
-#define MIN_SPD_STATE_TESTING_PULSE (3)
-#define MIN_SPD_STATE_SAVED         (4)
+#define MIN_SPD_STATE_DELAY_LEFT    (1)
+#define MIN_SPD_STATE_RAMP_LEFT     (2)
+#define MIN_SPD_STATE_PAUSE_RIGHT   (3)
+#define MIN_SPD_STATE_DELAY_RIGHT   (4)
+#define MIN_SPD_STATE_RAMP_RIGHT    (5)
+#define MIN_SPD_STATE_FOUND         (6)
+#define MIN_SPD_STATE_TESTING_PULSE (7)
+#define MIN_SPD_STATE_SAVED         (8)
 
 // Mode 4 Turntable Target Angle Indices
 #define TURNTABLE_IDX_90            (0)
@@ -124,8 +128,12 @@ extern unsigned int trim_high_val;
 extern char trim_high_side;
 extern unsigned int min_spd_cal_state;
 extern unsigned int min_motion_dac_count;
+extern unsigned int min_dac_left;
+extern unsigned int min_dac_right;
 extern unsigned int min_cal_current_dac;
 extern unsigned int min_cal_step_timer;
+extern unsigned int mode_start_delay_timer;
+extern unsigned char mode_in_start_delay;
 extern unsigned int turntable_angle_idx;
 extern unsigned int turntable_target_deg;
 extern unsigned int figure8_state;

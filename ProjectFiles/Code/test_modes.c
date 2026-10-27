@@ -34,10 +34,21 @@ char trim_med_side = 'R';
 unsigned int trim_high_val = 15;
 char trim_high_side = 'R';
 unsigned int min_spd_cal_state = MIN_SPD_STATE_IDLE;
-unsigned int min_motion_dac_count = 1850;
+unsigned int min_motion_dac_count = 1800; // Both motors reliably turn at 1800
+unsigned int min_dac_left = 1950;         // Left wheel begins moving at 1950
+unsigned int min_dac_right = 1800;        // Right wheel begins moving at 1800
 unsigned int min_cal_current_dac = MIN_SPD_START_DAC;
 unsigned int min_cal_step_timer = 0;
 static int min_cal_start_heading = 0;
+
+// Universal 2.5s Start Delay variables
+unsigned int mode_start_delay_timer = 0;
+unsigned char mode_in_start_delay = FALSE;
+
+// Turntable closed-loop variables
+static int turntable_origin_heading = 0;
+static int turntable_target_absolute = 0;
+static unsigned int turntable_settle_timer = 0;
 
 // Mode 1 Inscribed Polygon variables
 unsigned int mode1_shape_idx = INSCRIBED_SHAPE_TRIANGLE;
@@ -126,15 +137,8 @@ unsigned char Get_Selected_Test_Mode(void)
 // Function: Start_Selected_Test_Mode
 // Description: Dispatches start command to the active Thumbwheel mode.
 //------------------------------------------------------------------------------
-void Start_Selected_Test_Mode(void)
+static void Dispatch_Active_Test_Mode_Start(void)
 {
-    current_test_mode = Get_Selected_Test_Mode();
-    test_mode_running = TRUE;
-
-    // Reset common timing baseline so first SW1 press never sees stale elapsed ticks
-    mode_last_ticks = time_ticks_5ms;
-    test_timer = 0;
-
     switch (current_test_mode)
     {
         case TEST_MODE_IMU_DIAG:
@@ -168,14 +172,65 @@ void Start_Selected_Test_Mode(void)
     }
 }
 
+void Start_Selected_Test_Mode(void)
+{
+    current_test_mode = Get_Selected_Test_Mode();
+    test_mode_running = TRUE;
+
+    // Reset common timing baseline so first SW1 press never sees stale elapsed ticks
+    mode_last_ticks = time_ticks_5ms;
+    test_timer = 0;
+
+    // Mode 0 (IMU diagnostic display) starts instantly without movement.
+    // All other driving/calibration modes get a 2.5 second delay before motion.
+    if (current_test_mode == TEST_MODE_IMU_DIAG)
+    {
+        mode_in_start_delay = FALSE;
+        Dispatch_Active_Test_Mode_Start();
+    }
+    else
+    {
+        All_Motors_Off();
+        Emitter_Off();
+        mode_in_start_delay = TRUE;
+        mode_start_delay_timer = 0;
+        display_changed = TRUE;
+    }
+}
+
 //------------------------------------------------------------------------------
 // Function: Run_Selected_Test_Mode
 // Description: Periodically called in foreground loop when a test mode is active.
 //------------------------------------------------------------------------------
 void Run_Selected_Test_Mode(void)
 {
+    unsigned int current_ticks;
+    unsigned int elapsed;
+
     if (!test_mode_running)
     {
+        return;
+    }
+
+    // Universal 2.5s startup delay
+    if (mode_in_start_delay)
+    {
+        current_ticks = time_ticks_5ms;
+        elapsed = current_ticks - mode_last_ticks;
+        if (elapsed > 0)
+        {
+            mode_last_ticks = current_ticks;
+            mode_start_delay_timer += elapsed;
+            display_changed = TRUE;
+        }
+
+        if (mode_start_delay_timer >= TIME_2_5_SEC)
+        {
+            mode_in_start_delay = FALSE;
+            mode_last_ticks = time_ticks_5ms;
+            test_timer = 0;
+            Dispatch_Active_Test_Mode_Start();
+        }
         return;
     }
 
@@ -222,6 +277,7 @@ void Stop_Active_Test_Mode(void)
     Set_DAC_Target(DAC_BRAKE_VALUE);
     Emitter_Off();
     test_mode_running = FALSE;
+    mode_in_start_delay = FALSE;
     min_spd_cal_state = MIN_SPD_STATE_IDLE;
     display_changed = TRUE;
 }
@@ -400,19 +456,16 @@ void Run_Test_Mode_1_IMU_Circle(void)
     {
         case MODE1_STATE_WAIT_START:
             All_Motors_Off();
-            if (mode1_sub_timer >= TIME_1_SEC)
-            {
-                mode1_sub_timer = 0;
-                mode1_walk_cycle = 0;
-                mode1_align_fwd = 0;
-                mode1_line_first = DETECTOR_NONE;
-                mode1_was_offline = FALSE;
+            mode1_sub_timer = 0;
+            mode1_walk_cycle = 0;
+            mode1_align_fwd = 0;
+            mode1_line_first = DETECTOR_NONE;
+            mode1_was_offline = FALSE;
 
-                Set_DAC_Target(DAC_CRUISE_VALUE);
-                Move_Forward(P7_INTERCEPT_SPEED_L, P7_INTERCEPT_SPEED_R);
-                mode1_state = MODE1_STATE_INTERCEPT;
-                display_changed = TRUE;
-            }
+            Set_DAC_Target(DAC_CRUISE_VALUE);
+            Move_Forward(P7_INTERCEPT_SPEED_L, P7_INTERCEPT_SPEED_R);
+            mode1_state = MODE1_STATE_INTERCEPT;
+            display_changed = TRUE;
             break;
 
         case MODE1_STATE_INTERCEPT:
@@ -741,9 +794,10 @@ void Run_Test_Mode_1_IMU_Circle(void)
 
             error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
             if ((error <= POLY_TURN_TOLERANCE_DEG && error >= -POLY_TURN_TOLERANCE_DEG) ||
-                (mode1_sub_timer >= TIME_2_SEC))
+                (mode1_sub_timer >= TIME_3_SEC))
             {
                 All_Motors_Off();
+                Set_DAC_Target(DAC_CRUISE_VALUE);
                 mode1_state = MODE1_STATE_CHORD_DRIVE;
                 mode1_sub_timer = 0;
                 PID_Reset(&mode1_chord_pid);
@@ -751,14 +805,24 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 break;
             }
 
-            // Spin at full torque (PWM_DRIVE_LEFT/R) using learned IMU polarity
-            if ((error * mode1_cw_heading_sign) > 0)
+            // Use DAC creep/min motion rail when nearing target angle to eliminate overshooting
+            if (error <= 15 && error >= -15)
             {
-                Spin_Clockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
+                Set_DAC_Target(min_motion_dac_count);
             }
             else
             {
-                Spin_Counterclockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
+                Set_DAC_Target(DAC_CRUISE_VALUE);
+            }
+
+            // Bidirectional course-correcting pivot spin at full PWM
+            if ((error * mode1_cw_heading_sign) > 0)
+            {
+                Spin_Clockwise(PWM_FULL, PWM_FULL);
+            }
+            else
+            {
+                Spin_Counterclockwise(PWM_FULL, PWM_FULL);
             }
             break;
 
@@ -835,9 +899,10 @@ void Run_Test_Mode_1_IMU_Circle(void)
 
             error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
             if ((error <= POLY_TURN_TOLERANCE_DEG && error >= -POLY_TURN_TOLERANCE_DEG) ||
-                (mode1_sub_timer >= TIME_2_SEC))
+                (mode1_sub_timer >= TIME_3_SEC))
             {
                 All_Motors_Off();
+                Set_DAC_Target(DAC_CRUISE_VALUE);
                 mode1_state = MODE1_STATE_CHORD_DRIVE;
                 mode1_sub_timer = 0;
                 PID_Reset(&mode1_chord_pid);
@@ -845,14 +910,24 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 break;
             }
 
-            // Spin at full torque using learned IMU polarity
-            if ((error * mode1_cw_heading_sign) > 0)
+            // Use DAC creep/min motion rail when nearing target angle to eliminate overshooting
+            if (error <= 15 && error >= -15)
             {
-                Spin_Clockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
+                Set_DAC_Target(min_motion_dac_count);
             }
             else
             {
-                Spin_Counterclockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
+                Set_DAC_Target(DAC_CRUISE_VALUE);
+            }
+
+            // Bidirectional course-correcting pivot spin at full PWM
+            if ((error * mode1_cw_heading_sign) > 0)
+            {
+                Spin_Clockwise(PWM_FULL, PWM_FULL);
+            }
+            else
+            {
+                Spin_Counterclockwise(PWM_FULL, PWM_FULL);
             }
             break;
 
@@ -1104,12 +1179,13 @@ static void Format_DAC_Voltage(char *buffer, unsigned int dac)
 
 //==============================================================================
 // MODE 3: Live Minimum Motor Motion Speed & Stiction Calibrator
+// Tests Left Wheel first, then Right Wheel, with settle delay before yaw sensing.
 //==============================================================================
 void Start_Test_Mode_3_Voltage(void)
 {
     All_Motors_Off();
     Emitter_Off();
-    min_spd_cal_state = MIN_SPD_STATE_RAMPING;
+    min_spd_cal_state = MIN_SPD_STATE_DELAY_LEFT;
     min_cal_current_dac = MIN_SPD_START_DAC;
     min_cal_step_timer = 0;
     test_timer = 0;
@@ -1118,16 +1194,6 @@ void Start_Test_Mode_3_Voltage(void)
     P2OUT |= DAC_ENB;
     Set_DAC_Target(min_cal_current_dac);
 
-    if (bno055_present)
-    {
-        min_cal_start_heading = BNO055_Get_Heading_Degrees();
-    }
-    else
-    {
-        min_cal_start_heading = 0;
-    }
-
-    Move_Forward(PWM_FULL, PWM_FULL);
     display_changed = TRUE;
 }
 
@@ -1152,30 +1218,43 @@ void Run_Test_Mode_3_Voltage(void)
 
     switch (min_spd_cal_state)
     {
-        case MIN_SPD_STATE_RAMPING:
+        case MIN_SPD_STATE_DELAY_LEFT:
+            All_Motors_Off();
+            if (min_cal_step_timer >= MIN_SPD_SETTLE_TICKS)
+            {
+                min_cal_step_timer = 0;
+                min_cal_current_dac = MIN_SPD_START_DAC;
+                Set_DAC_Target(min_cal_current_dac);
+
+                if (bno055_present)
+                {
+                    min_cal_start_heading = BNO055_Get_Heading_Degrees();
+                }
+                else
+                {
+                    min_cal_start_heading = 0;
+                }
+
+                // Engage Left wheel only forward at full PWM
+                Set_Left_Motor_Forward(PWM_FULL);
+                Set_Right_Motor_Forward(WHEEL_OFF);
+                min_spd_cal_state = MIN_SPD_STATE_RAMP_LEFT;
+                display_changed = TRUE;
+            }
+            break;
+
+        case MIN_SPD_STATE_RAMP_LEFT:
             // Check IMU motion every sample
             if (bno055_present)
             {
                 cur_h = BNO055_Get_Heading_Degrees();
                 delta_h = cur_h - min_cal_start_heading;
-                if (delta_h < -180)
-                {
-                    delta_h += 360;
-                }
-                else if (delta_h > 180)
-                {
-                    delta_h -= 360;
-                }
-                if (delta_h < 0)
-                {
-                    delta_h = -delta_h;
-                }
+                if (delta_h < -180) delta_h += 360;
+                else if (delta_h > 180) delta_h -= 360;
+                if (delta_h < 0) delta_h = -delta_h;
 
                 yaw = BNO055_Get_Yaw_Rate();
-                if (yaw < 0)
-                {
-                    yaw = -yaw;
-                }
+                if (yaw < 0) yaw = -yaw;
 
                 if ((delta_h >= MIN_SPD_MOTION_DEG) || (yaw >= MIN_SPD_MOTION_DPS))
                 {
@@ -1186,17 +1265,17 @@ void Run_Test_Mode_3_Voltage(void)
             if (motion_detected)
             {
                 All_Motors_Off();
-                min_motion_dac_count = min_cal_current_dac;
-                min_spd_cal_state = MIN_SPD_STATE_FOUND;
+                min_dac_left = min_cal_current_dac;
+                min_spd_cal_state = MIN_SPD_STATE_PAUSE_RIGHT;
+                min_cal_step_timer = 0;
                 display_changed = TRUE;
                 break;
             }
 
-            // Every 250ms, step DAC count down (voltage up)
+            // Step DAC count down (voltage up) every interval
             if (min_cal_step_timer >= MIN_SPD_SAMPLE_TICKS)
             {
                 min_cal_step_timer = 0;
-
                 if (min_cal_current_dac > (DAC_TARGET_6V + MIN_SPD_RAMP_STEP))
                 {
                     min_cal_current_dac -= MIN_SPD_RAMP_STEP;
@@ -1204,9 +1283,93 @@ void Run_Test_Mode_3_Voltage(void)
                 }
                 else
                 {
-                    // Reached 6.2V upper limit
                     All_Motors_Off();
-                    min_motion_dac_count = min_cal_current_dac;
+                    min_dac_left = min_cal_current_dac;
+                    min_spd_cal_state = MIN_SPD_STATE_PAUSE_RIGHT;
+                    min_cal_step_timer = 0;
+                }
+                display_changed = TRUE;
+            }
+            break;
+
+        case MIN_SPD_STATE_PAUSE_RIGHT:
+            All_Motors_Off();
+            // Short 0.5s pause between testing Left and Right wheels
+            if (min_cal_step_timer >= MIN_SPD_SETTLE_TICKS)
+            {
+                min_spd_cal_state = MIN_SPD_STATE_DELAY_RIGHT;
+                min_cal_step_timer = 0;
+                display_changed = TRUE;
+            }
+            break;
+
+        case MIN_SPD_STATE_DELAY_RIGHT:
+            All_Motors_Off();
+            if (min_cal_step_timer >= MIN_SPD_SETTLE_TICKS)
+            {
+                min_cal_step_timer = 0;
+                min_cal_current_dac = MIN_SPD_START_DAC;
+                Set_DAC_Target(min_cal_current_dac);
+
+                if (bno055_present)
+                {
+                    min_cal_start_heading = BNO055_Get_Heading_Degrees();
+                }
+                else
+                {
+                    min_cal_start_heading = 0;
+                }
+
+                // Engage Right wheel only forward at full PWM
+                Set_Left_Motor_Forward(WHEEL_OFF);
+                Set_Right_Motor_Forward(PWM_FULL);
+                min_spd_cal_state = MIN_SPD_STATE_RAMP_RIGHT;
+                display_changed = TRUE;
+            }
+            break;
+
+        case MIN_SPD_STATE_RAMP_RIGHT:
+            if (bno055_present)
+            {
+                cur_h = BNO055_Get_Heading_Degrees();
+                delta_h = cur_h - min_cal_start_heading;
+                if (delta_h < -180) delta_h += 360;
+                else if (delta_h > 180) delta_h -= 360;
+                if (delta_h < 0) delta_h = -delta_h;
+
+                yaw = BNO055_Get_Yaw_Rate();
+                if (yaw < 0) yaw = -yaw;
+
+                if ((delta_h >= MIN_SPD_MOTION_DEG) || (yaw >= MIN_SPD_MOTION_DPS))
+                {
+                    motion_detected = TRUE;
+                }
+            }
+
+            if (motion_detected)
+            {
+                All_Motors_Off();
+                min_dac_right = min_cal_current_dac;
+                // Minimum motion DAC is the lower DAC count (higher voltage) so BOTH wheels can spin
+                min_motion_dac_count = (min_dac_left < min_dac_right) ? min_dac_left : min_dac_right;
+                min_spd_cal_state = MIN_SPD_STATE_FOUND;
+                display_changed = TRUE;
+                break;
+            }
+
+            if (min_cal_step_timer >= MIN_SPD_SAMPLE_TICKS)
+            {
+                min_cal_step_timer = 0;
+                if (min_cal_current_dac > (DAC_TARGET_6V + MIN_SPD_RAMP_STEP))
+                {
+                    min_cal_current_dac -= MIN_SPD_RAMP_STEP;
+                    Set_DAC_Target(min_cal_current_dac);
+                }
+                else
+                {
+                    All_Motors_Off();
+                    min_dac_right = min_cal_current_dac;
+                    min_motion_dac_count = (min_dac_left < min_dac_right) ? min_dac_left : min_dac_right;
                     min_spd_cal_state = MIN_SPD_STATE_FOUND;
                 }
                 display_changed = TRUE;
@@ -1233,6 +1396,7 @@ void Run_Test_Mode_3_Voltage(void)
 
 //==============================================================================
 // MODE 4: Precision Angle Turntable (90, 180, 360 deg PID pivot)
+// Bidirectional Course-Correcting Heading Lock (Back & Forth until Settled)
 //==============================================================================
 void Cycle_Turntable_Angle(void)
 {
@@ -1267,9 +1431,26 @@ void Start_Test_Mode_4_Turntable(void)
 
     if (bno055_present)
     {
-        turntable_last_heading = BNO055_Get_Heading_Degrees();
+        turntable_origin_heading = BNO055_Get_Heading_Degrees();
     }
+    else
+    {
+        turntable_origin_heading = 0;
+    }
+
+    turntable_target_absolute = turntable_origin_heading + (int)turntable_target_deg;
+    while (turntable_target_absolute >= 360)
+    {
+        turntable_target_absolute -= 360;
+    }
+    while (turntable_target_absolute < 0)
+    {
+        turntable_target_absolute += 360;
+    }
+
     turntable_accum_deg = 0;
+    turntable_last_heading = turntable_origin_heading;
+    turntable_settle_timer = 0;
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
 
@@ -1283,7 +1464,7 @@ void Run_Test_Mode_4_Turntable(void)
     unsigned int elapsed = current_ticks - mode_last_ticks;
     int current_h;
     int delta;
-    long remaining;
+    int heading_error;
 
     if (elapsed == 0)
     {
@@ -1294,7 +1475,6 @@ void Run_Test_Mode_4_Turntable(void)
 
     if (!bno055_present)
     {
-        // Safe timeout fallback if IMU is absent
         if (test_timer >= TIME_2_SEC)
         {
             Stop_Active_Test_Mode();
@@ -1304,29 +1484,13 @@ void Run_Test_Mode_4_Turntable(void)
 
     current_h = BNO055_Get_Heading_Degrees();
     delta = current_h - turntable_last_heading;
-    if (delta < -180)
-    {
-        delta += 360;
-    }
-    else if (delta > 180)
-    {
-        delta -= 360;
-    }
-
-    // Accumulate absolute angular displacement so spin direction doesn't matter
-    if (delta < 0)
-    {
-        turntable_accum_deg += (-delta);
-    }
-    else
-    {
-        turntable_accum_deg += delta;
-    }
+    if (delta < -180) delta += 360;
+    else if (delta > 180) delta -= 360;
+    if (delta < 0) turntable_accum_deg += (-delta);
+    else turntable_accum_deg += delta;
     turntable_last_heading = current_h;
 
-    remaining = (long)turntable_target_deg - turntable_accum_deg;
-
-    // Safety timeout: If after 1.0 second no movement is measured at all, stop cleanly
+    // Safety timeout: If no movement at all after 1.0 second
     if ((test_timer >= TIME_1_SEC) && (turntable_accum_deg < 5))
     {
         All_Motors_Off();
@@ -1334,16 +1498,35 @@ void Run_Test_Mode_4_Turntable(void)
         return;
     }
 
-    // Target reached or safe maximum timeout reached
-    if ((remaining <= TURNTABLE_TOLERANCE_DEG) || (test_timer >= TIME_5_SEC))
+    // Compute error to exact absolute target angle
+    heading_error = PID_Compute_Heading_Error(turntable_target_absolute, current_h);
+
+    // Target locked within tolerance window (+/- 2 deg)
+    if (heading_error <= (int)TURNTABLE_TOLERANCE_DEG && heading_error >= -(int)TURNTABLE_TOLERANCE_DEG)
+    {
+        All_Motors_Off();
+        turntable_settle_timer += elapsed;
+        if (turntable_settle_timer >= TURNTABLE_SETTLE_TICKS || test_timer >= TIME_5_SEC)
+        {
+            Stop_Active_Test_Mode();
+            return;
+        }
+        return;
+    }
+
+    // Out of tolerance window: reset settle timer and course-correct
+    turntable_settle_timer = 0;
+
+    // Maximum safe timeout reached
+    if (test_timer >= TIME_5_SEC)
     {
         All_Motors_Off();
         Stop_Active_Test_Mode();
         return;
     }
 
-    // Speed control is governed strictly by analog DAC rail; PWM is always PWM_FULL (100%)
-    if (remaining <= TURNTABLE_DECEL_DEG)
+    // Speed control via analog DAC rail: creep/min motion when nearing target
+    if (heading_error <= (int)TURNTABLE_DECEL_DEG && heading_error >= -(int)TURNTABLE_DECEL_DEG)
     {
         Set_DAC_Target(min_motion_dac_count);
     }
@@ -1352,7 +1535,17 @@ void Run_Test_Mode_4_Turntable(void)
         Set_DAC_Target(DAC_CRUISE_VALUE);
     }
 
-    Spin_Clockwise(PWM_FULL, PWM_FULL);
+    // Bidirectional course correction:
+    // If heading_error > 0, target is clockwise -> Spin_Clockwise
+    // If heading_error < 0 (overshot), target is counterclockwise -> Spin_Counterclockwise
+    if (heading_error > 0)
+    {
+        Spin_Clockwise(PWM_FULL, PWM_FULL);
+    }
+    else
+    {
+        Spin_Counterclockwise(PWM_FULL, PWM_FULL);
+    }
 }
 
 //==============================================================================
@@ -1537,7 +1730,14 @@ void Test_Modes_Process_Display(void)
             break;
 
         case TEST_MODE_CIRCLE_IMU:
-            if (!test_mode_running)
+            if (mode_in_start_delay)
+            {
+                strcpy(display_line[LINE_1], "START DELAY");
+                strcpy(display_line[LINE_2], "STAND CLEAR");
+                strcpy(display_line[LINE_3], "COUNTDOWN: ");
+                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+            }
+            else if (!test_mode_running)
             {
                 strcpy(display_line[LINE_1], "MODE 1:CIR");
                 switch (mode1_shape_idx)
@@ -1617,7 +1817,14 @@ void Test_Modes_Process_Display(void)
             break;
 
         case TEST_MODE_STRAIGHT_CALIB:
-            if (!test_mode_running)
+            if (mode_in_start_delay)
+            {
+                strcpy(display_line[LINE_1], "START DELAY");
+                strcpy(display_line[LINE_2], "STAND CLEAR");
+                strcpy(display_line[LINE_3], "COUNTDOWN: ");
+                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+            }
+            else if (!test_mode_running)
             {
                 if (straight_calib_speed_idx == STRAIGHT_SPEED_REPORT)
                 {
@@ -1720,6 +1927,15 @@ void Test_Modes_Process_Display(void)
             break;
 
         case TEST_MODE_VOLTAGE_CALIB:
+            if (mode_in_start_delay)
+            {
+                strcpy(display_line[LINE_1], "START DELAY");
+                strcpy(display_line[LINE_2], "STAND CLEAR");
+                strcpy(display_line[LINE_3], "COUNTDOWN: ");
+                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+                break;
+            }
+
             switch (min_spd_cal_state)
             {
                 case MIN_SPD_STATE_IDLE:
@@ -1729,8 +1945,51 @@ void Test_Modes_Process_Display(void)
                     strcpy(display_line[LINE_4], "SW1: START");
                     break;
 
-                case MIN_SPD_STATE_RAMPING:
-                    strcpy(display_line[LINE_1], "RAMPING V ");
+                case MIN_SPD_STATE_DELAY_LEFT:
+                    strcpy(display_line[LINE_1], "LEFT WHEEL");
+                    strcpy(display_line[LINE_2], "SETTLING...");
+                    strcpy(display_line[LINE_3], "YAW STABLE");
+                    strcpy(display_line[LINE_4], "WAIT START");
+                    break;
+
+                case MIN_SPD_STATE_RAMP_LEFT:
+                    strcpy(display_line[LINE_1], "TEST: LEFT");
+                    display_line[LINE_2][0] = 'D';
+                    display_line[LINE_2][1] = 'A';
+                    display_line[LINE_2][2] = 'C';
+                    display_line[LINE_2][3] = ':';
+                    display_line[LINE_2][4] = ' ';
+                    Format_4Digits_At(display_line[LINE_2], 5, min_cal_current_dac);
+                    display_line[LINE_2][9] = ' ';
+                    display_line[LINE_2][10] = '\0';
+
+                    Format_DAC_Voltage(display_line[LINE_3], min_cal_current_dac);
+                    strcpy(display_line[LINE_4], "SW1: LATCH");
+                    break;
+
+                case MIN_SPD_STATE_PAUSE_RIGHT:
+                    strcpy(display_line[LINE_1], "L-OK! PAUSE");
+                    display_line[LINE_2][0] = 'L';
+                    display_line[LINE_2][1] = ':';
+                    Format_4Digits_At(display_line[LINE_2], 2, min_dac_left);
+                    display_line[LINE_2][6] = ' ';
+                    display_line[LINE_2][7] = ' ';
+                    display_line[LINE_2][8] = ' ';
+                    display_line[LINE_2][9] = ' ';
+                    display_line[LINE_2][10] = '\0';
+                    strcpy(display_line[LINE_3], "NEXT:RIGHT");
+                    strcpy(display_line[LINE_4], "PREPARING ");
+                    break;
+
+                case MIN_SPD_STATE_DELAY_RIGHT:
+                    strcpy(display_line[LINE_1], "RIGHT WHEEL");
+                    strcpy(display_line[LINE_2], "SETTLING...");
+                    strcpy(display_line[LINE_3], "YAW STABLE");
+                    strcpy(display_line[LINE_4], "WAIT START");
+                    break;
+
+                case MIN_SPD_STATE_RAMP_RIGHT:
+                    strcpy(display_line[LINE_1], "TEST: RIGHT");
                     display_line[LINE_2][0] = 'D';
                     display_line[LINE_2][1] = 'A';
                     display_line[LINE_2][2] = 'C';
@@ -1761,13 +2020,14 @@ void Test_Modes_Process_Display(void)
 
                 case MIN_SPD_STATE_FOUND:
                     strcpy(display_line[LINE_1], "MIN MOV OK");
-                    display_line[LINE_2][0] = 'D';
-                    display_line[LINE_2][1] = 'A';
-                    display_line[LINE_2][2] = 'C';
-                    display_line[LINE_2][3] = ':';
-                    display_line[LINE_2][4] = ' ';
-                    Format_4Digits_At(display_line[LINE_2], 5, min_motion_dac_count);
-                    display_line[LINE_2][9] = ' ';
+                    // Show L and R results
+                    display_line[LINE_2][0] = 'L';
+                    display_line[LINE_2][1] = ':';
+                    Format_4Digits_At(display_line[LINE_2], 2, min_dac_left);
+                    display_line[LINE_2][6] = ' ';
+                    display_line[LINE_2][7] = 'R';
+                    display_line[LINE_2][8] = ':';
+                    Format_4Digits_At(display_line[LINE_2], 9, min_dac_right);
                     display_line[LINE_2][10] = '\0';
 
                     Format_DAC_Voltage(display_line[LINE_3], min_motion_dac_count);
@@ -1785,7 +2045,14 @@ void Test_Modes_Process_Display(void)
             break;
 
         case TEST_MODE_TURNTABLE:
-            if (!test_mode_running)
+            if (mode_in_start_delay)
+            {
+                strcpy(display_line[LINE_1], "START DELAY");
+                strcpy(display_line[LINE_2], "STAND CLEAR");
+                strcpy(display_line[LINE_3], "COUNTDOWN: ");
+                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+            }
+            else if (!test_mode_running)
             {
                 strcpy(display_line[LINE_1], "MODE 4:SPN");
                 display_line[LINE_2][0] = 'T';

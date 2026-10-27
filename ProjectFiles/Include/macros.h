@@ -95,6 +95,7 @@
 #define TIME_0_5_SEC           (100)   // 0.5 seconds
 #define TIME_1_SEC             (200)   // 1.0 second
 #define TIME_2_SEC             (400)   // 2.0 seconds
+#define TIME_2_5_SEC           (500)   // 2.5 seconds universal start delay
 #define TIME_3_SEC             (600)   // 3.0 seconds
 #define TIME_3_5_SEC           (700)   // 3.5 seconds
 #define TIME_4_SEC             (800)   // 4.0 seconds
@@ -148,6 +149,7 @@
 #define TURNTABLE_MAX_PWM      (1000)
 #define TURNTABLE_DECEL_DEG    (25)    // Angle delta to decelerate DAC rail
 #define TURNTABLE_TOLERANCE_DEG (2)
+#define TURNTABLE_SETTLE_TICKS (40)    // 200ms in-window settle before concluding turn
 
 // Mode 3: Minimum Speed / Stiction Calibration
 #define MIN_SPD_START_DAC      (2500)  // Starting DAC count (~3.0V, stationary)
@@ -156,6 +158,7 @@
 #define MIN_SPD_PULSE_TICKS    (200)   // 200 * 5ms = 1.0s verification pulse
 #define MIN_SPD_MOTION_DEG     (2)     // IMU heading delta threshold to detect movement
 #define MIN_SPD_MOTION_DPS     (4)     // IMU yaw rate threshold to detect movement
+#define MIN_SPD_SETTLE_TICKS   (100)   // 500ms initial settle before sensing yaw
 
 #define FIG8_CW_CIRCLE         (0)
 #define FIG8_CROSSOVER         (1)
@@ -362,16 +365,16 @@
 // Default / Fallback Calibration Values (10-bit scale: 0 to 1023)
 #define DEFAULT_AMBIENT_L      (40)
 #define DEFAULT_AMBIENT_R      (40)
-#define DEFAULT_WHITE_L        (780)
-#define DEFAULT_WHITE_R        (760)
+#define DEFAULT_WHITE_L        (600)   // Default white calibrated between 580 and 630
+#define DEFAULT_WHITE_R        (600)
 #define DEFAULT_BLACK_L        (980)
 #define DEFAULT_BLACK_R        (980)
 
-#define BLACK_LINE_THRESHOLD_L (890)
-#define BLACK_LINE_THRESHOLD_R (890)
-#define GRAY_LINE_THRESHOLD_L  (820)
-#define GRAY_LINE_THRESHOLD_R  (820)
-#define BLACK_LINE_THRESHOLD   (890)
+#define BLACK_LINE_THRESHOLD_L (910)   // Default black line threshold requested = 910
+#define BLACK_LINE_THRESHOLD_R (910)
+#define GRAY_LINE_THRESHOLD_L  (755)   // Midpoint between 600 (white) and 910 (black)
+#define GRAY_LINE_THRESHOLD_R  (755)
+#define BLACK_LINE_THRESHOLD   (910)
 #define MIN_CAL_SPAN           (40)
 
 // Bit-Shift Constants for Division-Free Threshold & Time Math

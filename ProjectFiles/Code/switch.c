@@ -72,10 +72,22 @@ void switch_control(void)
             {
                 switch (min_spd_cal_state)
                 {
-                    case MIN_SPD_STATE_RAMPING:
-                        // User manually flagged motion!
+                    case MIN_SPD_STATE_DELAY_LEFT:
+                    case MIN_SPD_STATE_RAMP_LEFT:
+                        // User manually flagged left wheel movement!
                         All_Motors_Off();
-                        min_motion_dac_count = min_cal_current_dac;
+                        min_dac_left = min_cal_current_dac;
+                        min_spd_cal_state = MIN_SPD_STATE_PAUSE_RIGHT;
+                        min_cal_step_timer = 0;
+                        break;
+
+                    case MIN_SPD_STATE_PAUSE_RIGHT:
+                    case MIN_SPD_STATE_DELAY_RIGHT:
+                    case MIN_SPD_STATE_RAMP_RIGHT:
+                        // User manually flagged right wheel movement!
+                        All_Motors_Off();
+                        min_dac_right = min_cal_current_dac;
+                        min_motion_dac_count = (min_dac_left < min_dac_right) ? min_dac_left : min_dac_right;
                         min_spd_cal_state = MIN_SPD_STATE_FOUND;
                         break;
 
