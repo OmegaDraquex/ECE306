@@ -257,10 +257,11 @@ void Start_Test_Mode_2_Straight(void)
     test_timer = 0;
 
     // Set DAC voltage target based on selected straight calibration sub-speed
+    P2OUT |= DAC_ENB; // Force motor rail enabled
     switch (straight_calib_speed_idx)
     {
         case STRAIGHT_SPEED_LOW:
-            Set_DAC_Target(DAC_CREEP_VALUE); // ~3.6V slow
+            Set_DAC_Target(1900); // ~4.2V low speed with enough starting torque
             break;
 
         case STRAIGHT_SPEED_MED:
@@ -298,7 +299,7 @@ void Run_Test_Mode_2_Straight(void)
     test_timer += elapsed;
 
     // Run each straight test burst for 3.0 seconds (600 ticks)
-    if (test_timer >= TIME_3_SEC)
+    if (test_timer >= TIME_5_SEC)
     {
         Stop_Active_Test_Mode();
         return;

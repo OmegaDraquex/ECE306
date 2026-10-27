@@ -87,15 +87,13 @@ void Set_DAC_Target(unsigned int target_dac)
 {
     DAC_target = target_dac;
 
-    if (target_dac >= DAC_data)
+    // Immediately update DAC_data and SAC3DAT so motor voltage response is instant
+    DAC_data = target_dac;
+    SAC3DAT  = DAC_data;
+
+    // Ensure DAC_ENB is high if battery voltage is present (>= 5.00V)
+    if (bat_voltage_hundredths >= BAT_MIN_ENABLE_HUNDREDTHS)
     {
-        // Step down motor voltage immediately in one step (safe capacitor bleed)
-        DAC_data = target_dac;
-        SAC3DAT  = DAC_data;
-    }
-    else
-    {
-        // Step up motor voltage gradually via Timer B0 overflow ISR
-        TB0CTL |= TBIE;
+        P2OUT |= DAC_ENB;
     }
 }
