@@ -38,9 +38,13 @@ unsigned int mode1_side_count = 0;
 static int mode1_target_heading = 0;
 static unsigned int mode1_sub_timer = 0;
 static unsigned char mode1_circle_dir = DIR_CCW;
+static unsigned char mode1_last_line_side = DETECTOR_LEFT;
+static unsigned char mode1_was_offline = FALSE;
+static unsigned char mode1_gentle_mod_toggle = 0;
 static unsigned char mode1_line_first = DETECTOR_NONE;
 static unsigned char mode1_walk_cycle = 0;
 static unsigned int mode1_align_fwd = 0;
+static int mode1_cw_heading_sign = 1;
 static PID_Controller_t mode1_chord_pid;
 
 // Mode 4 Turntable variables
@@ -330,6 +334,10 @@ void Start_Test_Mode_1_IMU_Circle(void)
     mode1_align_fwd = 0;
     mode1_line_first = DETECTOR_NONE;
     mode1_circle_dir = DIR_CCW;
+    mode1_last_line_side = DETECTOR_LEFT;
+    mode1_was_offline = FALSE;
+    mode1_gentle_mod_toggle = 0;
+    mode1_cw_heading_sign = 1;
 
     PID_Init(&mode1_chord_pid, 6, 1, 4, -250, 250);
     display_changed = TRUE;
@@ -361,8 +369,9 @@ void Run_Test_Mode_1_IMU_Circle(void)
 
     Update_Project7_Time_Math();
 
-    // Read IMU if present
-    if (bno055_present)
+    // ONLY poll I2C during states that need IMU (Lap 1, Entry Turn, Chord, Vertex Turn)
+    // This keeps Intercept & Line Alignment at 100% full ADC speed with zero I2C latency!
+    if (bno055_present && (mode1_state >= MODE1_STATE_CIRCLE_LAP1))
     {
         current_heading = BNO055_Get_Heading_Degrees();
         delta = current_heading - last_sampled_heading;
@@ -379,7 +388,7 @@ void Run_Test_Mode_1_IMU_Circle(void)
     }
     else
     {
-        current_heading = 0;
+        current_heading = bno055_current_heading;
     }
 
     switch (mode1_state)
@@ -392,6 +401,7 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 mode1_walk_cycle = 0;
                 mode1_align_fwd = 0;
                 mode1_line_first = DETECTOR_NONE;
+                mode1_was_offline = FALSE;
 
                 Set_DAC_Target(DAC_CRUISE_VALUE);
                 Move_Forward(P7_INTERCEPT_SPEED_L, P7_INTERCEPT_SPEED_R);
@@ -435,10 +445,12 @@ void Run_Test_Mode_1_IMU_Circle(void)
                     if (mode1_line_first == DETECTOR_RIGHT)
                     {
                         mode1_circle_dir = DIR_CW;
+                        mode1_last_line_side = DETECTOR_RIGHT;
                     }
                     else
                     {
                         mode1_circle_dir = DIR_CCW;
+                        mode1_last_line_side = DETECTOR_LEFT;
                     }
 
                     All_Motors_Off();
@@ -562,12 +574,14 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 if (((ADC_Left_Det >= thresh_black_left) && (ADC_Right_Det >= thresh_black_right)) ||
                     (mode1_walk_cycle >= P7_MAX_WALK_CYCLES))
                 {
-                    // Locked on tangent! Begin 1 Full Lap
+                    // Locked on tangent! Sample baseline heading and begin 1 Full Lap
                     accumulated_heading_delta = 0;
                     if (bno055_present)
                     {
                         last_sampled_heading = BNO055_Get_Heading_Degrees();
                     }
+                    mode1_was_offline = FALSE;
+                    mode1_gentle_mod_toggle = 0;
                     Set_DAC_Target(DAC_CRUISE_VALUE);
                     mode1_state = MODE1_STATE_CIRCLE_LAP1;
                     display_changed = TRUE;
@@ -590,21 +604,30 @@ void Run_Test_Mode_1_IMU_Circle(void)
             break;
 
         case MODE1_STATE_CIRCLE_LAP1:
-            // Follow circle for exactly 1 full 360 degree lap
+            // Follow circle for 1 full 360 degree lap
             if (bno055_present && (accumulated_heading_delta >= 360 || accumulated_heading_delta <= -360))
             {
                 All_Motors_Off();
                 mode1_state = MODE1_STATE_ENTRY_TURN;
                 mode1_sub_timer = 0;
-                // Entry turn: 180 / n degrees into circle interior
-                if (mode1_circle_dir == DIR_CW)
+
+                // Auto-detect IMU mounting polarity from the completed circle lap!
+                // If accumulated_heading_delta > 0 during Lap 1, then turning in mode1_circle_dir
+                // increases heading. Inward turn into the circle is ALWAYS in the same rotational
+                // sense as the circle itself!
+                if (accumulated_heading_delta > 0)
                 {
+                    // Inward turn increases heading
                     mode1_target_heading = current_heading + Get_Mode1_Entry_Angle();
+                    mode1_cw_heading_sign = (mode1_circle_dir == DIR_CW) ? 1 : -1;
                 }
                 else
                 {
+                    // Inward turn decreases heading
                     mode1_target_heading = current_heading - Get_Mode1_Entry_Angle();
+                    mode1_cw_heading_sign = (mode1_circle_dir == DIR_CW) ? -1 : 1;
                 }
+
                 if (mode1_target_heading >= 360)
                 {
                     mode1_target_heading -= 360;
@@ -614,38 +637,96 @@ void Run_Test_Mode_1_IMU_Circle(void)
                     mode1_target_heading += 360;
                 }
                 PID_Reset(&mode1_chord_pid);
+                display_changed = TRUE;
                 break;
             }
 
-            // Smooth line following
+            // Exact Project 7 smooth line following (with gentle gray modulation & pivot)
             line_pos = Evaluate_Line_Position();
+            mode1_gentle_mod_toggle = (mode1_gentle_mod_toggle + ONE_TIME_VAL) & P7_GENTLE_MOD_MASK;
+
             switch (line_pos)
             {
                 case LINE_CENTER:
-                    Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+                    mode1_was_offline = FALSE;
+                    Move_Forward(P7_FOLLOW_BASE_L, P7_FOLLOW_BASE_R);
                     break;
 
                 case LINE_LEFT:
-                case LINE_GRAY_LEFT:
-                    Set_Left_Motor_Forward(PWM_DRIVE_LEFT);
-                    Set_Right_Motor_Forward(PWM_DRIVE_RIGHT >> 1);
+                    mode1_was_offline = FALSE;
+                    mode1_last_line_side = DETECTOR_LEFT;
+                    Move_Forward(P7_FOLLOW_PIVOT_OFF, P7_FOLLOW_FAST_R);
                     break;
 
                 case LINE_RIGHT:
+                    mode1_was_offline = FALSE;
+                    mode1_last_line_side = DETECTOR_RIGHT;
+                    Move_Forward(P7_FOLLOW_FAST_L, P7_FOLLOW_PIVOT_OFF);
+                    break;
+
+                case LINE_GRAY_LEFT:
+                    mode1_was_offline = FALSE;
+                    mode1_last_line_side = DETECTOR_LEFT;
+                    if (mode1_gentle_mod_toggle == RESET_STATE)
+                    {
+                        Move_Forward(P7_FOLLOW_BASE_L, P7_FOLLOW_BASE_R);
+                    }
+                    else
+                    {
+                        Move_Forward(P7_FOLLOW_PIVOT_OFF, P7_FOLLOW_FAST_R);
+                    }
+                    break;
+
                 case LINE_GRAY_RIGHT:
-                    Set_Left_Motor_Forward(PWM_DRIVE_LEFT >> 1);
-                    Set_Right_Motor_Forward(PWM_DRIVE_RIGHT);
+                    mode1_was_offline = FALSE;
+                    mode1_last_line_side = DETECTOR_RIGHT;
+                    if (mode1_gentle_mod_toggle == RESET_STATE)
+                    {
+                        Move_Forward(P7_FOLLOW_BASE_L, P7_FOLLOW_BASE_R);
+                    }
+                    else
+                    {
+                        Move_Forward(P7_FOLLOW_FAST_L, P7_FOLLOW_PIVOT_OFF);
+                    }
                     break;
 
                 case LINE_NONE:
                 default:
-                    Move_Forward(PWM_DRIVE_LEFT >> 1, PWM_DRIVE_RIGHT);
+                    if (!mode1_was_offline)
+                    {
+                        mode1_was_offline = TRUE;
+                        mode1_sub_timer = 0;
+                        All_Motors_Off();
+                    }
+                    else if (mode1_sub_timer < P7_DEADTIME_TICKS)
+                    {
+                        All_Motors_Off();
+                    }
+                    else
+                    {
+                        if (mode1_last_line_side == DETECTOR_LEFT)
+                        {
+                            Set_Left_Motor_Reverse(P7_RECOVERY_REV_L);
+                            Set_Right_Motor_Forward(P7_RECOVERY_FWD_R);
+                        }
+                        else
+                        {
+                            Set_Left_Motor_Forward(P7_RECOVERY_FWD_L);
+                            Set_Right_Motor_Reverse(P7_RECOVERY_REV_R);
+                        }
+                    }
                     break;
             }
             break;
 
         case MODE1_STATE_ENTRY_TURN:
-            // Inward turn from circle tangent into chord
+            // Wait 25ms deadtime after stopping on circle before engaging reverse wheel
+            if (mode1_sub_timer < P7_DEADTIME_TICKS)
+            {
+                All_Motors_Off();
+                break;
+            }
+
             if (!bno055_present)
             {
                 mode1_state = MODE1_STATE_CHORD_DRIVE;
@@ -661,32 +742,41 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 mode1_state = MODE1_STATE_CHORD_DRIVE;
                 mode1_sub_timer = 0;
                 PID_Reset(&mode1_chord_pid);
+                display_changed = TRUE;
                 break;
             }
 
-            if (error > 0)
+            // Spin at full torque (PWM_DRIVE_LEFT/R) using learned IMU polarity
+            if ((error * mode1_cw_heading_sign) > 0)
             {
-                Spin_Clockwise(500, 500);
+                Spin_Clockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
             }
             else
             {
-                Spin_Counterclockwise(500, 500);
+                Spin_Counterclockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
             }
             break;
 
         case MODE1_STATE_CHORD_DRIVE:
+            // Wait 25ms deadtime after pivot turn before driving both wheels forward
+            if (mode1_sub_timer < P7_DEADTIME_TICKS)
+            {
+                All_Motors_Off();
+                break;
+            }
+
             // Drive straight along chord with PID heading lock
             if (bno055_present)
             {
-                error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
+                error = PID_Compute_Heading_Error(mode1_target_heading, current_heading) * mode1_cw_heading_sign;
                 correction = PID_Compute(&mode1_chord_pid, error);
 
-                left_speed = (int)PWM_DRIVE_LEFT - correction;
-                right_speed = (int)PWM_DRIVE_RIGHT + correction;
+                left_speed = (int)PWM_DRIVE_LEFT + correction;
+                right_speed = (int)PWM_DRIVE_RIGHT - correction;
 
-                if (left_speed < 200) left_speed = 200;
+                if (left_speed < 400) left_speed = 400;
                 if (left_speed > (int)PWM_FULL) left_speed = PWM_FULL;
-                if (right_speed < 200) right_speed = 200;
+                if (right_speed < 400) right_speed = 400;
                 if (right_speed > (int)PWM_FULL) right_speed = PWM_FULL;
 
                 Set_Left_Motor_Forward((unsigned int)left_speed);
@@ -697,11 +787,12 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
             }
 
-            // Check for line intercept at next vertex (after blanking period)
+            // Check for black line intercept at next vertex (after 800ms blanking period to clear departure line)
             if (mode1_sub_timer >= POLY_BLANKING_TICKS)
             {
-                line_pos = Evaluate_Line_Position();
-                if ((line_pos != LINE_NONE) || (mode1_sub_timer >= POLY_MAX_CHORD_TICKS))
+                if ((ADC_Left_Det >= thresh_black_left) ||
+                    (ADC_Right_Det >= thresh_black_right) ||
+                    (mode1_sub_timer >= POLY_MAX_CHORD_TICKS))
                 {
                     All_Motors_Off();
                     mode1_side_count++;
@@ -716,13 +807,14 @@ void Run_Test_Mode_1_IMU_Circle(void)
                     {
                         mode1_state = MODE1_STATE_VERTEX_TURN;
                         mode1_sub_timer = 0;
-                        if (mode1_circle_dir == DIR_CW)
+                        // Advance target heading from previous theoretical chord heading (prevents cumulative drift!)
+                        if (accumulated_heading_delta > 0)
                         {
-                            mode1_target_heading = current_heading + Get_Mode1_Vertex_Angle();
+                            mode1_target_heading += Get_Mode1_Vertex_Angle();
                         }
                         else
                         {
-                            mode1_target_heading = current_heading - Get_Mode1_Vertex_Angle();
+                            mode1_target_heading -= Get_Mode1_Vertex_Angle();
                         }
                         if (mode1_target_heading >= 360)
                         {
@@ -733,13 +825,20 @@ void Run_Test_Mode_1_IMU_Circle(void)
                             mode1_target_heading += 360;
                         }
                         PID_Reset(&mode1_chord_pid);
+                        display_changed = TRUE;
                     }
                 }
             }
             break;
 
         case MODE1_STATE_VERTEX_TURN:
-            // Pivot turn at circle perimeter vertex by 360 / n degrees
+            // Wait 25ms deadtime after chord stop before engaging reverse wheel
+            if (mode1_sub_timer < P7_DEADTIME_TICKS)
+            {
+                All_Motors_Off();
+                break;
+            }
+
             if (!bno055_present)
             {
                 mode1_state = MODE1_STATE_CHORD_DRIVE;
@@ -755,16 +854,18 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 mode1_state = MODE1_STATE_CHORD_DRIVE;
                 mode1_sub_timer = 0;
                 PID_Reset(&mode1_chord_pid);
+                display_changed = TRUE;
                 break;
             }
 
-            if (error > 0)
+            // Spin at full torque using learned IMU polarity
+            if ((error * mode1_cw_heading_sign) > 0)
             {
-                Spin_Clockwise(500, 500);
+                Spin_Clockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
             }
             else
             {
-                Spin_Counterclockwise(500, 500);
+                Spin_Counterclockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
             }
             break;
 

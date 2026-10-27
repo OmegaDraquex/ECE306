@@ -178,8 +178,8 @@
 #define HEXAGON_VERTEX_DEG     (60)
 #define OCTAGON_VERTEX_DEG     (45)
 
-#define POLY_BLANKING_TICKS    (60)    // 60 * 5ms = 300ms IR blanking upon vertex departure
-#define POLY_TURN_TOLERANCE_DEG (2)
+#define POLY_BLANKING_TICKS    (160)   // 160 * 5ms = 800ms IR blanking to clear black line
+#define POLY_TURN_TOLERANCE_DEG (3)
 #define POLY_MAX_CHORD_TICKS   (800)   // 4.0s safe chord timeout fallback
 
 //------------------------------------------------------------------------------
