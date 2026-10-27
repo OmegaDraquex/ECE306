@@ -121,6 +121,7 @@ unsigned char Init_BNO055(void);
 unsigned char BNO055_Is_Connected(void);
 int BNO055_Get_Heading_Degrees(void);
 int BNO055_Get_Yaw_Rate(void);
+unsigned char BNO055_Get_Calib_Status(unsigned char *sys, unsigned char *gyr, unsigned char *acc, unsigned char *mag);
 
 //------------------------------------------------------------------------------
 // PID Closed-Loop Heading Controller
@@ -141,6 +142,7 @@ int PID_Compute_Heading_Error(int target_deg, int current_deg);
 int PID_Compute(PID_Controller_t *pid, int error);
 
 extern unsigned char bno055_present;
+extern unsigned char bno055_chip_id;
 extern int bno055_current_heading;
 extern int bno055_current_yaw_rate;
 

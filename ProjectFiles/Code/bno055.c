@@ -19,6 +19,7 @@
 
 // Connection and live telemetry flags
 unsigned char bno055_present = FALSE;
+unsigned char bno055_chip_id = 0x00;
 int bno055_current_heading = 0;
 int bno055_current_yaw_rate = 0;
 
@@ -328,6 +329,7 @@ unsigned char Init_BNO055(void)
     {
         if (BNO055_Read_Register(BNO055_CHIP_ID_ADDR, &chip_id))
         {
+            bno055_chip_id = chip_id;
             if (chip_id == BNO055_CHIP_ID_VAL)
             {
                 break;
@@ -421,6 +423,38 @@ int BNO055_Get_Yaw_Rate(void)
         bno055_current_yaw_rate = (raw_rate >> 4);
     }
     return bno055_current_yaw_rate;
+}
+
+//------------------------------------------------------------------------------
+// Function: BNO055_Get_Calib_Status
+// Description: Reads BNO055 calibration status register (0x35):
+//              Bits [7:6] = System calib (0..3)
+//              Bits [5:4] = Gyro calib (0..3)
+//              Bits [3:2] = Accel calib (0..3)
+//              Bits [1:0] = Mag calib (0..3)
+//------------------------------------------------------------------------------
+unsigned char BNO055_Get_Calib_Status(unsigned char *sys, unsigned char *gyr, unsigned char *acc, unsigned char *mag)
+{
+    unsigned char stat = 0;
+
+    if (!bno055_present)
+    {
+        if (sys) *sys = 0;
+        if (gyr) *gyr = 0;
+        if (acc) *acc = 0;
+        if (mag) *mag = 0;
+        return FALSE;
+    }
+
+    if (BNO055_Read_Register(BNO055_CALIB_STAT_ADDR, &stat))
+    {
+        if (sys) *sys = (stat >> 6) & 0x03;
+        if (gyr) *gyr = (stat >> 4) & 0x03;
+        if (acc) *acc = (stat >> 2) & 0x03;
+        if (mag) *mag = stat & 0x03;
+        return TRUE;
+    }
+    return FALSE;
 }
 
 //------------------------------------------------------------------------------

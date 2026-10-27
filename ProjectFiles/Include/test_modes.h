@@ -18,6 +18,7 @@
 #include "msp430.h"
 
 // Thumbwheel Mode Selection Enums
+#define TEST_MODE_IMU_DIAG          (0) // Mode 0: Live IMU Telemetry Diagnostic (Heading, Yaw, Calib)
 #define TEST_MODE_CIRCLE_IMU        (1) // Mode 1: IMU Smooth Circle & Laps
 #define TEST_MODE_STRAIGHT_CALIB    (2) // Mode 2: Multi-Speed Straight Calibrator
 #define TEST_MODE_VOLTAGE_CALIB     (3) // Mode 3: Min/Max Voltage Macro Calibrator
@@ -25,24 +26,32 @@
 #define TEST_MODE_FIGURE8           (5) // Mode 5: Autonomous Closed-Loop Figure-8
 #define TEST_MODE_PROJ7_ORIGINAL    (6) // Mode 6: Original Project 7 IR Circle Run
 
-// Thumbwheel ADC threshold boundaries (0..1023 divided into 6 divisions)
-#define THUMB_MODE_1_MAX            (170)
-#define THUMB_MODE_2_MAX            (341)
-#define THUMB_MODE_3_MAX            (511)
-#define THUMB_MODE_4_MAX            (682)
-#define THUMB_MODE_5_MAX            (852)
+// Thumbwheel ADC threshold boundaries (0..1023 divided into 7 divisions ~146 counts each)
+#define THUMB_MODE_0_MAX            (146)
+#define THUMB_MODE_1_MAX            (292)
+#define THUMB_MODE_2_MAX            (438)
+#define THUMB_MODE_3_MAX            (584)
+#define THUMB_MODE_4_MAX            (730)
+#define THUMB_MODE_5_MAX            (876)
 
 // Straight Calibration Sub-Speeds
 #define STRAIGHT_SPEED_LOW          (1)
 #define STRAIGHT_SPEED_MED          (2)
 #define STRAIGHT_SPEED_HIGH         (3)
 
-// Mode 1 Inscribed Polygon Navigation States
-#define MODE1_STATE_CIRCLE_LAP1     (0) // Smooth line following for 360 deg
-#define MODE1_STATE_ENTRY_TURN      (1) // Inward turn from circle tangent (180/n)
-#define MODE1_STATE_CHORD_DRIVE     (2) // Closed-loop straight chord across circle
-#define MODE1_STATE_VERTEX_TURN     (3) // Pivot turn at circle perimeter (360/n)
-#define MODE1_STATE_COMPLETE        (4) // Finished all n sides, halt
+// Mode 1 Inscribed Polygon Navigation States (Reuses P7 Front-End)
+#define MODE1_STATE_WAIT_START      (0) // 1.0s startup pause
+#define MODE1_STATE_INTERCEPT       (1) // Intercept black line from course origin
+#define MODE1_STATE_BRAKE_PULSE     (2) // Dead-time brake
+#define MODE1_STATE_WAIT_AT_LINE    (3) // Line arrival pause
+#define MODE1_STATE_TURNING_INIT    (4) // Initial turn onto tangent
+#define MODE1_STATE_STEP_OUTER      (5) // Alternating outer-wheel step
+#define MODE1_STATE_STEP_INNER      (6) // Alternating inner-wheel step
+#define MODE1_STATE_CIRCLE_LAP1     (7) // Smooth line following for 360 deg
+#define MODE1_STATE_ENTRY_TURN      (8) // Inward turn from circle tangent (180/n)
+#define MODE1_STATE_CHORD_DRIVE     (9) // Closed-loop straight chord across circle
+#define MODE1_STATE_VERTEX_TURN     (10) // Pivot turn at circle perimeter (360/n)
+#define MODE1_STATE_COMPLETE        (11) // Finished all n sides, halt
 
 // Mode 3 Safe Voltage Calibrator States
 #define VOLT_CAL_PROMPT_DISCONNECT  (0)
@@ -67,6 +76,9 @@ unsigned char Get_Selected_Test_Mode(void);
 void Start_Selected_Test_Mode(void);
 void Run_Selected_Test_Mode(void);
 void Stop_Active_Test_Mode(void);
+
+void Start_Test_Mode_0_Diag(void);
+void Run_Test_Mode_0_Diag(void);
 
 void Start_Test_Mode_1_IMU_Circle(void);
 void Run_Test_Mode_1_IMU_Circle(void);

@@ -1,7 +1,8 @@
 //==============================================================================
 // File Name: test_modes.c
 // Description: Implementation of Thumbwheel-selectable test modes for Project 8:
-//              Mode 1: Smooth Circle Navigation & Heading/Lap Detection (IMU fallback)
+//              Mode 0: Live IMU Telemetry Diagnostic (Heading, Yaw, Calib)
+//              Mode 1: Robust Intercept -> Circle Lap 1 -> Inscribed Polygon
 //              Mode 2: Straight-Line Drive Calibration at 3 Speeds with Closed-Loop PID
 //              Mode 3: Safe Min/Max Motor Voltage Macro Calibrator (Jumper disconnect)
 //              Mode 4: Precision Angle Turntable (90, 180, 360 deg PID pivot)
@@ -32,10 +33,14 @@ unsigned int reported_max_dac_macro = DAC_TARGET_6V;
 
 // Mode 1 Inscribed Polygon variables
 unsigned int mode1_shape_idx = INSCRIBED_SHAPE_TRIANGLE;
-unsigned int mode1_state = MODE1_STATE_CIRCLE_LAP1;
+unsigned int mode1_state = MODE1_STATE_WAIT_START;
 unsigned int mode1_side_count = 0;
 static int mode1_target_heading = 0;
 static unsigned int mode1_sub_timer = 0;
+static unsigned char mode1_circle_dir = DIR_CCW;
+static unsigned char mode1_line_first = DETECTOR_NONE;
+static unsigned char mode1_walk_cycle = 0;
+static unsigned int mode1_align_fwd = 0;
 static PID_Controller_t mode1_chord_pid;
 
 // Mode 4 Turntable variables
@@ -65,13 +70,22 @@ extern volatile unsigned char display_changed;
 extern volatile unsigned int time_ticks_5ms;
 extern volatile unsigned int DAC_data;
 
+// External kinematics from motors.c
+extern unsigned int dynamic_intercept_decel;
+extern unsigned int dynamic_turn_init_max;
+extern unsigned int dynamic_step_timeout;
+
 //------------------------------------------------------------------------------
 // Function: Get_Selected_Test_Mode
-// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 6 modes.
+// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 7 modes.
 //------------------------------------------------------------------------------
 unsigned char Get_Selected_Test_Mode(void)
 {
-    if (ADC_Thumb <= THUMB_MODE_1_MAX)
+    if (ADC_Thumb <= THUMB_MODE_0_MAX)
+    {
+        return TEST_MODE_IMU_DIAG;
+    }
+    else if (ADC_Thumb <= THUMB_MODE_1_MAX)
     {
         return TEST_MODE_CIRCLE_IMU;
     }
@@ -112,6 +126,10 @@ void Start_Selected_Test_Mode(void)
 
     switch (current_test_mode)
     {
+        case TEST_MODE_IMU_DIAG:
+            Start_Test_Mode_0_Diag();
+            break;
+
         case TEST_MODE_CIRCLE_IMU:
             Start_Test_Mode_1_IMU_Circle();
             break;
@@ -152,6 +170,10 @@ void Run_Selected_Test_Mode(void)
 
     switch (current_test_mode)
     {
+        case TEST_MODE_IMU_DIAG:
+            Run_Test_Mode_0_Diag();
+            break;
+
         case TEST_MODE_CIRCLE_IMU:
             Run_Test_Mode_1_IMU_Circle();
             break;
@@ -189,6 +211,39 @@ void Stop_Active_Test_Mode(void)
     Set_DAC_Target(DAC_BRAKE_VALUE);
     Emitter_Off();
     test_mode_running = FALSE;
+    display_changed = TRUE;
+}
+
+//==============================================================================
+// MODE 0: Live IMU Telemetry Diagnostic (Static Bench & Hand Rotation)
+//==============================================================================
+void Start_Test_Mode_0_Diag(void)
+{
+    All_Motors_Off();
+    Emitter_Off();
+    test_timer = 0;
+    mode_last_ticks = time_ticks_5ms;
+    display_changed = TRUE;
+}
+
+void Run_Test_Mode_0_Diag(void)
+{
+    unsigned int current_ticks = time_ticks_5ms;
+    unsigned int elapsed = current_ticks - mode_last_ticks;
+
+    if (elapsed == 0)
+    {
+        return;
+    }
+    mode_last_ticks = current_ticks;
+    test_timer += elapsed;
+
+    // Periodically update sensor readings for live display
+    if (bno055_present)
+    {
+        BNO055_Get_Heading_Degrees();
+        BNO055_Get_Yaw_Rate();
+    }
     display_changed = TRUE;
 }
 
@@ -267,14 +322,16 @@ void Start_Test_Mode_1_IMU_Circle(void)
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
 
-    mode1_state = MODE1_STATE_CIRCLE_LAP1;
+    // Begin with Project 7 Front-End sequence (Approach from start point)
+    mode1_state = MODE1_STATE_WAIT_START;
     mode1_side_count = 0;
     mode1_sub_timer = 0;
+    mode1_walk_cycle = 0;
+    mode1_align_fwd = 0;
+    mode1_line_first = DETECTOR_NONE;
+    mode1_circle_dir = DIR_CCW;
 
     PID_Init(&mode1_chord_pid, 6, 1, 4, -250, 250);
-
-    // Start Phase 1: Smooth circle line-following
-    Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
     display_changed = TRUE;
 }
 
@@ -290,6 +347,9 @@ void Run_Test_Mode_1_IMU_Circle(void)
     int left_speed;
     int right_speed;
     unsigned int total_sides;
+    unsigned char aligned_sensor_black;
+    unsigned char outer_sees_white;
+    unsigned char inner_sees_black;
 
     if (elapsed == 0)
     {
@@ -298,6 +358,8 @@ void Run_Test_Mode_1_IMU_Circle(void)
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
     mode1_sub_timer += elapsed;
+
+    Update_Project7_Time_Math();
 
     // Read IMU if present
     if (bno055_present)
@@ -322,6 +384,211 @@ void Run_Test_Mode_1_IMU_Circle(void)
 
     switch (mode1_state)
     {
+        case MODE1_STATE_WAIT_START:
+            All_Motors_Off();
+            if (mode1_sub_timer >= TIME_1_SEC)
+            {
+                mode1_sub_timer = 0;
+                mode1_walk_cycle = 0;
+                mode1_align_fwd = 0;
+                mode1_line_first = DETECTOR_NONE;
+
+                Set_DAC_Target(DAC_CRUISE_VALUE);
+                Move_Forward(P7_INTERCEPT_SPEED_L, P7_INTERCEPT_SPEED_R);
+                mode1_state = MODE1_STATE_INTERCEPT;
+                display_changed = TRUE;
+            }
+            break;
+
+        case MODE1_STATE_INTERCEPT:
+            Move_Forward(P7_INTERCEPT_SPEED_L, P7_INTERCEPT_SPEED_R);
+
+            if (mode1_sub_timer >= P7_INTERCEPT_BLIND_TICKS)
+            {
+                if ((mode1_sub_timer >= dynamic_intercept_decel) ||
+                    (ADC_Left_Det >= thresh_gray_left) ||
+                    (ADC_Right_Det >= thresh_gray_right))
+                {
+                    Set_DAC_Target(DAC_CREEP_VALUE);
+                }
+
+                if ((ADC_Left_Det >= thresh_black_left) &&
+                    (mode1_line_first == DETECTOR_NONE))
+                {
+                    mode1_line_first = DETECTOR_LEFT;
+                }
+                else if ((ADC_Right_Det >= thresh_black_right) &&
+                         (mode1_line_first == DETECTOR_NONE))
+                {
+                    mode1_line_first = DETECTOR_RIGHT;
+                }
+
+                if ((ADC_Left_Det >= thresh_black_left) ||
+                    (ADC_Right_Det >= thresh_black_right))
+                {
+                    if (mode1_line_first == DETECTOR_NONE)
+                    {
+                        mode1_line_first = (ADC_Left_Det >= ADC_Right_Det)
+                                           ? DETECTOR_LEFT : DETECTOR_RIGHT;
+                    }
+
+                    if (mode1_line_first == DETECTOR_RIGHT)
+                    {
+                        mode1_circle_dir = DIR_CW;
+                    }
+                    else
+                    {
+                        mode1_circle_dir = DIR_CCW;
+                    }
+
+                    All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    mode1_sub_timer = 0;
+                    mode1_state = MODE1_STATE_BRAKE_PULSE;
+                }
+            }
+            break;
+
+        case MODE1_STATE_BRAKE_PULSE:
+            if (mode1_sub_timer < P7_DEADTIME_TICKS)
+            {
+                All_Motors_Off();
+            }
+            else if ((ADC_Left_Det >= thresh_black_left) ||
+                     (ADC_Right_Det >= thresh_black_right) ||
+                     (mode1_sub_timer >= (P7_DEADTIME_TICKS + P7_SMART_BRAKE_TICKS)))
+            {
+                All_Motors_Off();
+                Set_DAC_Target(DAC_CRUISE_VALUE);
+                mode1_sub_timer = 0;
+                mode1_state = MODE1_STATE_WAIT_AT_LINE;
+                display_changed = TRUE;
+            }
+            else
+            {
+                Move_Reverse(P7_BRAKE_SPEED_L, P7_BRAKE_SPEED_R);
+            }
+            break;
+
+        case MODE1_STATE_WAIT_AT_LINE:
+            All_Motors_Off();
+            if (mode1_sub_timer >= P7_LINE_PAUSE_TICKS)
+            {
+                mode1_sub_timer = 0;
+                mode1_walk_cycle = 0;
+
+                if (mode1_circle_dir == DIR_CW)
+                {
+                    Spin_Clockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
+                }
+                else
+                {
+                    Spin_Counterclockwise(P7_TURN_SPIN_SPEED_L, P7_TURN_SPIN_SPEED_R);
+                }
+                mode1_state = MODE1_STATE_TURNING_INIT;
+                display_changed = TRUE;
+            }
+            break;
+
+        case MODE1_STATE_TURNING_INIT:
+            if (mode1_sub_timer >= P7_TURN_INIT_MIN_TICKS)
+            {
+                aligned_sensor_black = (mode1_circle_dir == DIR_CW)
+                    ? (ADC_Right_Det >= thresh_black_right)
+                    : (ADC_Left_Det >= thresh_black_left);
+
+                if (aligned_sensor_black || (mode1_sub_timer >= dynamic_turn_init_max))
+                {
+                    All_Motors_Off();
+                    mode1_sub_timer = 0;
+                    mode1_walk_cycle = 0;
+
+                    if (mode1_circle_dir == DIR_CW)
+                    {
+                        Set_Left_Motor_Forward(P7_STEP_SPEED_L);
+                        Set_Right_Motor_Forward(WHEEL_OFF);
+                    }
+                    else
+                    {
+                        Set_Right_Motor_Forward(P7_STEP_SPEED_R);
+                        Set_Left_Motor_Forward(WHEEL_OFF);
+                    }
+                    mode1_state = MODE1_STATE_STEP_OUTER;
+                }
+            }
+            break;
+
+        case MODE1_STATE_STEP_OUTER:
+            outer_sees_white = (mode1_circle_dir == DIR_CW)
+                ? (ADC_Left_Det < thresh_black_left)
+                : (ADC_Right_Det < thresh_black_right);
+
+            mode1_align_fwd += elapsed;
+
+            if ((outer_sees_white && (mode1_sub_timer >= P7_STEP_MIN_TICKS)) ||
+                (mode1_sub_timer >= dynamic_step_timeout))
+            {
+                All_Motors_Off();
+                mode1_sub_timer = 0;
+
+                if (mode1_circle_dir == DIR_CW)
+                {
+                    Set_Right_Motor_Forward(P7_STEP_SPEED_R);
+                    Set_Left_Motor_Forward(WHEEL_OFF);
+                }
+                else
+                {
+                    Set_Left_Motor_Forward(P7_STEP_SPEED_L);
+                    Set_Right_Motor_Forward(WHEEL_OFF);
+                }
+                mode1_state = MODE1_STATE_STEP_INNER;
+            }
+            break;
+
+        case MODE1_STATE_STEP_INNER:
+            inner_sees_black = (mode1_circle_dir == DIR_CW)
+                ? (ADC_Right_Det >= thresh_black_right)
+                : (ADC_Left_Det >= thresh_black_left);
+
+            mode1_align_fwd += elapsed;
+
+            if ((inner_sees_black && (mode1_sub_timer >= P7_STEP_MIN_TICKS)) ||
+                (mode1_sub_timer >= dynamic_step_timeout))
+            {
+                All_Motors_Off();
+                mode1_sub_timer = 0;
+                mode1_walk_cycle++;
+
+                if (((ADC_Left_Det >= thresh_black_left) && (ADC_Right_Det >= thresh_black_right)) ||
+                    (mode1_walk_cycle >= P7_MAX_WALK_CYCLES))
+                {
+                    // Locked on tangent! Begin 1 Full Lap
+                    accumulated_heading_delta = 0;
+                    if (bno055_present)
+                    {
+                        last_sampled_heading = BNO055_Get_Heading_Degrees();
+                    }
+                    Set_DAC_Target(DAC_CRUISE_VALUE);
+                    mode1_state = MODE1_STATE_CIRCLE_LAP1;
+                    display_changed = TRUE;
+                }
+                else
+                {
+                    if (mode1_circle_dir == DIR_CW)
+                    {
+                        Set_Left_Motor_Forward(P7_STEP_SPEED_L);
+                        Set_Right_Motor_Forward(WHEEL_OFF);
+                    }
+                    else
+                    {
+                        Set_Right_Motor_Forward(P7_STEP_SPEED_R);
+                        Set_Left_Motor_Forward(WHEEL_OFF);
+                    }
+                    mode1_state = MODE1_STATE_STEP_OUTER;
+                }
+            }
+            break;
+
         case MODE1_STATE_CIRCLE_LAP1:
             // Follow circle for exactly 1 full 360 degree lap
             if (bno055_present && (accumulated_heading_delta >= 360 || accumulated_heading_delta <= -360))
@@ -330,10 +597,21 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 mode1_state = MODE1_STATE_ENTRY_TURN;
                 mode1_sub_timer = 0;
                 // Entry turn: 180 / n degrees into circle interior
-                mode1_target_heading = current_heading + Get_Mode1_Entry_Angle();
+                if (mode1_circle_dir == DIR_CW)
+                {
+                    mode1_target_heading = current_heading + Get_Mode1_Entry_Angle();
+                }
+                else
+                {
+                    mode1_target_heading = current_heading - Get_Mode1_Entry_Angle();
+                }
                 if (mode1_target_heading >= 360)
                 {
                     mode1_target_heading -= 360;
+                }
+                else if (mode1_target_heading < 0)
+                {
+                    mode1_target_heading += 360;
                 }
                 PID_Reset(&mode1_chord_pid);
                 break;
@@ -438,10 +716,21 @@ void Run_Test_Mode_1_IMU_Circle(void)
                     {
                         mode1_state = MODE1_STATE_VERTEX_TURN;
                         mode1_sub_timer = 0;
-                        mode1_target_heading = current_heading + Get_Mode1_Vertex_Angle();
+                        if (mode1_circle_dir == DIR_CW)
+                        {
+                            mode1_target_heading = current_heading + Get_Mode1_Vertex_Angle();
+                        }
+                        else
+                        {
+                            mode1_target_heading = current_heading - Get_Mode1_Vertex_Angle();
+                        }
                         if (mode1_target_heading >= 360)
                         {
                             mode1_target_heading -= 360;
+                        }
+                        else if (mode1_target_heading < 0)
+                        {
+                            mode1_target_heading += 360;
                         }
                         PID_Reset(&mode1_chord_pid);
                     }
@@ -580,28 +869,32 @@ void Run_Test_Mode_2_Straight(void)
         Set_Left_Motor_Forward((unsigned int)left_speed);
         Set_Right_Motor_Forward((unsigned int)right_speed);
     }
+    else
+    {
+        Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+    }
 }
 
 //==============================================================================
-// MODE 3: Min/Max Speed & Motor Voltage Macro Calibrator (Safe Bench Calibration)
+// MODE 3: Safe Bench Min/Max Motor Voltage Macro Calibrator
 //==============================================================================
 void Start_Test_Mode_3_Voltage(void)
 {
     All_Motors_Off();
     Emitter_Off();
     volt_cal_state = VOLT_CAL_PROMPT_DISCONNECT;
-    test_timer = 0;
-    mode_last_ticks = time_ticks_5ms;
+    Set_DAC_Target(DAC_BRAKE_VALUE);
     display_changed = TRUE;
 }
 
 void Run_Test_Mode_3_Voltage(void)
 {
-    // Mode 3 is interactive via SW1 to step through states safely
+    // Mode 3 is driven step-by-step via SW1 presses in switch_control()
+    P2OUT |= DAC_ENB; // Keep LT1935 rail active for DMM / oscilloscope measurement
 }
 
 //==============================================================================
-// MODE 4: Precision Angle Turntable (90, 180, 360 deg on-the-spot spin)
+// MODE 4: Precision Angle Turntable (90, 180, 360 deg PID pivot)
 //==============================================================================
 void Cycle_Turntable_Angle(void)
 {
@@ -682,10 +975,26 @@ void Run_Test_Mode_4_Turntable(void)
     {
         delta -= 360;
     }
-    turntable_accum_deg += delta;
+
+    // Accumulate absolute angular displacement so spin direction doesn't matter
+    if (delta < 0)
+    {
+        turntable_accum_deg += (-delta);
+    }
+    else
+    {
+        turntable_accum_deg += delta;
+    }
     turntable_last_heading = current_h;
 
     remaining = (long)turntable_target_deg - turntable_accum_deg;
+
+    // Safety timeout: If after 1.0 second no movement is measured at all, stop cleanly
+    if ((test_timer >= TIME_1_SEC) && (turntable_accum_deg < 5))
+    {
+        Stop_Active_Test_Mode();
+        return;
+    }
 
     // Target reached or safe maximum timeout reached
     if ((remaining <= TURNTABLE_TOLERANCE_DEG) || (test_timer >= TIME_5_SEC))
@@ -751,7 +1060,7 @@ void Run_Test_Mode_5_Figure8(void)
 
     if (!bno055_present)
     {
-        // Safe timeout fallback if IMU not present
+        // Safe timeout fallback
         if (test_timer >= TIME_5_SEC)
         {
             Stop_Active_Test_Mode();
@@ -776,22 +1085,22 @@ void Run_Test_Mode_5_Figure8(void)
     {
         case FIG8_CW_CIRCLE:
             // First loop: Clockwise 360 degrees
-            if (fig8_accum_deg >= 360)
+            if (fig8_accum_deg >= 360 || fig8_accum_deg <= -360)
             {
                 figure8_state = FIG8_CROSSOVER;
                 fig8_phase_timer = 0;
-                // Drive straight through intersection
                 Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
             }
             break;
 
         case FIG8_CROSSOVER:
-            // Transition: Short straight crossover burst between circles
+            // Straight crossover transition between circles
+            Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
             if (fig8_phase_timer >= FIG8_CROSSOVER_TICKS)
             {
                 figure8_state = FIG8_CCW_CIRCLE;
                 fig8_phase_timer = 0;
-                // Phase 2: Counter-Clockwise turn (Left half, Right fast)
+                // Reverse turning bias: Left half, Right fast
                 Set_Left_Motor_Forward(PWM_DRIVE_LEFT >> 1);
                 Set_Right_Motor_Forward(PWM_DRIVE_RIGHT);
             }
@@ -819,9 +1128,78 @@ void Run_Test_Mode_5_Figure8(void)
 void Test_Modes_Process_Display(void)
 {
     unsigned char mode = test_mode_running ? current_test_mode : Get_Selected_Test_Mode();
+    unsigned char sys_cal = 0;
+    unsigned char gyr_cal = 0;
+    unsigned char acc_cal = 0;
+    unsigned char mag_cal = 0;
+    int yaw_rate;
 
     switch (mode)
     {
+        case TEST_MODE_IMU_DIAG:
+            if (!bno055_present)
+            {
+                strcpy(display_line[LINE_1], "IMU: NOT-F");
+                display_line[LINE_2][0] = 'I';
+                display_line[LINE_2][1] = 'D';
+                display_line[LINE_2][2] = ':';
+                display_line[LINE_2][3] = '0';
+                display_line[LINE_2][4] = 'x';
+                Format_4Digits_At(display_line[LINE_2], 5, (unsigned int)bno055_chip_id);
+                display_line[LINE_2][9] = ' ';
+                display_line[LINE_2][10] = '\0';
+                strcpy(display_line[LINE_3], "CHK P20/34");
+                strcpy(display_line[LINE_4], "PULLUPS OK");
+            }
+            else
+            {
+                strcpy(display_line[LINE_1], "IMU: OK A0");
+
+                // Line 2: Heading
+                display_line[LINE_2][0] = 'H';
+                display_line[LINE_2][1] = 'D';
+                display_line[LINE_2][2] = 'G';
+                display_line[LINE_2][3] = ':';
+                display_line[LINE_2][4] = ' ';
+                Format_4Digits_At(display_line[LINE_2], 5, (unsigned int)bno055_current_heading);
+                display_line[LINE_2][9] = 'D';
+                display_line[LINE_2][10] = '\0';
+
+                // Line 3: Yaw rate
+                yaw_rate = bno055_current_yaw_rate;
+                display_line[LINE_3][0] = 'Y';
+                display_line[LINE_3][1] = 'A';
+                display_line[LINE_3][2] = 'W';
+                display_line[LINE_3][3] = ':';
+                if (yaw_rate < 0)
+                {
+                    display_line[LINE_3][4] = '-';
+                    yaw_rate = -yaw_rate;
+                }
+                else
+                {
+                    display_line[LINE_3][4] = '+';
+                }
+                Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)yaw_rate);
+                display_line[LINE_3][9] = ' ';
+                display_line[LINE_3][10] = '\0';
+
+                // Line 4: Calibration status
+                BNO055_Get_Calib_Status(&sys_cal, &gyr_cal, &acc_cal, &mag_cal);
+                display_line[LINE_4][0] = 'S';
+                display_line[LINE_4][1] = ':';
+                display_line[LINE_4][2] = (char)('0' + sys_cal);
+                display_line[LINE_4][3] = ' ';
+                display_line[LINE_4][4] = 'G';
+                display_line[LINE_4][5] = ':';
+                display_line[LINE_4][6] = (char)('0' + gyr_cal);
+                display_line[LINE_4][7] = ' ';
+                display_line[LINE_4][8] = ' ';
+                display_line[LINE_4][9] = ' ';
+                display_line[LINE_4][10] = '\0';
+            }
+            break;
+
         case TEST_MODE_CIRCLE_IMU:
             if (!test_mode_running)
             {
@@ -850,6 +1228,19 @@ void Test_Modes_Process_Display(void)
                 strcpy(display_line[LINE_1], "CIR->POLY ");
                 switch (mode1_state)
                 {
+                    case MODE1_STATE_WAIT_START:
+                        strcpy(display_line[LINE_2], "WAIT START");
+                        break;
+                    case MODE1_STATE_INTERCEPT:
+                    case MODE1_STATE_BRAKE_PULSE:
+                        strcpy(display_line[LINE_2], "INTERCEPT ");
+                        break;
+                    case MODE1_STATE_WAIT_AT_LINE:
+                    case MODE1_STATE_TURNING_INIT:
+                    case MODE1_STATE_STEP_OUTER:
+                    case MODE1_STATE_STEP_INNER:
+                        strcpy(display_line[LINE_2], "ALIGN LINE");
+                        break;
                     case MODE1_STATE_CIRCLE_LAP1:
                         strcpy(display_line[LINE_2], "LAP 1:CIRC");
                         break;
