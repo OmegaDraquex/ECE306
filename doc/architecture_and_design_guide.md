@@ -104,10 +104,14 @@ The BNO055's internal Cortex-M0 processor asserts hardware I2C clock stretching 
 
 The Thumbwheel potentiometer (`V_THUMB`, ADC channel A5) selects between 6 distinct modes:
 
-1. **Mode 1: IMU-Aided Smooth Circle & Direction Tracking (ADC 0..170)**
-   * Detects whether BNO055 is connected.
-   * If connected: Follows the black line with smooth proportional differential steering (instead of abrupt start-stop pivots), tracks integrated yaw heading, and automatically halts after exactly 2 complete $360^\circ$ circle laps.
-   * If sensor is missing: Automatically falls back to standard Project 7 line navigation.
+1. **Mode 1: IMU Smooth Circle & Inscribed Polygon Navigation (ADC 0..170)**
+   * **Lap 1:** Follows the 36-inch circular black line smoothly for exactly 360 degrees using IMU angular integration.
+   * **Inscribed Polygon (Lap 2):** Instead of a second circular lap, turns inward into the circle interior to trace chords of an inscribed regular polygon selected by SW2:
+     * **Equilateral Triangle (n=3):** 60 deg entry turn, 120 deg vertex turns.
+     * **Square (n=4):** 45 deg entry turn, 90 deg vertex turns.
+     * **Regular Hexagon (n=6):** 30 deg entry turn, 60 deg vertex turns.
+     * **Regular Octagon (n=8):** 22.5 deg entry turn, 45 deg vertex turns.
+   * Drives chords using closed-loop PID heading lock, detects black perimeter line at opposite vertices via IR detectors (with 300ms departure blanking), pivots by 360/n deg, and halts automatically after all n chords.
 2. **Mode 2: Multi-Speed Straight-Line Calibrator with Closed-Loop PID (ADC 171..341)**
    * Allows testing vehicle straight-line driving at 3 distinct DAC motor voltages: Low (~4.2V), Med (~4.9V), High (~6.0V).
    * SW2 toggles speeds; SW1 executes a 5.0-second timed burst.

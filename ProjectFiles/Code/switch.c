@@ -133,7 +133,12 @@ void switch_control(void)
         else
         {
             mode = Get_Selected_Test_Mode();
-            if (mode == TEST_MODE_STRAIGHT_CALIB)
+            if (mode == TEST_MODE_CIRCLE_IMU)
+            {
+                // In Mode 1, SW2 cycles shape (Triangle -> Square -> Hexagon -> Octagon)
+                Cycle_Mode1_Shape();
+            }
+            else if (mode == TEST_MODE_STRAIGHT_CALIB)
             {
                 // In Mode 2, SW2 cycles between Low, Med, High speeds
                 if (++straight_calib_speed_idx > STRAIGHT_SPEED_HIGH)

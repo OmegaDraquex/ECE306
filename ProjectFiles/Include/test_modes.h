@@ -37,6 +37,13 @@
 #define STRAIGHT_SPEED_MED          (2)
 #define STRAIGHT_SPEED_HIGH         (3)
 
+// Mode 1 Inscribed Polygon Navigation States
+#define MODE1_STATE_CIRCLE_LAP1     (0) // Smooth line following for 360 deg
+#define MODE1_STATE_ENTRY_TURN      (1) // Inward turn from circle tangent (180/n)
+#define MODE1_STATE_CHORD_DRIVE     (2) // Closed-loop straight chord across circle
+#define MODE1_STATE_VERTEX_TURN     (3) // Pivot turn at circle perimeter (360/n)
+#define MODE1_STATE_COMPLETE        (4) // Finished all n sides, halt
+
 // Mode 3 Safe Voltage Calibrator States
 #define VOLT_CAL_PROMPT_DISCONNECT  (0)
 #define VOLT_CAL_MEASURING_MIN      (1)
@@ -63,6 +70,7 @@ void Stop_Active_Test_Mode(void);
 
 void Start_Test_Mode_1_IMU_Circle(void);
 void Run_Test_Mode_1_IMU_Circle(void);
+void Cycle_Mode1_Shape(void);
 
 void Start_Test_Mode_2_Straight(void);
 void Run_Test_Mode_2_Straight(void);
@@ -88,5 +96,8 @@ extern unsigned int reported_max_dac_macro;
 extern unsigned int turntable_angle_idx;
 extern unsigned int turntable_target_deg;
 extern unsigned int figure8_state;
+extern unsigned int mode1_shape_idx;
+extern unsigned int mode1_state;
+extern unsigned int mode1_side_count;
 
 #endif /* TEST_MODES_H_ */

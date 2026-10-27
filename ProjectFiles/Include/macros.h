@@ -156,6 +156,32 @@
 #define FIG8_CROSSOVER_TICKS   (160)   // 160 * 5ms = 0.8s straight transition
 #define FIG8_DEADBAND_DEG      (10)
 
+// Inscribed Polygon Navigation Parameters (Mode 1)
+#define INSCRIBED_SHAPE_TRIANGLE (0)
+#define INSCRIBED_SHAPE_SQUARE   (1)
+#define INSCRIBED_SHAPE_HEXAGON  (2)
+#define INSCRIBED_SHAPE_OCTAGON  (3)
+#define INSCRIBED_SHAPE_MAX_IDX  (3)
+
+#define TRIANGLE_VERTICES      (3)
+#define SQUARE_VERTICES        (4)
+#define HEXAGON_VERTICES       (6)
+#define OCTAGON_VERTICES       (8)
+
+#define TRIANGLE_ENTRY_DEG     (60)
+#define SQUARE_ENTRY_DEG       (45)
+#define HEXAGON_ENTRY_DEG      (30)
+#define OCTAGON_ENTRY_DEG      (22)
+
+#define TRIANGLE_VERTEX_DEG    (120)
+#define SQUARE_VERTEX_DEG      (90)
+#define HEXAGON_VERTEX_DEG     (60)
+#define OCTAGON_VERTEX_DEG     (45)
+
+#define POLY_BLANKING_TICKS    (60)    // 60 * 5ms = 300ms IR blanking upon vertex departure
+#define POLY_TURN_TOLERANCE_DEG (2)
+#define POLY_MAX_CHORD_TICKS   (800)   // 4.0s safe chord timeout fallback
+
 //------------------------------------------------------------------------------
 // Clock Trimming Constants (clocks.c)
 //------------------------------------------------------------------------------

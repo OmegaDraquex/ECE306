@@ -30,6 +30,14 @@ unsigned int volt_cal_state = VOLT_CAL_PROMPT_DISCONNECT;
 unsigned int reported_min_dac_macro = DAC_INIT_VALUE;
 unsigned int reported_max_dac_macro = DAC_TARGET_6V;
 
+// Mode 1 Inscribed Polygon variables
+unsigned int mode1_shape_idx = INSCRIBED_SHAPE_TRIANGLE;
+unsigned int mode1_state = MODE1_STATE_CIRCLE_LAP1;
+unsigned int mode1_side_count = 0;
+static int mode1_target_heading = 0;
+static unsigned int mode1_sub_timer = 0;
+static PID_Controller_t mode1_chord_pid;
+
 // Mode 4 Turntable variables
 unsigned int turntable_angle_idx = TURNTABLE_IDX_90;
 unsigned int turntable_target_deg = TURNTABLE_90_DEG;
@@ -48,7 +56,6 @@ static unsigned int test_timer = 0;
 static int initial_heading = 0;
 static long accumulated_heading_delta = 0;
 static int last_sampled_heading = 0;
-static unsigned int imu_lap_count = 0;
 
 // PID Controllers
 static PID_Controller_t straight_pid;
@@ -186,8 +193,64 @@ void Stop_Active_Test_Mode(void)
 }
 
 //==============================================================================
-// MODE 1: IMU-Aided Smooth Circle & Lap Direction Tracking
+// MODE 1: IMU Smooth Circle & Inscribed Regular Polygon (Triangle, Square, Hex, Oct)
 //==============================================================================
+void Cycle_Mode1_Shape(void)
+{
+    if (++mode1_shape_idx > INSCRIBED_SHAPE_MAX_IDX)
+    {
+        mode1_shape_idx = INSCRIBED_SHAPE_TRIANGLE;
+    }
+}
+
+static unsigned int Get_Mode1_Total_Sides(void)
+{
+    switch (mode1_shape_idx)
+    {
+        case INSCRIBED_SHAPE_TRIANGLE:
+            return TRIANGLE_VERTICES;
+        case INSCRIBED_SHAPE_SQUARE:
+            return SQUARE_VERTICES;
+        case INSCRIBED_SHAPE_HEXAGON:
+            return HEXAGON_VERTICES;
+        case INSCRIBED_SHAPE_OCTAGON:
+        default:
+            return OCTAGON_VERTICES;
+    }
+}
+
+static int Get_Mode1_Entry_Angle(void)
+{
+    switch (mode1_shape_idx)
+    {
+        case INSCRIBED_SHAPE_TRIANGLE:
+            return TRIANGLE_ENTRY_DEG;
+        case INSCRIBED_SHAPE_SQUARE:
+            return SQUARE_ENTRY_DEG;
+        case INSCRIBED_SHAPE_HEXAGON:
+            return HEXAGON_ENTRY_DEG;
+        case INSCRIBED_SHAPE_OCTAGON:
+        default:
+            return OCTAGON_ENTRY_DEG;
+    }
+}
+
+static int Get_Mode1_Vertex_Angle(void)
+{
+    switch (mode1_shape_idx)
+    {
+        case INSCRIBED_SHAPE_TRIANGLE:
+            return TRIANGLE_VERTEX_DEG;
+        case INSCRIBED_SHAPE_SQUARE:
+            return SQUARE_VERTEX_DEG;
+        case INSCRIBED_SHAPE_HEXAGON:
+            return HEXAGON_VERTEX_DEG;
+        case INSCRIBED_SHAPE_OCTAGON:
+        default:
+            return OCTAGON_VERTEX_DEG;
+    }
+}
+
 void Start_Test_Mode_1_IMU_Circle(void)
 {
     All_Motors_Off();
@@ -201,11 +264,16 @@ void Start_Test_Mode_1_IMU_Circle(void)
         last_sampled_heading = initial_heading;
     }
     accumulated_heading_delta = 0;
-    imu_lap_count = 0;
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
 
-    // Start with smooth circle cruise
+    mode1_state = MODE1_STATE_CIRCLE_LAP1;
+    mode1_side_count = 0;
+    mode1_sub_timer = 0;
+
+    PID_Init(&mode1_chord_pid, 6, 1, 4, -250, 250);
+
+    // Start Phase 1: Smooth circle line-following
     Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
     display_changed = TRUE;
 }
@@ -217,6 +285,11 @@ void Run_Test_Mode_1_IMU_Circle(void)
     unsigned char line_pos;
     int current_heading;
     int delta;
+    int error;
+    int correction;
+    int left_speed;
+    int right_speed;
+    unsigned int total_sides;
 
     if (elapsed == 0)
     {
@@ -224,12 +297,12 @@ void Run_Test_Mode_1_IMU_Circle(void)
     }
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
+    mode1_sub_timer += elapsed;
 
     // Read IMU if present
     if (bno055_present)
     {
         current_heading = BNO055_Get_Heading_Degrees();
-
         delta = current_heading - last_sampled_heading;
         if (delta > 180)
         {
@@ -241,52 +314,175 @@ void Run_Test_Mode_1_IMU_Circle(void)
         }
         accumulated_heading_delta += delta;
         last_sampled_heading = current_heading;
+    }
+    else
+    {
+        current_heading = 0;
+    }
 
-        // One full circle is 360 degrees of integrated turn
-        if (accumulated_heading_delta >= 360 || accumulated_heading_delta <= -360)
-        {
-            imu_lap_count++;
-            if (accumulated_heading_delta >= 360)
+    switch (mode1_state)
+    {
+        case MODE1_STATE_CIRCLE_LAP1:
+            // Follow circle for exactly 1 full 360 degree lap
+            if (bno055_present && (accumulated_heading_delta >= 360 || accumulated_heading_delta <= -360))
             {
-                accumulated_heading_delta -= 360;
+                All_Motors_Off();
+                mode1_state = MODE1_STATE_ENTRY_TURN;
+                mode1_sub_timer = 0;
+                // Entry turn: 180 / n degrees into circle interior
+                mode1_target_heading = current_heading + Get_Mode1_Entry_Angle();
+                if (mode1_target_heading >= 360)
+                {
+                    mode1_target_heading -= 360;
+                }
+                PID_Reset(&mode1_chord_pid);
+                break;
+            }
+
+            // Smooth line following
+            line_pos = Evaluate_Line_Position();
+            switch (line_pos)
+            {
+                case LINE_CENTER:
+                    Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+                    break;
+
+                case LINE_LEFT:
+                case LINE_GRAY_LEFT:
+                    Set_Left_Motor_Forward(PWM_DRIVE_LEFT);
+                    Set_Right_Motor_Forward(PWM_DRIVE_RIGHT >> 1);
+                    break;
+
+                case LINE_RIGHT:
+                case LINE_GRAY_RIGHT:
+                    Set_Left_Motor_Forward(PWM_DRIVE_LEFT >> 1);
+                    Set_Right_Motor_Forward(PWM_DRIVE_RIGHT);
+                    break;
+
+                case LINE_NONE:
+                default:
+                    Move_Forward(PWM_DRIVE_LEFT >> 1, PWM_DRIVE_RIGHT);
+                    break;
+            }
+            break;
+
+        case MODE1_STATE_ENTRY_TURN:
+            // Inward turn from circle tangent into chord
+            if (!bno055_present)
+            {
+                mode1_state = MODE1_STATE_CHORD_DRIVE;
+                mode1_sub_timer = 0;
+                break;
+            }
+
+            error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
+            if ((error <= POLY_TURN_TOLERANCE_DEG && error >= -POLY_TURN_TOLERANCE_DEG) ||
+                (mode1_sub_timer >= TIME_2_SEC))
+            {
+                All_Motors_Off();
+                mode1_state = MODE1_STATE_CHORD_DRIVE;
+                mode1_sub_timer = 0;
+                PID_Reset(&mode1_chord_pid);
+                break;
+            }
+
+            if (error > 0)
+            {
+                Spin_Clockwise(500, 500);
             }
             else
             {
-                accumulated_heading_delta += 360;
+                Spin_Counterclockwise(500, 500);
             }
-        }
-    }
-
-    // Smooth line-following: differential steering instead of abrupt pivot stops
-    line_pos = Evaluate_Line_Position();
-    switch (line_pos)
-    {
-        case LINE_CENTER:
-            Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
             break;
 
-        case LINE_LEFT:
-        case LINE_GRAY_LEFT:
-            Set_Left_Motor_Forward(PWM_DRIVE_LEFT);
-            Set_Right_Motor_Forward(PWM_DRIVE_RIGHT >> 1); // 50% outer/inner ratio
+        case MODE1_STATE_CHORD_DRIVE:
+            // Drive straight along chord with PID heading lock
+            if (bno055_present)
+            {
+                error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
+                correction = PID_Compute(&mode1_chord_pid, error);
+
+                left_speed = (int)PWM_DRIVE_LEFT - correction;
+                right_speed = (int)PWM_DRIVE_RIGHT + correction;
+
+                if (left_speed < 200) left_speed = 200;
+                if (left_speed > (int)PWM_FULL) left_speed = PWM_FULL;
+                if (right_speed < 200) right_speed = 200;
+                if (right_speed > (int)PWM_FULL) right_speed = PWM_FULL;
+
+                Set_Left_Motor_Forward((unsigned int)left_speed);
+                Set_Right_Motor_Forward((unsigned int)right_speed);
+            }
+            else
+            {
+                Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+            }
+
+            // Check for line intercept at next vertex (after blanking period)
+            if (mode1_sub_timer >= POLY_BLANKING_TICKS)
+            {
+                line_pos = Evaluate_Line_Position();
+                if ((line_pos != LINE_NONE) || (mode1_sub_timer >= POLY_MAX_CHORD_TICKS))
+                {
+                    All_Motors_Off();
+                    mode1_side_count++;
+                    total_sides = Get_Mode1_Total_Sides();
+
+                    if (mode1_side_count >= total_sides)
+                    {
+                        mode1_state = MODE1_STATE_COMPLETE;
+                        Stop_Active_Test_Mode();
+                    }
+                    else
+                    {
+                        mode1_state = MODE1_STATE_VERTEX_TURN;
+                        mode1_sub_timer = 0;
+                        mode1_target_heading = current_heading + Get_Mode1_Vertex_Angle();
+                        if (mode1_target_heading >= 360)
+                        {
+                            mode1_target_heading -= 360;
+                        }
+                        PID_Reset(&mode1_chord_pid);
+                    }
+                }
+            }
             break;
 
-        case LINE_RIGHT:
-        case LINE_GRAY_RIGHT:
-            Set_Left_Motor_Forward(PWM_DRIVE_LEFT >> 1);
-            Set_Right_Motor_Forward(PWM_DRIVE_RIGHT);
+        case MODE1_STATE_VERTEX_TURN:
+            // Pivot turn at circle perimeter vertex by 360 / n degrees
+            if (!bno055_present)
+            {
+                mode1_state = MODE1_STATE_CHORD_DRIVE;
+                mode1_sub_timer = 0;
+                break;
+            }
+
+            error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
+            if ((error <= POLY_TURN_TOLERANCE_DEG && error >= -POLY_TURN_TOLERANCE_DEG) ||
+                (mode1_sub_timer >= TIME_2_SEC))
+            {
+                All_Motors_Off();
+                mode1_state = MODE1_STATE_CHORD_DRIVE;
+                mode1_sub_timer = 0;
+                PID_Reset(&mode1_chord_pid);
+                break;
+            }
+
+            if (error > 0)
+            {
+                Spin_Clockwise(500, 500);
+            }
+            else
+            {
+                Spin_Counterclockwise(500, 500);
+            }
             break;
 
-        case LINE_NONE:
+        case MODE1_STATE_COMPLETE:
         default:
-            Move_Forward(PWM_DRIVE_LEFT >> 1, PWM_DRIVE_RIGHT);
+            Stop_Active_Test_Mode();
             break;
-    }
-
-    // Auto-stop after 2 laps if IMU connected
-    if (bno055_present && (imu_lap_count >= 2))
-    {
-        Stop_Active_Test_Mode();
     }
 }
 
@@ -629,42 +825,66 @@ void Test_Modes_Process_Display(void)
         case TEST_MODE_CIRCLE_IMU:
             if (!test_mode_running)
             {
-                strcpy(display_line[LINE_1], "MODE 1:IMU");
-                strcpy(display_line[LINE_2], bno055_present ? "IMU: READY" : "IMU: NO-DET");
-                strcpy(display_line[LINE_3], "SMOOTH CIRC");
-                strcpy(display_line[LINE_4], "SW1: START ");
+                strcpy(display_line[LINE_1], "MODE 1:CIR");
+                switch (mode1_shape_idx)
+                {
+                    case INSCRIBED_SHAPE_TRIANGLE:
+                        strcpy(display_line[LINE_2], "SHP: TRIAN");
+                        break;
+                    case INSCRIBED_SHAPE_SQUARE:
+                        strcpy(display_line[LINE_2], "SHP: SQUAR");
+                        break;
+                    case INSCRIBED_SHAPE_HEXAGON:
+                        strcpy(display_line[LINE_2], "SHP: HEXAG");
+                        break;
+                    case INSCRIBED_SHAPE_OCTAGON:
+                    default:
+                        strcpy(display_line[LINE_2], "SHP: OCTAG");
+                        break;
+                }
+                strcpy(display_line[LINE_3], "SW2: CHG-S");
+                strcpy(display_line[LINE_4], "SW1: START");
             }
             else
             {
-                strcpy(display_line[LINE_1], "IMU CIRCLE");
-                if (bno055_present)
+                strcpy(display_line[LINE_1], "CIR->POLY ");
+                switch (mode1_state)
                 {
-                    display_line[LINE_2][0] = 'H';
-                    display_line[LINE_2][1] = 'E';
-                    display_line[LINE_2][2] = 'A';
-                    display_line[LINE_2][3] = 'D';
-                    display_line[LINE_2][4] = ':';
-                    Format_4Digits_At(display_line[LINE_2], 5, (unsigned int)last_sampled_heading);
-                    display_line[LINE_2][9] = ' ';
-                    display_line[LINE_2][10] = '\0';
-
-                    display_line[LINE_3][0] = 'L';
-                    display_line[LINE_3][1] = 'A';
-                    display_line[LINE_3][2] = 'P';
-                    display_line[LINE_3][3] = ':';
-                    display_line[LINE_3][4] = ' ';
-                    display_line[LINE_3][5] = (char)('0' + imu_lap_count);
-                    display_line[LINE_3][6] = '/';
-                    display_line[LINE_3][7] = '2';
-                    display_line[LINE_3][8] = ' ';
-                    display_line[LINE_3][9] = ' ';
-                    display_line[LINE_3][10] = '\0';
+                    case MODE1_STATE_CIRCLE_LAP1:
+                        strcpy(display_line[LINE_2], "LAP 1:CIRC");
+                        break;
+                    case MODE1_STATE_ENTRY_TURN:
+                        strcpy(display_line[LINE_2], "TURN INWARD");
+                        break;
+                    case MODE1_STATE_CHORD_DRIVE:
+                        display_line[LINE_2][0] = 'C';
+                        display_line[LINE_2][1] = 'H';
+                        display_line[LINE_2][2] = 'O';
+                        display_line[LINE_2][3] = 'R';
+                        display_line[LINE_2][4] = 'D';
+                        display_line[LINE_2][5] = ' ';
+                        display_line[LINE_2][6] = (char)('1' + mode1_side_count);
+                        display_line[LINE_2][7] = '/';
+                        display_line[LINE_2][8] = (char)('0' + Get_Mode1_Total_Sides());
+                        display_line[LINE_2][9] = ' ';
+                        display_line[LINE_2][10] = '\0';
+                        break;
+                    case MODE1_STATE_VERTEX_TURN:
+                        strcpy(display_line[LINE_2], "TURN VERTEX");
+                        break;
+                    case MODE1_STATE_COMPLETE:
+                    default:
+                        strcpy(display_line[LINE_2], "FINISHED  ");
+                        break;
                 }
-                else
-                {
-                    strcpy(display_line[LINE_2], "IR-FALLBCK");
-                    strcpy(display_line[LINE_3], "RUNNING... ");
-                }
+                display_line[LINE_3][0] = 'H';
+                display_line[LINE_3][1] = 'D';
+                display_line[LINE_3][2] = 'G';
+                display_line[LINE_3][3] = ':';
+                Format_4Digits_At(display_line[LINE_3], 4, (unsigned int)bno055_current_heading);
+                display_line[LINE_3][8] = ' ';
+                display_line[LINE_3][9] = ' ';
+                display_line[LINE_3][10] = '\0';
                 Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
             }
             break;
