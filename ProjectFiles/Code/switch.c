@@ -141,9 +141,14 @@ void switch_control(void)
                     straight_calib_speed_idx = STRAIGHT_SPEED_LOW;
                 }
             }
-            else
+            else if (mode == TEST_MODE_TURNTABLE)
             {
-                // In Mode 4 (or general idle), SW2 advances calibration wizard
+                // In Mode 4, SW2 cycles target angle (90 -> 180 -> 360 -> 90)
+                Cycle_Turntable_Angle();
+            }
+            else if (mode == TEST_MODE_PROJ7_ORIGINAL)
+            {
+                // In Mode 6 (or Project 7 idle), SW2 advances calibration wizard
                 Advance_Calibration_Step();
             }
         }

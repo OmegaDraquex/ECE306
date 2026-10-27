@@ -422,3 +422,93 @@ int BNO055_Get_Yaw_Rate(void)
     }
     return bno055_current_yaw_rate;
 }
+
+//------------------------------------------------------------------------------
+// Function: PID_Init
+// Description: Initializes PID controller parameters and resets state.
+//------------------------------------------------------------------------------
+void PID_Init(PID_Controller_t *pid, int kp, int ki, int kd, int out_min, int out_max)
+{
+    pid->kp = kp;
+    pid->ki = ki;
+    pid->kd = kd;
+    pid->out_min = out_min;
+    pid->out_max = out_max;
+    PID_Reset(pid);
+}
+
+//------------------------------------------------------------------------------
+// Function: PID_Reset
+// Description: Clears accumulated integral and derivative error memory.
+//------------------------------------------------------------------------------
+void PID_Reset(PID_Controller_t *pid)
+{
+    pid->integral = 0;
+    pid->last_error = 0;
+}
+
+//------------------------------------------------------------------------------
+// Function: PID_Compute_Heading_Error
+// Description: Computes shortest signed angular difference between target & current (-180..180)
+//------------------------------------------------------------------------------
+int PID_Compute_Heading_Error(int target_deg, int current_deg)
+{
+    int error = target_deg - current_deg;
+    while (error > 180)
+    {
+        error -= 360;
+    }
+    while (error < -180)
+    {
+        error += 360;
+    }
+    return error;
+}
+
+//------------------------------------------------------------------------------
+// Function: PID_Compute
+// Description: Calculates PID correction term with anti-windup clamping.
+//------------------------------------------------------------------------------
+int PID_Compute(PID_Controller_t *pid, int error)
+{
+    long p_term;
+    long i_term;
+    long d_term;
+    long output;
+    int derivative;
+
+    // Proportional term
+    p_term = (long)pid->kp * error;
+
+    // Integral term with anti-windup clamp
+    pid->integral += error;
+    if (pid->integral > PID_INTEGRAL_MAX)
+    {
+        pid->integral = PID_INTEGRAL_MAX;
+    }
+    else if (pid->integral < -PID_INTEGRAL_MAX)
+    {
+        pid->integral = -PID_INTEGRAL_MAX;
+    }
+    // Shift by 4 (~/16) to scale integral gain cleanly without division
+    i_term = ((long)pid->ki * pid->integral) >> 4;
+
+    // Derivative term
+    derivative = error - pid->last_error;
+    pid->last_error = error;
+    d_term = (long)pid->kd * derivative;
+
+    output = p_term + i_term + d_term;
+
+    if (output > pid->out_max)
+    {
+        output = pid->out_max;
+    }
+    else if (output < pid->out_min)
+    {
+        output = pid->out_min;
+    }
+
+    return (int)output;
+}
+

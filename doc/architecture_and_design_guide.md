@@ -102,21 +102,28 @@ The BNO055's internal Cortex-M0 processor asserts hardware I2C clock stretching 
 
 ## 5. Thumbwheel Test Modes (Project 8)
 
-The Thumbwheel potentiometer (`V_THUMB`, ADC channel A5) selects between 4 modes:
+The Thumbwheel potentiometer (`V_THUMB`, ADC channel A5) selects between 6 distinct modes:
 
-1. **Mode 1: IMU-Aided Smooth Circle & Direction Tracking (ADC 0..255)**
+1. **Mode 1: IMU-Aided Smooth Circle & Direction Tracking (ADC 0..170)**
    * Detects whether BNO055 is connected.
    * If connected: Follows the black line with smooth proportional differential steering (instead of abrupt start-stop pivots), tracks integrated yaw heading, and automatically halts after exactly 2 complete $360^\circ$ circle laps.
    * If sensor is missing: Automatically falls back to standard Project 7 line navigation.
-2. **Mode 2: Multi-Speed Straight-Line Calibrator (ADC 256..511)**
-   * Allows testing vehicle straight-line driving at 3 distinct DAC motor voltages: Low (~3.6V), Med (~4.9V), High (~6.0V).
-   * SW2 toggles speeds; SW1 executes a 3.0-second timed burst.
-   * If BNO055 is present, real-time gyro feedback trims motor PWM to hold the car on a virtual straight line.
-3. **Mode 3: Safe Motor Voltage / Speed Macro Calibrator (ADC 512..767)**
+2. **Mode 2: Multi-Speed Straight-Line Calibrator with Closed-Loop PID (ADC 171..341)**
+   * Allows testing vehicle straight-line driving at 3 distinct DAC motor voltages: Low (~4.2V), Med (~4.9V), High (~6.0V).
+   * SW2 toggles speeds; SW1 executes a 5.0-second timed burst.
+   * Runs an integer-math PID controller at 5ms update rates using real-time BNO055 heading feedback to eliminate straight-line motor drift.
+3. **Mode 3: Safe Motor Voltage / Speed Macro Calibrator (ADC 342..511)**
    * **Step 1:** Prompts user on LCD to unplug motor jumpers (`JMP-L`, `JMP-R`) for bench safety.
-   * **Step 2:** Steps DAC voltage safely while user measures `TP1` / `TP5` with a multimeter.
+   * **Step 2:** Steps DAC voltage safely while user measures `TP1` / `TP5` relative to `GND` (`J5.1`) with a multimeter.
    * **Step 3:** Reports exact recommended macro values for `DAC_CREEP_VALUE` (slowest reliable speed) and `DAC_TARGET_6V` (fastest safe speed limit $\le 6.5\text{V}$).
-4. **Mode 4: Original Project 7 IR Circle Navigation (ADC 768..1023)**
+4. **Mode 4: Precision Angle Turntable (ADC 512..682)**
+   * SW2 cycles target angle between $90^\circ$, $180^\circ$ (U-Turn), and $360^\circ$ (full pirouette).
+   * SW1 initiates high-speed spin in place on central chassis axis.
+   * Closed-loop PID controller dynamically decelerates the vehicle as it closes in on the target angle, braking instantaneously within $\pm 2^\circ$ accuracy.
+5. **Mode 5: Autonomous Closed-Loop Figure-8 Routine (ADC 683..852)**
+   * Demonstrates complete IMU spatial navigation without track or line guidance.
+   * Executes a complete $360^\circ$ clockwise circle, cuts across the center tangent on a straight heading, transitions into a $360^\circ$ counter-clockwise circle, and halts automatically at the starting orientation.
+6. **Mode 6: Original Project 7 IR Circle Navigation (ADC 853..1023)**
    * Retains the full Project 7 autonomous black-line circle intercept, calibration wizard, 2-lap navigation, and center parking sequence.
 
 ---

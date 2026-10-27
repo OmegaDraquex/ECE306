@@ -136,6 +136,27 @@
 #define BAT_MIN_ENABLE_HUNDREDTHS (500)
 
 //------------------------------------------------------------------------------
+// Closed-Loop IMU PID & Showcase Mode Parameters
+//------------------------------------------------------------------------------
+#define PID_OUT_MAX            (400)
+#define PID_OUT_MIN            (-400)
+#define PID_INTEGRAL_MAX       (500)
+
+#define TURNTABLE_90_DEG       (90)
+#define TURNTABLE_180_DEG      (180)
+#define TURNTABLE_360_DEG      (360)
+#define TURNTABLE_MIN_PWM      (300)
+#define TURNTABLE_MAX_PWM      (1000)
+#define TURNTABLE_TOLERANCE_DEG (2)
+
+#define FIG8_CW_CIRCLE         (0)
+#define FIG8_CROSSOVER         (1)
+#define FIG8_CCW_CIRCLE        (2)
+#define FIG8_COMPLETE          (3)
+#define FIG8_CROSSOVER_TICKS   (160)   // 160 * 5ms = 0.8s straight transition
+#define FIG8_DEADBAND_DEG      (10)
+
+//------------------------------------------------------------------------------
 // Clock Trimming Constants (clocks.c)
 //------------------------------------------------------------------------------
 #define FLL_FLLN_8MHZ          (243)

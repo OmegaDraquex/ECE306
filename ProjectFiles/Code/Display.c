@@ -137,7 +137,7 @@ void Update_Sensor_Display(void)
             case CAL_STEP_SUMMARY:
             case CAL_STEP_LIVE:
             default:
-                strcpy(display_line[LINE_1], "MODE 4:P07");
+                strcpy(display_line[LINE_1], "MODE 6:P07");
                 display_line[LINE_2][POS_L_LABEL] = 'L';
                 Format_4Digits_At(display_line[LINE_2], POS_L_THOU, ADC_Left_Det);
                 display_line[LINE_2][POS_R_LABEL] = 'R';

@@ -21,12 +21,16 @@
 #define TEST_MODE_CIRCLE_IMU        (1) // Mode 1: IMU Smooth Circle & Laps
 #define TEST_MODE_STRAIGHT_CALIB    (2) // Mode 2: Multi-Speed Straight Calibrator
 #define TEST_MODE_VOLTAGE_CALIB     (3) // Mode 3: Min/Max Voltage Macro Calibrator
-#define TEST_MODE_PROJ7_ORIGINAL    (4) // Mode 4: Original Project 7 IR Circle Run
+#define TEST_MODE_TURNTABLE         (4) // Mode 4: Precision Angle Turntable (90/180/360)
+#define TEST_MODE_FIGURE8           (5) // Mode 5: Autonomous Closed-Loop Figure-8
+#define TEST_MODE_PROJ7_ORIGINAL    (6) // Mode 6: Original Project 7 IR Circle Run
 
-// Thumbwheel ADC threshold boundaries (0..1023 divided into 4 quarters)
-#define THUMB_MODE_1_MAX            (255)
-#define THUMB_MODE_2_MAX            (511)
-#define THUMB_MODE_3_MAX            (767)
+// Thumbwheel ADC threshold boundaries (0..1023 divided into 6 divisions)
+#define THUMB_MODE_1_MAX            (170)
+#define THUMB_MODE_2_MAX            (341)
+#define THUMB_MODE_3_MAX            (511)
+#define THUMB_MODE_4_MAX            (682)
+#define THUMB_MODE_5_MAX            (852)
 
 // Straight Calibration Sub-Speeds
 #define STRAIGHT_SPEED_LOW          (1)
@@ -38,6 +42,18 @@
 #define VOLT_CAL_MEASURING_MIN      (1)
 #define VOLT_CAL_MEASURING_MAX      (2)
 #define VOLT_CAL_REPORT_MACROS      (3)
+
+// Mode 4 Turntable Target Angle Indices
+#define TURNTABLE_IDX_90            (0)
+#define TURNTABLE_IDX_180           (1)
+#define TURNTABLE_IDX_360           (2)
+#define TURNTABLE_MAX_IDX           (2)
+
+// Mode 5 Figure-8 States
+#define FIG8_CW_CIRCLE              (0)
+#define FIG8_CROSSOVER              (1)
+#define FIG8_CCW_CIRCLE             (2)
+#define FIG8_COMPLETE               (3)
 
 // Function prototypes
 unsigned char Get_Selected_Test_Mode(void);
@@ -54,6 +70,13 @@ void Run_Test_Mode_2_Straight(void);
 void Start_Test_Mode_3_Voltage(void);
 void Run_Test_Mode_3_Voltage(void);
 
+void Start_Test_Mode_4_Turntable(void);
+void Run_Test_Mode_4_Turntable(void);
+void Cycle_Turntable_Angle(void);
+
+void Start_Test_Mode_5_Figure8(void);
+void Run_Test_Mode_5_Figure8(void);
+
 void Test_Modes_Process_Display(void);
 
 extern unsigned char current_test_mode;
@@ -62,5 +85,8 @@ extern unsigned int straight_calib_speed_idx;
 extern unsigned int volt_cal_state;
 extern unsigned int reported_min_dac_macro;
 extern unsigned int reported_max_dac_macro;
+extern unsigned int turntable_angle_idx;
+extern unsigned int turntable_target_deg;
+extern unsigned int figure8_state;
 
 #endif /* TEST_MODES_H_ */

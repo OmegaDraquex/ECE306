@@ -122,6 +122,24 @@ unsigned char BNO055_Is_Connected(void);
 int BNO055_Get_Heading_Degrees(void);
 int BNO055_Get_Yaw_Rate(void);
 
+//------------------------------------------------------------------------------
+// PID Closed-Loop Heading Controller
+//------------------------------------------------------------------------------
+typedef struct {
+    int kp;             // Proportional gain
+    int ki;             // Integral gain
+    int kd;             // Derivative gain
+    long integral;      // Accumulated error
+    int last_error;     // Previous error
+    int out_min;        // Min correction limit
+    int out_max;        // Max correction limit
+} PID_Controller_t;
+
+void PID_Init(PID_Controller_t *pid, int kp, int ki, int kd, int out_min, int out_max);
+void PID_Reset(PID_Controller_t *pid);
+int PID_Compute_Heading_Error(int target_deg, int current_deg);
+int PID_Compute(PID_Controller_t *pid, int error);
+
 extern unsigned char bno055_present;
 extern int bno055_current_heading;
 extern int bno055_current_yaw_rate;
