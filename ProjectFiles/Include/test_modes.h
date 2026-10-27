@@ -53,18 +53,19 @@
 #define STRAIGHT_SAMP_FAST_TICKS    (50)   // 250ms
 
 // Mode 1 Inscribed Polygon Navigation States (Reuses P7 Front-End)
-#define MODE1_STATE_WAIT_START      (0) // 1.0s startup pause
+#define MODE1_STATE_WAIT_START      (0) // Startup pause
 #define MODE1_STATE_INTERCEPT       (1) // Intercept black line from course origin
 #define MODE1_STATE_BRAKE_PULSE     (2) // Dead-time brake
 #define MODE1_STATE_WAIT_AT_LINE    (3) // Line arrival pause
 #define MODE1_STATE_TURNING_INIT    (4) // Initial turn onto tangent
 #define MODE1_STATE_STEP_OUTER      (5) // Alternating outer-wheel step
 #define MODE1_STATE_STEP_INNER      (6) // Alternating inner-wheel step
-#define MODE1_STATE_CIRCLE_LAP1     (7) // Smooth line following for 360 deg
-#define MODE1_STATE_ENTRY_TURN      (8) // Inward turn from circle tangent (180/n)
-#define MODE1_STATE_CHORD_DRIVE     (9) // Closed-loop straight chord across circle
-#define MODE1_STATE_VERTEX_TURN     (10) // Pivot turn at circle perimeter (360/n)
-#define MODE1_STATE_COMPLETE        (11) // Finished all n sides, halt
+#define MODE1_STATE_TANGENT_VERIFY  (7) // 100% verified tangent lock before circle lap
+#define MODE1_STATE_CIRCLE_LAP1     (8) // Smooth line following for 360 deg
+#define MODE1_STATE_ENTRY_TURN      (9) // Inward turn from circle tangent (180/n)
+#define MODE1_STATE_CHORD_DRIVE     (10) // Closed-loop straight chord across circle
+#define MODE1_STATE_VERTEX_TURN     (11) // Pivot turn at circle perimeter (360/n)
+#define MODE1_STATE_COMPLETE        (12) // Finished all n sides, halt
 
 // Mode 3 Minimum Speed / Stiction Calibrator States
 #define MIN_SPD_STATE_IDLE          (0)

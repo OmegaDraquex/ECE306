@@ -315,6 +315,87 @@ void Run_Test_Mode_0_Diag(void)
     display_changed = TRUE;
 }
 
+//------------------------------------------------------------------------------
+// Function: Execute_Damped_Pivot_Turn
+// Description: Damped pulse pivot algorithm that progressively reduces the duty
+//              burst duration and increases rest deadtime as error shrinks,
+//              damping out overshoot swings like a damped pendulum.
+//              Always maintains 100% PWM during on-pulses to overcome stiction.
+// Inputs: heading_error (signed degrees), cw_sign (+1 or -1), sub_timer
+// Returns: TRUE if within tolerance (+/- 2 deg)
+//------------------------------------------------------------------------------
+static unsigned char Execute_Damped_Pivot_Turn(int heading_error, int cw_sign, unsigned int *timer)
+{
+    int abs_err = (heading_error < 0) ? -heading_error : heading_error;
+    unsigned int pulse_on_ticks;
+    unsigned int pulse_period_ticks;
+    unsigned int cycle_pos;
+
+    if (abs_err <= (int)TURNTABLE_TOLERANCE_DEG)
+    {
+        All_Motors_Off();
+        return TRUE;
+    }
+
+    if (abs_err > (int)TURNTABLE_DECEL_DEG)
+    {
+        // Far from target: continuous drive at cruise voltage
+        Set_DAC_Target(DAC_CRUISE_VALUE);
+        if ((heading_error * cw_sign) > 0)
+        {
+            Spin_Clockwise(PWM_FULL, PWM_FULL);
+        }
+        else
+        {
+            Spin_Counterclockwise(PWM_FULL, PWM_FULL);
+        }
+        return FALSE;
+    }
+
+    // Approaching target: select minimum motion DAC voltage rail
+    Set_DAC_Target(min_motion_dac_count);
+
+    // Calculate progressively decaying pulse duration based on remaining error
+    // abs_err 15..25 deg: on for 50ms, period 75ms (smooth controlled spin)
+    // abs_err 6..14 deg:  on for 35ms, period 80ms (smaller damped swing)
+    // abs_err 3..5 deg:   on for 20ms, period 90ms (micro-pulse gently settling into window)
+    if (abs_err >= 15)
+    {
+        pulse_on_ticks = 10;     // 50ms
+        pulse_period_ticks = 15; // 75ms
+    }
+    else if (abs_err >= 6)
+    {
+        pulse_on_ticks = 7;      // 35ms
+        pulse_period_ticks = 16; // 80ms
+    }
+    else
+    {
+        pulse_on_ticks = 4;      // 20ms
+        pulse_period_ticks = 18; // 90ms
+    }
+
+    cycle_pos = (*timer) % pulse_period_ticks;
+
+    if (cycle_pos < pulse_on_ticks)
+    {
+        if ((heading_error * cw_sign) > 0)
+        {
+            Spin_Clockwise(PWM_FULL, PWM_FULL);
+        }
+        else
+        {
+            Spin_Counterclockwise(PWM_FULL, PWM_FULL);
+        }
+    }
+    else
+    {
+        All_Motors_Off();
+    }
+
+    return FALSE;
+}
+
 //==============================================================================
 // MODE 1: IMU Smooth Circle & Inscribed Regular Polygon (Triangle, Square, Hex, Oct)
 //==============================================================================
@@ -629,10 +710,22 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 mode1_sub_timer = 0;
                 mode1_walk_cycle++;
 
-                if (((ADC_Left_Det >= thresh_black_left) && (ADC_Right_Det >= thresh_black_right)) ||
-                    (mode1_walk_cycle >= P7_MAX_WALK_CYCLES))
+                // Transition to dedicated Tangent Verification state
+                mode1_state = MODE1_STATE_TANGENT_VERIFY;
+                display_changed = TRUE;
+            }
+            break;
+
+        case MODE1_STATE_TANGENT_VERIFY:
+            // Ensure vehicle is 100% tangent: both detectors must see the black line
+            // simultaneously for at least 150ms dead-halt. If not, continue alternating steps.
+            All_Motors_Off();
+
+            if ((ADC_Left_Det >= thresh_black_left) && (ADC_Right_Det >= thresh_black_right))
+            {
+                if (mode1_sub_timer >= (P7_DEADTIME_TICKS + 25))
                 {
-                    // Locked on tangent! Sample baseline heading and begin 1 Full Lap
+                    // 100% Tangent Locked! Sample clean baseline heading
                     accumulated_heading_delta = 0;
                     if (bno055_present)
                     {
@@ -642,10 +735,31 @@ void Run_Test_Mode_1_IMU_Circle(void)
                     mode1_gentle_mod_toggle = 0;
                     Set_DAC_Target(DAC_CRUISE_VALUE);
                     mode1_state = MODE1_STATE_CIRCLE_LAP1;
+                    mode1_sub_timer = 0;
+                    display_changed = TRUE;
+                }
+            }
+            else
+            {
+                if (mode1_walk_cycle >= P7_MAX_WALK_CYCLES)
+                {
+                    // Maximum walk cycles reached; proceed to line following
+                    accumulated_heading_delta = 0;
+                    if (bno055_present)
+                    {
+                        last_sampled_heading = BNO055_Get_Heading_Degrees();
+                    }
+                    mode1_was_offline = FALSE;
+                    mode1_gentle_mod_toggle = 0;
+                    Set_DAC_Target(DAC_CRUISE_VALUE);
+                    mode1_state = MODE1_STATE_CIRCLE_LAP1;
+                    mode1_sub_timer = 0;
                     display_changed = TRUE;
                 }
                 else
                 {
+                    // Not fully aligned yet; execute next alternating step
+                    mode1_sub_timer = 0;
                     if (mode1_circle_dir == DIR_CW)
                     {
                         Set_Left_Motor_Forward(P7_STEP_SPEED_L);
@@ -778,7 +892,6 @@ void Run_Test_Mode_1_IMU_Circle(void)
             break;
 
         case MODE1_STATE_ENTRY_TURN:
-            // Wait 25ms deadtime after stopping on circle before engaging reverse wheel
             if (mode1_sub_timer < P7_DEADTIME_TICKS)
             {
                 All_Motors_Off();
@@ -793,7 +906,7 @@ void Run_Test_Mode_1_IMU_Circle(void)
             }
 
             error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
-            if ((error <= POLY_TURN_TOLERANCE_DEG && error >= -POLY_TURN_TOLERANCE_DEG) ||
+            if (Execute_Damped_Pivot_Turn(error, mode1_cw_heading_sign, &mode1_sub_timer) ||
                 (mode1_sub_timer >= TIME_3_SEC))
             {
                 All_Motors_Off();
@@ -803,26 +916,6 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 PID_Reset(&mode1_chord_pid);
                 display_changed = TRUE;
                 break;
-            }
-
-            // Use DAC creep/min motion rail when nearing target angle to eliminate overshooting
-            if (error <= 15 && error >= -15)
-            {
-                Set_DAC_Target(min_motion_dac_count);
-            }
-            else
-            {
-                Set_DAC_Target(DAC_CRUISE_VALUE);
-            }
-
-            // Bidirectional course-correcting pivot spin at full PWM
-            if ((error * mode1_cw_heading_sign) > 0)
-            {
-                Spin_Clockwise(PWM_FULL, PWM_FULL);
-            }
-            else
-            {
-                Spin_Counterclockwise(PWM_FULL, PWM_FULL);
             }
             break;
 
@@ -883,7 +976,6 @@ void Run_Test_Mode_1_IMU_Circle(void)
             break;
 
         case MODE1_STATE_VERTEX_TURN:
-            // Wait 25ms deadtime after chord stop before engaging reverse wheel
             if (mode1_sub_timer < P7_DEADTIME_TICKS)
             {
                 All_Motors_Off();
@@ -898,7 +990,7 @@ void Run_Test_Mode_1_IMU_Circle(void)
             }
 
             error = PID_Compute_Heading_Error(mode1_target_heading, current_heading);
-            if ((error <= POLY_TURN_TOLERANCE_DEG && error >= -POLY_TURN_TOLERANCE_DEG) ||
+            if (Execute_Damped_Pivot_Turn(error, mode1_cw_heading_sign, &mode1_sub_timer) ||
                 (mode1_sub_timer >= TIME_3_SEC))
             {
                 All_Motors_Off();
@@ -908,26 +1000,6 @@ void Run_Test_Mode_1_IMU_Circle(void)
                 PID_Reset(&mode1_chord_pid);
                 display_changed = TRUE;
                 break;
-            }
-
-            // Use DAC creep/min motion rail when nearing target angle to eliminate overshooting
-            if (error <= 15 && error >= -15)
-            {
-                Set_DAC_Target(min_motion_dac_count);
-            }
-            else
-            {
-                Set_DAC_Target(DAC_CRUISE_VALUE);
-            }
-
-            // Bidirectional course-correcting pivot spin at full PWM
-            if ((error * mode1_cw_heading_sign) > 0)
-            {
-                Spin_Clockwise(PWM_FULL, PWM_FULL);
-            }
-            else
-            {
-                Spin_Counterclockwise(PWM_FULL, PWM_FULL);
             }
             break;
 
@@ -1465,6 +1537,7 @@ void Run_Test_Mode_4_Turntable(void)
     int current_h;
     int delta;
     int heading_error;
+    unsigned char in_window;
 
     if (elapsed == 0)
     {
@@ -1498,25 +1571,6 @@ void Run_Test_Mode_4_Turntable(void)
         return;
     }
 
-    // Compute error to exact absolute target angle
-    heading_error = PID_Compute_Heading_Error(turntable_target_absolute, current_h);
-
-    // Target locked within tolerance window (+/- 2 deg)
-    if (heading_error <= (int)TURNTABLE_TOLERANCE_DEG && heading_error >= -(int)TURNTABLE_TOLERANCE_DEG)
-    {
-        All_Motors_Off();
-        turntable_settle_timer += elapsed;
-        if (turntable_settle_timer >= TURNTABLE_SETTLE_TICKS || test_timer >= TIME_5_SEC)
-        {
-            Stop_Active_Test_Mode();
-            return;
-        }
-        return;
-    }
-
-    // Out of tolerance window: reset settle timer and course-correct
-    turntable_settle_timer = 0;
-
     // Maximum safe timeout reached
     if (test_timer >= TIME_5_SEC)
     {
@@ -1525,26 +1579,24 @@ void Run_Test_Mode_4_Turntable(void)
         return;
     }
 
-    // Speed control via analog DAC rail: creep/min motion when nearing target
-    if (heading_error <= (int)TURNTABLE_DECEL_DEG && heading_error >= -(int)TURNTABLE_DECEL_DEG)
-    {
-        Set_DAC_Target(min_motion_dac_count);
-    }
-    else
-    {
-        Set_DAC_Target(DAC_CRUISE_VALUE);
-    }
+    // Compute error to exact absolute target angle
+    heading_error = PID_Compute_Heading_Error(turntable_target_absolute, current_h);
 
-    // Bidirectional course correction:
-    // If heading_error > 0, target is clockwise -> Spin_Clockwise
-    // If heading_error < 0 (overshot), target is counterclockwise -> Spin_Counterclockwise
-    if (heading_error > 0)
+    // Execute damped pendulum pivot turn
+    in_window = Execute_Damped_Pivot_Turn(heading_error, 1, &test_timer);
+
+    if (in_window)
     {
-        Spin_Clockwise(PWM_FULL, PWM_FULL);
+        turntable_settle_timer += elapsed;
+        if (turntable_settle_timer >= TURNTABLE_SETTLE_TICKS)
+        {
+            Stop_Active_Test_Mode();
+            return;
+        }
     }
     else
     {
-        Spin_Counterclockwise(PWM_FULL, PWM_FULL);
+        turntable_settle_timer = 0;
     }
 }
 
@@ -1776,6 +1828,9 @@ void Test_Modes_Process_Display(void)
                     case MODE1_STATE_STEP_OUTER:
                     case MODE1_STATE_STEP_INNER:
                         strcpy(display_line[LINE_2], "ALIGN LINE");
+                        break;
+                    case MODE1_STATE_TANGENT_VERIFY:
+                        strcpy(display_line[LINE_2], "LOCK TANGN");
                         break;
                     case MODE1_STATE_CIRCLE_LAP1:
                         strcpy(display_line[LINE_2], "LAP 1:CIRC");
