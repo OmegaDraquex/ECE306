@@ -33,9 +33,11 @@ unsigned int trim_med_val = 10;
 char trim_med_side = 'R';
 unsigned int trim_high_val = 15;
 char trim_high_side = 'R';
-unsigned int volt_cal_state = VOLT_CAL_PROMPT_DISCONNECT;
-unsigned int reported_min_dac_macro = DAC_INIT_VALUE;
-unsigned int reported_max_dac_macro = DAC_TARGET_6V;
+unsigned int min_spd_cal_state = MIN_SPD_STATE_IDLE;
+unsigned int min_motion_dac_count = 1850;
+unsigned int min_cal_current_dac = MIN_SPD_START_DAC;
+unsigned int min_cal_step_timer = 0;
+static int min_cal_start_heading = 0;
 
 // Mode 1 Inscribed Polygon variables
 unsigned int mode1_shape_idx = INSCRIBED_SHAPE_TRIANGLE;
@@ -220,6 +222,7 @@ void Stop_Active_Test_Mode(void)
     Set_DAC_Target(DAC_BRAKE_VALUE);
     Emitter_Off();
     test_mode_running = FALSE;
+    min_spd_cal_state = MIN_SPD_STATE_IDLE;
     display_changed = TRUE;
 }
 
@@ -889,7 +892,15 @@ void Start_Test_Mode_2_Straight(void)
     switch (straight_calib_speed_idx)
     {
         case STRAIGHT_SPEED_LOW:
-            Set_DAC_Target(1900); // ~4.2V low speed
+            // Low speed calibrated from stiction floor with ~0.1V safety headroom
+            if (min_motion_dac_count >= (DAC_TARGET_6V + 35))
+            {
+                Set_DAC_Target(min_motion_dac_count - 35);
+            }
+            else
+            {
+                Set_DAC_Target(min_motion_dac_count);
+            }
             mode2_target_duration = STRAIGHT_TIME_SLOW_TICKS; // 12.0s
             mode2_sample_interval = STRAIGHT_SAMP_SLOW_TICKS; // 600ms
             mode2_current_trim = (trim_low_side == 'R') ? (int)trim_low_val : -(int)trim_low_val;
@@ -1055,22 +1066,169 @@ void Run_Test_Mode_2_Straight(void)
         display_changed = TRUE;
     }
 }
+//------------------------------------------------------------------------------
+// Function: Format_DAC_Voltage
+// Description: Computes approximate LT1935 SAC3 rail voltage from 12-bit DAC count
+//              and formats as "VOLT:~x.xV" on 10 characters.
+//              Formula: 2725 counts -> 2.0V, 1200 counts -> 6.2V
+//              tenths = 20 + ((2725 - dac) * 42) / 1525;
+//------------------------------------------------------------------------------
+static void Format_DAC_Voltage(char *buffer, unsigned int dac)
+{
+    unsigned int tenths;
+    if (dac >= 2725)
+    {
+        tenths = 20;
+    }
+    else if (dac <= 1200)
+    {
+        tenths = 62;
+    }
+    else
+    {
+        tenths = 20 + (unsigned int)(((unsigned long)(2725 - dac) * 42UL) / 1525UL);
+    }
+
+    buffer[0] = 'V';
+    buffer[1] = 'O';
+    buffer[2] = 'L';
+    buffer[3] = 'T';
+    buffer[4] = ':';
+    buffer[5] = '~';
+    buffer[6] = (char)('0' + (tenths / 10));
+    buffer[7] = '.';
+    buffer[8] = (char)('0' + (tenths % 10));
+    buffer[9] = 'V';
+    buffer[10] = '\0';
+}
+
 //==============================================================================
-// MODE 3: Safe Bench Min/Max Motor Voltage Macro Calibrator
+// MODE 3: Live Minimum Motor Motion Speed & Stiction Calibrator
 //==============================================================================
 void Start_Test_Mode_3_Voltage(void)
 {
     All_Motors_Off();
     Emitter_Off();
-    volt_cal_state = VOLT_CAL_PROMPT_DISCONNECT;
-    Set_DAC_Target(DAC_BRAKE_VALUE);
+    min_spd_cal_state = MIN_SPD_STATE_RAMPING;
+    min_cal_current_dac = MIN_SPD_START_DAC;
+    min_cal_step_timer = 0;
+    test_timer = 0;
+    mode_last_ticks = time_ticks_5ms;
+
+    P2OUT |= DAC_ENB;
+    Set_DAC_Target(min_cal_current_dac);
+
+    if (bno055_present)
+    {
+        min_cal_start_heading = BNO055_Get_Heading_Degrees();
+    }
+    else
+    {
+        min_cal_start_heading = 0;
+    }
+
+    Move_Forward(PWM_FULL, PWM_FULL);
     display_changed = TRUE;
 }
 
 void Run_Test_Mode_3_Voltage(void)
 {
-    // Mode 3 is driven step-by-step via SW1 presses in switch_control()
-    P2OUT |= DAC_ENB; // Keep LT1935 rail active for DMM / oscilloscope measurement
+    unsigned int current_ticks = time_ticks_5ms;
+    unsigned int elapsed = current_ticks - mode_last_ticks;
+    int cur_h;
+    int delta_h;
+    int yaw;
+    unsigned char motion_detected = FALSE;
+
+    if (elapsed == 0)
+    {
+        return;
+    }
+    mode_last_ticks = current_ticks;
+    test_timer += elapsed;
+    min_cal_step_timer += elapsed;
+
+    P2OUT |= DAC_ENB;
+
+    switch (min_spd_cal_state)
+    {
+        case MIN_SPD_STATE_RAMPING:
+            // Check IMU motion every sample
+            if (bno055_present)
+            {
+                cur_h = BNO055_Get_Heading_Degrees();
+                delta_h = cur_h - min_cal_start_heading;
+                if (delta_h < -180)
+                {
+                    delta_h += 360;
+                }
+                else if (delta_h > 180)
+                {
+                    delta_h -= 360;
+                }
+                if (delta_h < 0)
+                {
+                    delta_h = -delta_h;
+                }
+
+                yaw = BNO055_Get_Yaw_Rate();
+                if (yaw < 0)
+                {
+                    yaw = -yaw;
+                }
+
+                if ((delta_h >= MIN_SPD_MOTION_DEG) || (yaw >= MIN_SPD_MOTION_DPS))
+                {
+                    motion_detected = TRUE;
+                }
+            }
+
+            if (motion_detected)
+            {
+                All_Motors_Off();
+                min_motion_dac_count = min_cal_current_dac;
+                min_spd_cal_state = MIN_SPD_STATE_FOUND;
+                display_changed = TRUE;
+                break;
+            }
+
+            // Every 250ms, step DAC count down (voltage up)
+            if (min_cal_step_timer >= MIN_SPD_SAMPLE_TICKS)
+            {
+                min_cal_step_timer = 0;
+
+                if (min_cal_current_dac > (DAC_TARGET_6V + MIN_SPD_RAMP_STEP))
+                {
+                    min_cal_current_dac -= MIN_SPD_RAMP_STEP;
+                    Set_DAC_Target(min_cal_current_dac);
+                }
+                else
+                {
+                    // Reached 6.2V upper limit
+                    All_Motors_Off();
+                    min_motion_dac_count = min_cal_current_dac;
+                    min_spd_cal_state = MIN_SPD_STATE_FOUND;
+                }
+                display_changed = TRUE;
+            }
+            break;
+
+        case MIN_SPD_STATE_TESTING_PULSE:
+            if (min_cal_step_timer >= MIN_SPD_PULSE_TICKS)
+            {
+                All_Motors_Off();
+                min_spd_cal_state = MIN_SPD_STATE_FOUND;
+                display_changed = TRUE;
+            }
+            break;
+
+        case MIN_SPD_STATE_FOUND:
+        case MIN_SPD_STATE_SAVED:
+        case MIN_SPD_STATE_IDLE:
+        default:
+            All_Motors_Off();
+            break;
+    }
 }
 
 //==============================================================================
@@ -1115,7 +1273,7 @@ void Start_Test_Mode_4_Turntable(void)
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
 
-    Spin_Clockwise(TURNTABLE_MAX_PWM, TURNTABLE_MAX_PWM);
+    Spin_Clockwise(PWM_FULL, PWM_FULL);
     display_changed = TRUE;
 }
 
@@ -1126,7 +1284,6 @@ void Run_Test_Mode_4_Turntable(void)
     int current_h;
     int delta;
     long remaining;
-    long spin_speed;
 
     if (elapsed == 0)
     {
@@ -1172,6 +1329,7 @@ void Run_Test_Mode_4_Turntable(void)
     // Safety timeout: If after 1.0 second no movement is measured at all, stop cleanly
     if ((test_timer >= TIME_1_SEC) && (turntable_accum_deg < 5))
     {
+        All_Motors_Off();
         Stop_Active_Test_Mode();
         return;
     }
@@ -1179,22 +1337,22 @@ void Run_Test_Mode_4_Turntable(void)
     // Target reached or safe maximum timeout reached
     if ((remaining <= TURNTABLE_TOLERANCE_DEG) || (test_timer >= TIME_5_SEC))
     {
+        All_Motors_Off();
         Stop_Active_Test_Mode();
         return;
     }
 
-    // Smooth proportional deceleration as vehicle approaches the exact target angle
-    spin_speed = remaining * 12;
-    if (spin_speed > TURNTABLE_MAX_PWM)
+    // Speed control is governed strictly by analog DAC rail; PWM is always PWM_FULL (100%)
+    if (remaining <= TURNTABLE_DECEL_DEG)
     {
-        spin_speed = TURNTABLE_MAX_PWM;
+        Set_DAC_Target(min_motion_dac_count);
     }
-    else if (spin_speed < TURNTABLE_MIN_PWM)
+    else
     {
-        spin_speed = TURNTABLE_MIN_PWM; // Keep minimum torque to complete turn
+        Set_DAC_Target(DAC_CRUISE_VALUE);
     }
 
-    Spin_Clockwise((unsigned int)spin_speed, (unsigned int)spin_speed);
+    Spin_Clockwise(PWM_FULL, PWM_FULL);
 }
 
 //==============================================================================
@@ -1217,9 +1375,8 @@ void Start_Test_Mode_5_Figure8(void)
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
 
-    // Phase 1: Clockwise turn (Left fast, Right half)
-    Set_Left_Motor_Forward(PWM_DRIVE_LEFT);
-    Set_Right_Motor_Forward(PWM_DRIVE_RIGHT >> 1);
+    // Phase 1: Clockwise pivot turn (Left 100%, Right OFF - PWM strictly binary/trim)
+    Pivot_Right(PWM_DRIVE_LEFT);
     display_changed = TRUE;
 }
 
@@ -1280,9 +1437,8 @@ void Run_Test_Mode_5_Figure8(void)
             {
                 figure8_state = FIG8_CCW_CIRCLE;
                 fig8_phase_timer = 0;
-                // Reverse turning bias: Left half, Right fast
-                Set_Left_Motor_Forward(PWM_DRIVE_LEFT >> 1);
-                Set_Right_Motor_Forward(PWM_DRIVE_RIGHT);
+                // Reverse turning bias: Left OFF, Right 100% pivot
+                Pivot_Left(PWM_DRIVE_RIGHT);
             }
             break;
 
@@ -1564,63 +1720,65 @@ void Test_Modes_Process_Display(void)
             break;
 
         case TEST_MODE_VOLTAGE_CALIB:
-            switch (volt_cal_state)
+            switch (min_spd_cal_state)
             {
-                case VOLT_CAL_PROMPT_DISCONNECT:
-                    strcpy(display_line[LINE_1], "MODE 3:VLT");
-                    strcpy(display_line[LINE_2], "UNPLUG MTR");
-                    strcpy(display_line[LINE_3], "JMP-L/R   ");
-                    strcpy(display_line[LINE_4], "SW1: NEXT ");
+                case MIN_SPD_STATE_IDLE:
+                    strcpy(display_line[LINE_1], "MODE 3:MIN");
+                    strcpy(display_line[LINE_2], "MIN SPD CAL");
+                    strcpy(display_line[LINE_3], "SW2: TEST ");
+                    strcpy(display_line[LINE_4], "SW1: START");
                     break;
 
-                case VOLT_CAL_MEASURING_MIN:
-                    strcpy(display_line[LINE_1], "MIN VOLT  ");
+                case MIN_SPD_STATE_RAMPING:
+                    strcpy(display_line[LINE_1], "RAMPING V ");
                     display_line[LINE_2][0] = 'D';
                     display_line[LINE_2][1] = 'A';
                     display_line[LINE_2][2] = 'C';
                     display_line[LINE_2][3] = ':';
-                    Format_4Digits_At(display_line[LINE_2], 4, DAC_data);
-                    display_line[LINE_2][8] = ' ';
+                    display_line[LINE_2][4] = ' ';
+                    Format_4Digits_At(display_line[LINE_2], 5, min_cal_current_dac);
                     display_line[LINE_2][9] = ' ';
                     display_line[LINE_2][10] = '\0';
-                    strcpy(display_line[LINE_3], "MEAS TP1/5");
-                    strcpy(display_line[LINE_4], "SW1: SET  ");
+
+                    Format_DAC_Voltage(display_line[LINE_3], min_cal_current_dac);
+                    strcpy(display_line[LINE_4], "SW1: LATCH");
                     break;
 
-                case VOLT_CAL_MEASURING_MAX:
-                    strcpy(display_line[LINE_1], "MAX VOLT  ");
+                case MIN_SPD_STATE_TESTING_PULSE:
+                    strcpy(display_line[LINE_1], "TEST PULSE");
                     display_line[LINE_2][0] = 'D';
                     display_line[LINE_2][1] = 'A';
                     display_line[LINE_2][2] = 'C';
                     display_line[LINE_2][3] = ':';
-                    Format_4Digits_At(display_line[LINE_2], 4, DAC_data);
-                    display_line[LINE_2][8] = ' ';
+                    display_line[LINE_2][4] = ' ';
+                    Format_4Digits_At(display_line[LINE_2], 5, min_motion_dac_count);
                     display_line[LINE_2][9] = ' ';
                     display_line[LINE_2][10] = '\0';
-                    strcpy(display_line[LINE_3], "MAX <= 6.5");
-                    strcpy(display_line[LINE_4], "SW1: SET  ");
+
+                    Format_DAC_Voltage(display_line[LINE_3], min_motion_dac_count);
+                    strcpy(display_line[LINE_4], "RUNNING...");
                     break;
 
-                case VOLT_CAL_REPORT_MACROS:
+                case MIN_SPD_STATE_FOUND:
+                    strcpy(display_line[LINE_1], "MIN MOV OK");
+                    display_line[LINE_2][0] = 'D';
+                    display_line[LINE_2][1] = 'A';
+                    display_line[LINE_2][2] = 'C';
+                    display_line[LINE_2][3] = ':';
+                    display_line[LINE_2][4] = ' ';
+                    Format_4Digits_At(display_line[LINE_2], 5, min_motion_dac_count);
+                    display_line[LINE_2][9] = ' ';
+                    display_line[LINE_2][10] = '\0';
+
+                    Format_DAC_Voltage(display_line[LINE_3], min_motion_dac_count);
+                    strcpy(display_line[LINE_4], "SW1:SAVE S2");
+                    break;
+
+                case MIN_SPD_STATE_SAVED:
                 default:
-                    strcpy(display_line[LINE_1], "MACRO REPT");
-                    display_line[LINE_2][0] = 'L';
-                    display_line[LINE_2][1] = 'O';
-                    display_line[LINE_2][2] = ':';
-                    Format_4Digits_At(display_line[LINE_2], 3, reported_min_dac_macro);
-                    display_line[LINE_2][7] = ' ';
-                    display_line[LINE_2][8] = ' ';
-                    display_line[LINE_2][9] = ' ';
-                    display_line[LINE_2][10] = '\0';
-
-                    display_line[LINE_3][0] = 'H';
-                    display_line[LINE_3][1] = 'I';
-                    display_line[LINE_3][2] = ':';
-                    Format_4Digits_At(display_line[LINE_3], 3, reported_max_dac_macro);
-                    display_line[LINE_3][7] = ' ';
-                    display_line[LINE_3][8] = ' ';
-                    display_line[LINE_3][9] = ' ';
-                    display_line[LINE_3][10] = '\0';
+                    strcpy(display_line[LINE_1], "SAVED OK! ");
+                    strcpy(display_line[LINE_2], "LOW SPEED ");
+                    strcpy(display_line[LINE_3], "UPDATED   ");
                     strcpy(display_line[LINE_4], "SW1: DONE ");
                     break;
             }

@@ -4,7 +4,7 @@
 //              Thumbwheel-selectable test modes:
 //              Mode 1: IMU-Aided Smooth Circle & Lap Direction Tracking
 //              Mode 2: Straight-Line Multi-Speed Calibrator
-//              Mode 3: Min/Max Speed & Motor Voltage Macro Calibrator (Safe Bench)
+//              Mode 3: Live Minimum Motion Speed & Stiction Calibrator
 //              Mode 4: Original Project 7 IR Circle Navigation Run
 //
 // Author: Anthony Bianchi
@@ -21,7 +21,7 @@
 #define TEST_MODE_IMU_DIAG          (0) // Mode 0: Live IMU Telemetry Diagnostic (Heading, Yaw, Calib)
 #define TEST_MODE_CIRCLE_IMU        (1) // Mode 1: IMU Smooth Circle & Laps
 #define TEST_MODE_STRAIGHT_CALIB    (2) // Mode 2: Multi-Speed Straight Calibrator
-#define TEST_MODE_VOLTAGE_CALIB     (3) // Mode 3: Min/Max Voltage Macro Calibrator
+#define TEST_MODE_VOLTAGE_CALIB     (3) // Mode 3: Minimum Speed & Stiction Calibrator
 #define TEST_MODE_TURNTABLE         (4) // Mode 4: Precision Angle Turntable (90/180/360)
 #define TEST_MODE_FIGURE8           (5) // Mode 5: Autonomous Closed-Loop Figure-8
 #define TEST_MODE_PROJ7_ORIGINAL    (6) // Mode 6: Original Project 7 IR Circle Run
@@ -66,11 +66,12 @@
 #define MODE1_STATE_VERTEX_TURN     (10) // Pivot turn at circle perimeter (360/n)
 #define MODE1_STATE_COMPLETE        (11) // Finished all n sides, halt
 
-// Mode 3 Safe Voltage Calibrator States
-#define VOLT_CAL_PROMPT_DISCONNECT  (0)
-#define VOLT_CAL_MEASURING_MIN      (1)
-#define VOLT_CAL_MEASURING_MAX      (2)
-#define VOLT_CAL_REPORT_MACROS      (3)
+// Mode 3 Minimum Speed / Stiction Calibrator States
+#define MIN_SPD_STATE_IDLE          (0)
+#define MIN_SPD_STATE_RAMPING       (1)
+#define MIN_SPD_STATE_FOUND         (2)
+#define MIN_SPD_STATE_TESTING_PULSE (3)
+#define MIN_SPD_STATE_SAVED         (4)
 
 // Mode 4 Turntable Target Angle Indices
 #define TURNTABLE_IDX_90            (0)
@@ -121,9 +122,10 @@ extern unsigned int trim_med_val;
 extern char trim_med_side;
 extern unsigned int trim_high_val;
 extern char trim_high_side;
-extern unsigned int volt_cal_state;
-extern unsigned int reported_min_dac_macro;
-extern unsigned int reported_max_dac_macro;
+extern unsigned int min_spd_cal_state;
+extern unsigned int min_motion_dac_count;
+extern unsigned int min_cal_current_dac;
+extern unsigned int min_cal_step_timer;
 extern unsigned int turntable_angle_idx;
 extern unsigned int turntable_target_deg;
 extern unsigned int figure8_state;

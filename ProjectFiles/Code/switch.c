@@ -67,37 +67,26 @@ void switch_control(void)
 
         if (test_mode_running)
         {
-            // If in Mode 3 (Voltage Calibrator), SW1 advances through calibration states
+            // If in Mode 3 (Stiction / Min Speed Calibrator), SW1 latches or saves
             if (current_test_mode == TEST_MODE_VOLTAGE_CALIB)
             {
-                switch (volt_cal_state)
+                switch (min_spd_cal_state)
                 {
-                    case VOLT_CAL_PROMPT_DISCONNECT:
-                        // Move to Min Voltage test: set initial soft-start DAC count
-                        Set_DAC_Target(DAC_CREEP_VALUE);
-                        volt_cal_state = VOLT_CAL_MEASURING_MIN;
+                    case MIN_SPD_STATE_RAMPING:
+                        // User manually flagged motion!
+                        All_Motors_Off();
+                        min_motion_dac_count = min_cal_current_dac;
+                        min_spd_cal_state = MIN_SPD_STATE_FOUND;
                         break;
 
-                    case VOLT_CAL_MEASURING_MIN:
-                        // Latch measured min voltage DAC count
-                        reported_min_dac_macro = DAC_data;
-                        // Move to Max Voltage test
-                        Set_DAC_Target(DAC_TARGET_6V);
-                        volt_cal_state = VOLT_CAL_MEASURING_MAX;
+                    case MIN_SPD_STATE_FOUND:
+                        // Save calibrated minimum motion speed
+                        min_spd_cal_state = MIN_SPD_STATE_SAVED;
                         break;
 
-                    case VOLT_CAL_MEASURING_MAX:
-                        // Latch measured max voltage DAC count
-                        reported_max_dac_macro = DAC_data;
-                        // Reset DAC to safe brake voltage
-                        Set_DAC_Target(DAC_BRAKE_VALUE);
-                        volt_cal_state = VOLT_CAL_REPORT_MACROS;
-                        break;
-
-                    case VOLT_CAL_REPORT_MACROS:
+                    case MIN_SPD_STATE_SAVED:
                     default:
                         Stop_Active_Test_Mode();
-                        volt_cal_state = VOLT_CAL_PROMPT_DISCONNECT;
                         break;
                 }
                 display_changed = TRUE;
@@ -125,6 +114,20 @@ void switch_control(void)
 
         if (test_mode_running)
         {
+            if (current_test_mode == TEST_MODE_VOLTAGE_CALIB)
+            {
+                if (min_spd_cal_state == MIN_SPD_STATE_FOUND)
+                {
+                    // Trigger a 1.0s verification pulse at this exact DAC count
+                    min_spd_cal_state = MIN_SPD_STATE_TESTING_PULSE;
+                    min_cal_step_timer = 0;
+                    Set_DAC_Target(min_motion_dac_count);
+                    Move_Forward(PWM_FULL, PWM_FULL);
+                    display_changed = TRUE;
+                    return;
+                }
+            }
+
             // Emergency Stop if vehicle is in motion
             Stop_Active_Test_Mode();
             Stop_Project_7();
@@ -145,6 +148,16 @@ void switch_control(void)
                 {
                     straight_calib_speed_idx = STRAIGHT_SPEED_LOW;
                 }
+            }
+            else if (mode == TEST_MODE_VOLTAGE_CALIB)
+            {
+                // In Mode 3, SW2 from idle triggers a 1.0s verification test pulse
+                test_mode_running = TRUE;
+                min_spd_cal_state = MIN_SPD_STATE_TESTING_PULSE;
+                min_cal_step_timer = 0;
+                P2OUT |= DAC_ENB;
+                Set_DAC_Target(min_motion_dac_count);
+                Move_Forward(PWM_FULL, PWM_FULL);
             }
             else if (mode == TEST_MODE_TURNTABLE)
             {

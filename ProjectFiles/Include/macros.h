@@ -145,9 +145,17 @@
 #define TURNTABLE_90_DEG       (90)
 #define TURNTABLE_180_DEG      (180)
 #define TURNTABLE_360_DEG      (360)
-#define TURNTABLE_MIN_PWM      (300)
 #define TURNTABLE_MAX_PWM      (1000)
+#define TURNTABLE_DECEL_DEG    (25)    // Angle delta to decelerate DAC rail
 #define TURNTABLE_TOLERANCE_DEG (2)
+
+// Mode 3: Minimum Speed / Stiction Calibration
+#define MIN_SPD_START_DAC      (2500)  // Starting DAC count (~3.0V, stationary)
+#define MIN_SPD_RAMP_STEP      (25)    // DAC count step per interval (~0.08V)
+#define MIN_SPD_SAMPLE_TICKS   (50)    // 50 * 5ms = 250ms per voltage step
+#define MIN_SPD_PULSE_TICKS    (200)   // 200 * 5ms = 1.0s verification pulse
+#define MIN_SPD_MOTION_DEG     (2)     // IMU heading delta threshold to detect movement
+#define MIN_SPD_MOTION_DPS     (4)     // IMU yaw rate threshold to detect movement
 
 #define FIG8_CW_CIRCLE         (0)
 #define FIG8_CROSSOVER         (1)
