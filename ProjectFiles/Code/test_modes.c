@@ -27,11 +27,11 @@ unsigned char current_test_mode = TEST_MODE_CIRCLE_IMU;
 unsigned char test_mode_running = FALSE;
 
 unsigned int straight_calib_speed_idx = STRAIGHT_SPEED_LOW;
-unsigned int trim_low_val = 0;
+unsigned int trim_low_val = 39;
 char trim_low_side = 'R';
-unsigned int trim_med_val = 10;
+unsigned int trim_med_val = 49;
 char trim_med_side = 'R';
-unsigned int trim_high_val = 15;
+unsigned int trim_high_val = 53;
 char trim_high_side = 'R';
 unsigned int min_spd_cal_state = MIN_SPD_STATE_IDLE;
 unsigned int min_motion_dac_count = 1800; // Both motors reliably turn at 1800
@@ -74,6 +74,9 @@ static int turntable_last_heading = 0;
 
 // Mode 5 Figure-8 variables
 unsigned int figure8_state = FIG8_CW_CIRCLE;
+unsigned int showcase_stage = SHOWCASE_STAGE_DELAY;
+static unsigned int showcase_sub_timer = 0;
+static int showcase_target_heading = 0;
 static long fig8_accum_deg = 0;
 static int fig8_last_heading = 0;
 static unsigned int fig8_phase_timer = 0;
@@ -129,7 +132,7 @@ unsigned char Get_Selected_Test_Mode(void)
     }
     else
     {
-        return TEST_MODE_PROJ7_ORIGINAL;
+        return TEST_MODE_AGILITY_SHOWCASE;
     }
 }
 
@@ -165,9 +168,9 @@ static void Dispatch_Active_Test_Mode_Start(void)
             Start_Test_Mode_5_Figure8();
             break;
 
-        case TEST_MODE_PROJ7_ORIGINAL:
+        case TEST_MODE_AGILITY_SHOWCASE:
         default:
-            Start_Project_7();
+            Start_Test_Mode_6_Showcase();
             break;
     }
 }
@@ -260,9 +263,9 @@ void Run_Selected_Test_Mode(void)
             Run_Test_Mode_5_Figure8();
             break;
 
-        case TEST_MODE_PROJ7_ORIGINAL:
+        case TEST_MODE_AGILITY_SHOWCASE:
         default:
-            Run_Project_7();
+            Run_Test_Mode_6_Showcase();
             break;
     }
 }
@@ -1571,11 +1574,20 @@ void Run_Test_Mode_4_Turntable(void)
         return;
     }
 
-    // Maximum safe timeout reached
-    if (test_timer >= TIME_5_SEC)
+    // Maximum safe timeout (allow 7s for full 360 degree revolution)
+    if (test_timer >= (turntable_target_deg >= 360 ? (TIME_5_SEC + TIME_2_SEC) : TIME_5_SEC))
     {
         All_Motors_Off();
         Stop_Active_Test_Mode();
+        return;
+    }
+
+    // For 360 turn: do not trigger terminal window until at least 340 deg have been accumulated!
+    if ((turntable_target_deg >= 360) && (turntable_accum_deg < 340))
+    {
+        // Continuous full-PWM spin at cruise voltage
+        Set_DAC_Target(DAC_CRUISE_VALUE);
+        Spin_Clockwise(PWM_FULL, PWM_FULL);
         return;
     }
 
@@ -1602,6 +1614,10 @@ void Run_Test_Mode_4_Turntable(void)
 
 //==============================================================================
 // MODE 5: Autonomous Closed-Loop Figure-8 Routine
+// Drives true differential sweeping curves:
+// - Outer wheel driven at 100% PWM
+// - Inner wheel pulsed at 100% PWM (33% duty pacing) to create sweeping circle
+// - Straight crossover chord connecting the two circles
 //==============================================================================
 void Start_Test_Mode_5_Figure8(void)
 {
@@ -1620,8 +1636,6 @@ void Start_Test_Mode_5_Figure8(void)
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
 
-    // Phase 1: Clockwise pivot turn (Left 100%, Right OFF - PWM strictly binary/trim)
-    Pivot_Right(PWM_DRIVE_LEFT);
     display_changed = TRUE;
 }
 
@@ -1631,6 +1645,7 @@ void Run_Test_Mode_5_Figure8(void)
     unsigned int elapsed = current_ticks - mode_last_ticks;
     int current_h;
     int delta;
+    unsigned int cycle_pos;
 
     if (elapsed == 0)
     {
@@ -1642,8 +1657,7 @@ void Run_Test_Mode_5_Figure8(void)
 
     if (!bno055_present)
     {
-        // Safe timeout fallback
-        if (test_timer >= TIME_5_SEC)
+        if (test_timer >= (TIME_5_SEC + TIME_5_SEC))
         {
             Stop_Active_Test_Mode();
         }
@@ -1666,38 +1680,210 @@ void Run_Test_Mode_5_Figure8(void)
     switch (figure8_state)
     {
         case FIG8_CW_CIRCLE:
-            // First loop: Clockwise 360 degrees
+            // First loop: Clockwise sweeping circle (360 degrees)
+            // Left (outer) wheel runs continuous; Right (inner) wheel pulses to trace sweeping arc
+            cycle_pos = test_timer % FIG8_INNER_PULSE_PER;
+            Set_Left_Motor_Forward(PWM_DRIVE_LEFT);
+            if (cycle_pos < FIG8_INNER_PULSE_ON)
+            {
+                Set_Right_Motor_Forward(PWM_DRIVE_RIGHT);
+            }
+            else
+            {
+                Set_Right_Motor_Forward(WHEEL_OFF);
+            }
+
             if (fig8_accum_deg >= 360 || fig8_accum_deg <= -360)
             {
                 figure8_state = FIG8_CROSSOVER;
                 fig8_phase_timer = 0;
                 Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+                display_changed = TRUE;
             }
             break;
 
         case FIG8_CROSSOVER:
-            // Straight crossover transition between circles
+            // Straight crossover chord transition between circles
             Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
             if (fig8_phase_timer >= FIG8_CROSSOVER_TICKS)
             {
                 figure8_state = FIG8_CCW_CIRCLE;
                 fig8_phase_timer = 0;
-                // Reverse turning bias: Left OFF, Right 100% pivot
-                Pivot_Left(PWM_DRIVE_RIGHT);
+                display_changed = TRUE;
             }
             break;
 
         case FIG8_CCW_CIRCLE:
-            // Second loop: Counter-Clockwise 360 degrees (accumulated back to 0)
+            // Second loop: Counter-Clockwise sweeping circle (accumulated delta returns to 0)
+            // Right (outer) wheel runs continuous; Left (inner) wheel pulses to trace sweeping arc
+            cycle_pos = test_timer % FIG8_INNER_PULSE_PER;
+            Set_Right_Motor_Forward(PWM_DRIVE_RIGHT);
+            if (cycle_pos < FIG8_INNER_PULSE_ON)
+            {
+                Set_Left_Motor_Forward(PWM_DRIVE_LEFT);
+            }
+            else
+            {
+                Set_Left_Motor_Forward(WHEEL_OFF);
+            }
+
             if (fig8_accum_deg <= 0)
             {
+                All_Motors_Off();
                 figure8_state = FIG8_COMPLETE;
                 Stop_Active_Test_Mode();
+                display_changed = TRUE;
             }
             break;
 
         case FIG8_COMPLETE:
         default:
+            All_Motors_Off();
+            Stop_Active_Test_Mode();
+            break;
+    }
+}
+
+//==============================================================================
+// MODE 6: Precision Closed-Loop Agility & Stunt Showcase
+// Showcases full multi-sensor, multi-voltage capabilities:
+// 1. High-Speed Straight Sprint (using calibrated High Trim R53 at 6V)
+// 2. High-Torque Damped 180 Snap Turnaround
+// 3. Return Sprint
+// 4. Closed-Loop Slalom S-Curve (+/-60 deg dynamic yaw heading sweep)
+// 5. 360 Victory Pirouette with LED Celebration
+//==============================================================================
+void Start_Test_Mode_6_Showcase(void)
+{
+    All_Motors_Off();
+    Emitter_Off();
+    P2OUT |= DAC_ENB;
+    Set_DAC_Target(DAC_TARGET_6V); // Fast sprint voltage
+
+    if (bno055_present)
+    {
+        showcase_target_heading = BNO055_Get_Heading_Degrees();
+    }
+    else
+    {
+        showcase_target_heading = 0;
+    }
+
+    showcase_stage = SHOWCASE_STAGE_SPRINT;
+    showcase_sub_timer = 0;
+    test_timer = 0;
+    mode_last_ticks = time_ticks_5ms;
+
+    display_changed = TRUE;
+}
+
+void Run_Test_Mode_6_Showcase(void)
+{
+    unsigned int current_ticks = time_ticks_5ms;
+    unsigned int elapsed = current_ticks - mode_last_ticks;
+    int current_h;
+    int error;
+
+    if (elapsed == 0)
+    {
+        return;
+    }
+    mode_last_ticks = current_ticks;
+    test_timer += elapsed;
+    showcase_sub_timer += elapsed;
+
+    current_h = bno055_present ? BNO055_Get_Heading_Degrees() : 0;
+
+    switch (showcase_stage)
+    {
+        case SHOWCASE_STAGE_SPRINT:
+            // Stage 1: Fast straight sprint for 1.2 seconds at 6.2V using calibrated High Trim (R53)
+            Set_DAC_Target(DAC_TARGET_6V);
+            Move_Forward(PWM_FULL, PWM_FULL - trim_high_val);
+
+            if (showcase_sub_timer >= 240) // 1.2s
+            {
+                All_Motors_Off();
+                showcase_stage = SHOWCASE_STAGE_SNAP180;
+                showcase_sub_timer = 0;
+                // Target: turn 180 degrees from origin
+                showcase_target_heading = (current_h + 180) % 360;
+                display_changed = TRUE;
+            }
+            break;
+
+        case SHOWCASE_STAGE_SNAP180:
+            // Stage 2: Precision closed-loop damped 180 turnaround
+            error = PID_Compute_Heading_Error(showcase_target_heading, current_h);
+            if (Execute_Damped_Pivot_Turn(error, 1, &showcase_sub_timer) || (showcase_sub_timer >= TIME_2_SEC))
+            {
+                All_Motors_Off();
+                showcase_stage = SHOWCASE_STAGE_RETURN;
+                showcase_sub_timer = 0;
+                display_changed = TRUE;
+            }
+            break;
+
+        case SHOWCASE_STAGE_RETURN:
+            // Stage 3: Return sprint for 1.2 seconds
+            Set_DAC_Target(DAC_TARGET_6V);
+            Move_Forward(PWM_FULL, PWM_FULL - trim_high_val);
+
+            if (showcase_sub_timer >= 240)
+            {
+                All_Motors_Off();
+                showcase_stage = SHOWCASE_STAGE_SLALOM1;
+                showcase_sub_timer = 0;
+                showcase_target_heading = (current_h + 60) % 360;
+                display_changed = TRUE;
+            }
+            break;
+
+        case SHOWCASE_STAGE_SLALOM1:
+            // Stage 4a: Dynamic +60 deg slalom turn
+            error = PID_Compute_Heading_Error(showcase_target_heading, current_h);
+            if (Execute_Damped_Pivot_Turn(error, 1, &showcase_sub_timer) || (showcase_sub_timer >= TIME_1_SEC))
+            {
+                All_Motors_Off();
+                showcase_stage = SHOWCASE_STAGE_SLALOM2;
+                showcase_sub_timer = 0;
+                showcase_target_heading = (current_h - 120);
+                if (showcase_target_heading < 0) showcase_target_heading += 360;
+                display_changed = TRUE;
+            }
+            break;
+
+        case SHOWCASE_STAGE_SLALOM2:
+            // Stage 4b: Dynamic -120 deg counter-slalom turn
+            error = PID_Compute_Heading_Error(showcase_target_heading, current_h);
+            if (Execute_Damped_Pivot_Turn(error, 1, &showcase_sub_timer) || (showcase_sub_timer >= TIME_1_SEC))
+            {
+                All_Motors_Off();
+                showcase_stage = SHOWCASE_STAGE_SPIN360;
+                showcase_sub_timer = 0;
+                display_changed = TRUE;
+            }
+            break;
+
+        case SHOWCASE_STAGE_SPIN360:
+            // Stage 5: 360 victory pirouette at cruise speed
+            Set_DAC_Target(DAC_CRUISE_VALUE);
+            Spin_Clockwise(PWM_FULL, PWM_FULL);
+            P1OUT ^= RED_LED; // Strobe red LED
+
+            if (showcase_sub_timer >= 180) // ~0.9s spin
+            {
+                All_Motors_Off();
+                P1OUT &= ~RED_LED;
+                showcase_stage = SHOWCASE_STAGE_DONE;
+                Stop_Active_Test_Mode();
+                display_changed = TRUE;
+            }
+            break;
+
+        case SHOWCASE_STAGE_DONE:
+        default:
+            All_Motors_Off();
             Stop_Active_Test_Mode();
             break;
     }
@@ -2074,19 +2260,26 @@ void Test_Modes_Process_Display(void)
                     break;
 
                 case MIN_SPD_STATE_FOUND:
-                    strcpy(display_line[LINE_1], "MIN MOV OK");
-                    // Show L and R results
-                    display_line[LINE_2][0] = 'L';
-                    display_line[LINE_2][1] = ':';
-                    Format_4Digits_At(display_line[LINE_2], 2, min_dac_left);
-                    display_line[LINE_2][6] = ' ';
-                    display_line[LINE_2][7] = 'R';
-                    display_line[LINE_2][8] = ':';
-                    Format_4Digits_At(display_line[LINE_2], 9, min_dac_right);
+                    strcpy(display_line[LINE_1], "MIN SPD OK");
+
+                    // Line 2: L-DAC:xxxx (exact 10 chars)
+                    strcpy(display_line[LINE_2], "L-DAC:    ");
+                    Format_4Digits_At(display_line[LINE_2], 6, min_dac_left);
                     display_line[LINE_2][10] = '\0';
 
-                    Format_DAC_Voltage(display_line[LINE_3], min_motion_dac_count);
-                    strcpy(display_line[LINE_4], "SW1:SAVE S2");
+                    // Line 3: R-DAC:xxxx (exact 10 chars)
+                    strcpy(display_line[LINE_3], "R-DAC:    ");
+                    Format_4Digits_At(display_line[LINE_3], 6, min_dac_right);
+                    display_line[LINE_3][10] = '\0';
+
+                    // Line 4: ~x.xV  SW1 (exact 10 chars)
+                    Format_DAC_Voltage(display_line[LINE_4], min_motion_dac_count);
+                    display_line[LINE_4][5] = ' ';
+                    display_line[LINE_4][6] = ' ';
+                    display_line[LINE_4][7] = 'S';
+                    display_line[LINE_4][8] = 'W';
+                    display_line[LINE_4][9] = '1';
+                    display_line[LINE_4][10] = '\0';
                     break;
 
                 case MIN_SPD_STATE_SAVED:
@@ -2185,14 +2378,59 @@ void Test_Modes_Process_Display(void)
             }
             break;
 
-        case TEST_MODE_PROJ7_ORIGINAL:
+        case TEST_MODE_AGILITY_SHOWCASE:
         default:
-            if (!test_mode_running)
+            if (mode_in_start_delay)
             {
-                strcpy(display_line[LINE_1], "MODE 6:P07");
-                strcpy(display_line[LINE_2], "ORIG CIRC ");
-                strcpy(display_line[LINE_3], "SW2: CALIB");
+                strcpy(display_line[LINE_1], "START DELAY");
+                strcpy(display_line[LINE_2], "STAND CLEAR");
+                strcpy(display_line[LINE_3], "COUNTDOWN: ");
+                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+            }
+            else if (!test_mode_running)
+            {
+                strcpy(display_line[LINE_1], "MODE 6:AGL");
+                strcpy(display_line[LINE_2], "SHOWCASE  ");
+                strcpy(display_line[LINE_3], "STUNT DEMO");
                 strcpy(display_line[LINE_4], "SW1: START");
+            }
+            else
+            {
+                strcpy(display_line[LINE_1], "AGILITY DEM");
+                switch (showcase_stage)
+                {
+                    case SHOWCASE_STAGE_SPRINT:
+                        strcpy(display_line[LINE_2], "1. SPRINT ");
+                        break;
+                    case SHOWCASE_STAGE_SNAP180:
+                        strcpy(display_line[LINE_2], "2. SNAP180");
+                        break;
+                    case SHOWCASE_STAGE_RETURN:
+                        strcpy(display_line[LINE_2], "3. RETURN ");
+                        break;
+                    case SHOWCASE_STAGE_SLALOM1:
+                        strcpy(display_line[LINE_2], "4. SLALOM+");
+                        break;
+                    case SHOWCASE_STAGE_SLALOM2:
+                        strcpy(display_line[LINE_2], "5. SLALOM-");
+                        break;
+                    case SHOWCASE_STAGE_SPIN360:
+                        strcpy(display_line[LINE_2], "6. PIROUET");
+                        break;
+                    case SHOWCASE_STAGE_DONE:
+                    default:
+                        strcpy(display_line[LINE_2], "FINISHED  ");
+                        break;
+                }
+                display_line[LINE_3][0] = 'H';
+                display_line[LINE_3][1] = 'D';
+                display_line[LINE_3][2] = 'G';
+                display_line[LINE_3][3] = ':';
+                Format_4Digits_At(display_line[LINE_3], 4, (unsigned int)bno055_current_heading);
+                display_line[LINE_3][8] = ' ';
+                display_line[LINE_3][9] = ' ';
+                display_line[LINE_3][10] = '\0';
+                Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
             }
             break;
     }

@@ -164,8 +164,20 @@
 #define FIG8_CROSSOVER         (1)
 #define FIG8_CCW_CIRCLE        (2)
 #define FIG8_COMPLETE          (3)
-#define FIG8_CROSSOVER_TICKS   (160)   // 160 * 5ms = 0.8s straight transition
+#define FIG8_CROSSOVER_TICKS   (100)   // 100 * 5ms = 0.5s straight crossover chord
+#define FIG8_INNER_PULSE_ON    (4)     // 20ms on
+#define FIG8_INNER_PULSE_PER   (12)    // 60ms period: 33% duty pacing for smooth sweeping circle
 #define FIG8_DEADBAND_DEG      (10)
+
+// Mode 6: Precision Agility & Stunt Showcase Parameters
+#define SHOWCASE_STAGE_DELAY   (0)
+#define SHOWCASE_STAGE_SPRINT  (1)
+#define SHOWCASE_STAGE_SNAP180 (2)
+#define SHOWCASE_STAGE_RETURN  (3)
+#define SHOWCASE_STAGE_SLALOM1 (4)
+#define SHOWCASE_STAGE_SLALOM2 (5)
+#define SHOWCASE_STAGE_SPIN360 (6)
+#define SHOWCASE_STAGE_DONE    (7)
 
 // Inscribed Polygon Navigation Parameters (Mode 1)
 #define INSCRIBED_SHAPE_TRIANGLE (0)
@@ -231,8 +243,9 @@
 #define PWM_FULL               (1000)  // 100% duty cycle (Full DC rail voltage)
 
 // Straight-Line Steering Trim (ONLY place PWM differs from 100% or OFF):
+// Calibrated from empirical multi-speed tests: Low R39, Med R49, High R53
 #define LEFT_STRAIGHT_TRIM     (0)
-#define RIGHT_STRAIGHT_TRIM    (10)
+#define RIGHT_STRAIGHT_TRIM    (49)
 
 // Matched Full-Drive Duty Cycles for Left and Right Motors
 #define PWM_DRIVE_LEFT         (PWM_FULL - LEFT_STRAIGHT_TRIM)

@@ -176,10 +176,9 @@ void switch_control(void)
                 // In Mode 4, SW2 cycles target angle (90 -> 180 -> 360 -> 90)
                 Cycle_Turntable_Angle();
             }
-            else if (mode == TEST_MODE_PROJ7_ORIGINAL)
+            else if (mode == TEST_MODE_AGILITY_SHOWCASE)
             {
-                // In Mode 6 (or Project 7 idle), SW2 advances calibration wizard
-                Advance_Calibration_Step();
+                // Mode 6 Agility Showcase ready
             }
         }
         display_changed = TRUE;

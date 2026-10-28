@@ -5,7 +5,7 @@
 //              Mode 1: IMU-Aided Smooth Circle & Lap Direction Tracking
 //              Mode 2: Straight-Line Multi-Speed Calibrator
 //              Mode 3: Live Minimum Motion Speed & Stiction Calibrator
-//              Mode 4: Original Project 7 IR Circle Navigation Run
+//              Mode 6: Precision Agility & Stunt Showcase
 //
 // Author: Anthony Bianchi
 // Date: October 2026
@@ -24,7 +24,7 @@
 #define TEST_MODE_VOLTAGE_CALIB     (3) // Mode 3: Minimum Speed & Stiction Calibrator
 #define TEST_MODE_TURNTABLE         (4) // Mode 4: Precision Angle Turntable (90/180/360)
 #define TEST_MODE_FIGURE8           (5) // Mode 5: Autonomous Closed-Loop Figure-8
-#define TEST_MODE_PROJ7_ORIGINAL    (6) // Mode 6: Original Project 7 IR Circle Run
+#define TEST_MODE_AGILITY_SHOWCASE  (6) // Mode 6: Precision Agility & Stunt Showcase
 
 // Thumbwheel ADC threshold boundaries (0..1023 divided into 7 divisions ~146 counts each)
 #define THUMB_MODE_0_MAX            (146)
@@ -116,6 +116,9 @@ void Cycle_Turntable_Angle(void);
 void Start_Test_Mode_5_Figure8(void);
 void Run_Test_Mode_5_Figure8(void);
 
+void Start_Test_Mode_6_Showcase(void);
+void Run_Test_Mode_6_Showcase(void);
+
 void Test_Modes_Process_Display(void);
 
 extern unsigned char current_test_mode;
@@ -138,6 +141,7 @@ extern unsigned char mode_in_start_delay;
 extern unsigned int turntable_angle_idx;
 extern unsigned int turntable_target_deg;
 extern unsigned int figure8_state;
+extern unsigned int showcase_stage;
 extern unsigned int mode1_shape_idx;
 extern unsigned int mode1_state;
 extern unsigned int mode1_side_count;
