@@ -263,10 +263,39 @@ void test_homework8_sw1_and_sw2_timed_transmission(void)
 
     Process_Serial_IO();
 
-    // Verify reception state and Line 1 update
+    // Verify reception state and exact Line 1 update ("NCSU  #1  ")
     ASSERT_EQ(hw8_fsm_state, HW8_STATE_RECEIVED);
     Homework8_Process_Display();
-    ASSERT_TRUE(strstr(display_line[LINE_1], "NCSU  #1") != NULL);
+    ASSERT_EQ(strcmp(display_line[LINE_1], "NCSU  #1  "), 0);
+
+    // Press SW2: selects 460,800 Baud, clears Line 1, and starts a second 2.0s countdown
+    Homework_8_Handle_SW2();
+    ASSERT_EQ(current_baud_idx, BAUD_INDEX_460800);
+    ASSERT_EQ(hw8_fsm_state, HW8_STATE_WAIT_TX);
+    Homework8_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_1], "          "), 0);
+
+    // Advance by 2.05 seconds (410 ticks * 5ms)
+    time_ticks_5ms += 410;
+    Run_Homework_8();
+    ASSERT_EQ(hw8_fsm_state, HW8_STATE_IDLE);
+
+    // Simulate loopback reception with leading noise ('N') and trailing noise ('N')
+    {
+        const char *noisy_frame = "NNCSU  #1N\r\n";
+        p = noisy_frame;
+        while (*p)
+        {
+            UCA1RXBUF = (uint16_t)(*p);
+            UCA1IV = 0x02;
+            eUSCI_A1_ISR();
+            p++;
+        }
+    }
+    Process_Serial_IO();
+    ASSERT_EQ(hw8_fsm_state, HW8_STATE_RECEIVED);
+    Homework8_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_1], "NCSU  #1  "), 0);
 
     TEST_PASS();
 }

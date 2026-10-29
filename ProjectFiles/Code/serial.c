@@ -216,6 +216,12 @@ void Set_Serial_Baud(unsigned char baud_idx)
 
     current_baud_idx = baud_idx;
 
+    // Flush both TX and RX ring buffers so stale bytes never corrupt the new baud stream
+    Init_Serial_Ring(&uca0_rx_ring);
+    Init_Serial_Ring(&uca0_tx_ring);
+    Init_Serial_Ring(&uca1_rx_ring);
+    Init_Serial_Ring(&uca1_tx_ring);
+
     // Release reset
     UCA0CTLW0 &= ~UCSWRST;
     UCA1CTLW0 &= ~UCSWRST;
@@ -233,37 +239,51 @@ void Set_Serial_Baud(unsigned char baud_idx)
 unsigned char Serial_Putc(unsigned char port, unsigned char c)
 {
     Serial_Ring_t *ring = (port == SERIAL_PORT_UCA0) ? &uca0_tx_ring : &uca1_tx_ring;
-    unsigned int next_head = (ring->head + 1) & SERIAL_RING_MASK;
+    unsigned short sr = __get_SR_register();
+    unsigned int next_head;
 
+    __bic_SR_register(GIE);
+
+    next_head = (ring->head + 1) & SERIAL_RING_MASK;
     if (next_head == ring->tail)
     {
+        __bis_SR_register(sr & GIE);
         return FALSE; // Ring buffer full
     }
 
-    ring->buffer[ring->head] = c;
-    ring->head = next_head;
-
-    // Enable transmit interrupt so ISR pushes byte into TXBUF.
-    // Note: Because UCTXIE is disabled when the ring empties, UCTXIFG may
-    // already be set (1) while UCTXIE is 0. Explicitly ensure UCTXIFG is set
-    // before enabling UCTXIE so the eUSCI_A hardware vector triggers immediately.
     if (port == SERIAL_PORT_UCA0)
     {
-        if (!(UCA0IE & UCTXIE))
+        // If TX interrupt is currently idle and hardware TXBUF is ready,
+        // load the first byte directly into UCA0TXBUF and arm UCTXIE for subsequent bytes.
+        // Otherwise enqueue into the ring so the ISR drains bytes in exact order.
+        if (!(UCA0IE & UCTXIE) && (UCA0IFG & UCTXIFG))
         {
-            UCA0IFG |= UCTXIFG;
+            UCA0TXBUF = c;
+            UCA0IE |= UCTXIE;
         }
-        UCA0IE |= UCTXIE;
+        else
+        {
+            ring->buffer[ring->head] = c;
+            ring->head = next_head;
+            UCA0IE |= UCTXIE;
+        }
     }
     else
     {
-        if (!(UCA1IE & UCTXIE))
+        if (!(UCA1IE & UCTXIE) && (UCA1IFG & UCTXIFG))
         {
-            UCA1IFG |= UCTXIFG;
+            UCA1TXBUF = c;
+            UCA1IE |= UCTXIE;
         }
-        UCA1IE |= UCTXIE;
+        else
+        {
+            ring->buffer[ring->head] = c;
+            ring->head = next_head;
+            UCA1IE |= UCTXIE;
+        }
     }
 
+    __bis_SR_register(sr & GIE);
     return TRUE;
 }
 
@@ -352,12 +372,20 @@ __interrupt void eUSCI_A0_ISR(void)
             // In Homework 8 cross-forwarding relay mode: forward to UCA1 TX
             if (serial_relay_mode)
             {
-                unsigned int next_tx = (uca1_tx_ring.head + 1) & SERIAL_RING_MASK;
-                if (next_tx != uca1_tx_ring.tail)
+                if (!(UCA1IE & UCTXIE) && (UCA1IFG & UCTXIFG))
                 {
-                    uca1_tx_ring.buffer[uca1_tx_ring.head] = rx_byte;
-                    uca1_tx_ring.head = next_tx;
+                    UCA1TXBUF = rx_byte;
                     UCA1IE |= UCTXIE;
+                }
+                else
+                {
+                    unsigned int next_tx = (uca1_tx_ring.head + 1) & SERIAL_RING_MASK;
+                    if (next_tx != uca1_tx_ring.tail)
+                    {
+                        uca1_tx_ring.buffer[uca1_tx_ring.head] = rx_byte;
+                        uca1_tx_ring.head = next_tx;
+                        UCA1IE |= UCTXIE;
+                    }
                 }
             }
             break;
@@ -409,12 +437,20 @@ __interrupt void eUSCI_A1_ISR(void)
             // In Homework 8 cross-forwarding relay mode: forward to UCA0 TX
             if (serial_relay_mode)
             {
-                unsigned int next_tx = (uca0_tx_ring.head + 1) & SERIAL_RING_MASK;
-                if (next_tx != uca0_tx_ring.tail)
+                if (!(UCA0IE & UCTXIE) && (UCA0IFG & UCTXIFG))
                 {
-                    uca0_tx_ring.buffer[uca0_tx_ring.head] = rx_byte;
-                    uca0_tx_ring.head = next_tx;
+                    UCA0TXBUF = rx_byte;
                     UCA0IE |= UCTXIE;
+                }
+                else
+                {
+                    unsigned int next_tx = (uca0_tx_ring.head + 1) & SERIAL_RING_MASK;
+                    if (next_tx != uca0_tx_ring.tail)
+                    {
+                        uca0_tx_ring.buffer[uca0_tx_ring.head] = rx_byte;
+                        uca0_tx_ring.head = next_tx;
+                        UCA0IE |= UCTXIE;
+                    }
                 }
             }
             break;
@@ -438,6 +474,98 @@ __interrupt void eUSCI_A1_ISR(void)
 }
 
 //------------------------------------------------------------------------------
+// Helper: Process_Single_Serial_Byte
+// Description: Shared state machine parser for a single incoming UART byte.
+//              Handles both Project 8 (10-char command) and Homework 8 ("NCSU  #1").
+//------------------------------------------------------------------------------
+static void Process_Single_Serial_Byte(unsigned char byte)
+{
+    const char *match;
+
+    // 1. Project 8 Command Assembly (terminates on \r, \n, or 10 printable chars)
+    if (byte == '\r' || byte == '\n')
+    {
+        if (p8_rx_count > 0)
+        {
+            p8_rx_accumulator[p8_rx_count] = '\0';
+            strncpy(p8_received_cmd, p8_rx_accumulator, P8_BUF_SIZE - 1);
+            p8_received_cmd[P8_BUF_SIZE - 1] = '\0';
+            p8_rx_count = 0;
+            p8_fsm_state = P8_STATE_RECEIVED;
+            display_changed = TRUE;
+        }
+    }
+    else if (byte >= ' ' && byte <= '~')
+    {
+        if (p8_rx_count < P8_MAX_CMD_LEN)
+        {
+            p8_rx_accumulator[p8_rx_count++] = (char)byte;
+            if (p8_rx_count == P8_MAX_CMD_LEN)
+            {
+                p8_rx_accumulator[P8_MAX_CMD_LEN] = '\0';
+                strncpy(p8_received_cmd, p8_rx_accumulator, P8_BUF_SIZE - 1);
+                p8_received_cmd[P8_BUF_SIZE - 1] = '\0';
+                p8_rx_count = 0;
+                p8_fsm_state = P8_STATE_RECEIVED;
+                display_changed = TRUE;
+            }
+        }
+    }
+
+    // 2. Homework 8 Loopback Assembly
+    if (byte == '\r' || byte == '\n')
+    {
+        if (hw8_rx_count > 0)
+        {
+            hw8_rx_accumulator[hw8_rx_count] = '\0';
+            match = strstr(hw8_rx_accumulator, "NCSU  #1");
+            if (match != NULL)
+            {
+                strncpy(hw8_received_str, "NCSU  #1", P8_BUF_SIZE - 1);
+                hw8_received_str[P8_BUF_SIZE - 1] = '\0';
+                hw8_fsm_state = HW8_STATE_RECEIVED;
+                display_changed = TRUE;
+            }
+            else if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
+            {
+                strncpy(hw8_received_str, hw8_rx_accumulator, P8_BUF_SIZE - 1);
+                hw8_received_str[P8_BUF_SIZE - 1] = '\0';
+                hw8_fsm_state = HW8_STATE_RECEIVED;
+                display_changed = TRUE;
+            }
+            hw8_rx_count = 0;
+            hw8_rx_accumulator[0] = '\0';
+        }
+    }
+    else if (byte >= ' ' && byte <= '~')
+    {
+        if (hw8_rx_count < P8_MAX_CMD_LEN)
+        {
+            hw8_rx_accumulator[hw8_rx_count++] = (char)byte;
+            hw8_rx_accumulator[hw8_rx_count] = '\0';
+        }
+        else
+        {
+            // Sliding window so "NCSU  #1" is never split or lost across buffer boundary
+            memmove(hw8_rx_accumulator, hw8_rx_accumulator + 1, P8_MAX_CMD_LEN - 1);
+            hw8_rx_accumulator[P8_MAX_CMD_LEN - 1] = (char)byte;
+            hw8_rx_accumulator[P8_MAX_CMD_LEN] = '\0';
+            hw8_rx_count = P8_MAX_CMD_LEN;
+        }
+
+        if (strstr(hw8_rx_accumulator, "NCSU  #1") != NULL)
+        {
+            strncpy(hw8_received_str, "NCSU  #1", P8_BUF_SIZE - 1);
+            hw8_received_str[P8_BUF_SIZE - 1] = '\0';
+            hw8_fsm_state = HW8_STATE_RECEIVED;
+            hw8_rx_count = 0;
+            hw8_rx_accumulator[0] = '\0';
+            display_changed = TRUE;
+        }
+    }
+}
+
+//------------------------------------------------------------------------------
 // Function: Process_Serial_IO
 // Description: Background task polling RX ring buffers to assemble command
 //              packets and dispatch state machines. Called in main loop.
@@ -449,150 +577,13 @@ void Process_Serial_IO(void)
     // Check UCA0 (J9 / AD2) receive buffer
     while (Serial_Getc(SERIAL_PORT_UCA0, &byte))
     {
-        // Ignore carriage return or line feed when assembling command
-        if (byte == '\r' || byte == '\n')
-        {
-            if (p8_rx_count > 0)
-            {
-                p8_rx_accumulator[p8_rx_count] = '\0';
-                strncpy(p8_received_cmd, p8_rx_accumulator, P8_BUF_SIZE - 1);
-                p8_received_cmd[P8_BUF_SIZE - 1] = '\0';
-                p8_rx_count = 0;
-                p8_fsm_state = P8_STATE_RECEIVED;
-                display_changed = TRUE;
-            }
-        }
-        else if (byte >= ' ' && byte <= '~')
-        {
-            if (p8_rx_count < P8_MAX_CMD_LEN)
-            {
-                p8_rx_accumulator[p8_rx_count++] = (char)byte;
-                if (p8_rx_count == P8_MAX_CMD_LEN)
-                {
-                    p8_rx_accumulator[P8_MAX_CMD_LEN] = '\0';
-                    strncpy(p8_received_cmd, p8_rx_accumulator, P8_BUF_SIZE - 1);
-                    p8_received_cmd[P8_BUF_SIZE - 1] = '\0';
-                    p8_rx_count = 0;
-                    p8_fsm_state = P8_STATE_RECEIVED;
-                    display_changed = TRUE;
-                }
-            }
-        }
-
-        // Homework 8 Loopback Assembly (checks for "NCSU  #1" once full 8 chars arrive)
-        if (byte == '\r' || byte == '\n')
-        {
-            if (hw8_rx_count > 0)
-            {
-                hw8_rx_accumulator[hw8_rx_count] = '\0';
-                if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
-                {
-                    strncpy(hw8_received_str, hw8_rx_accumulator, P8_BUF_SIZE - 1);
-                    hw8_received_str[P8_BUF_SIZE - 1] = '\0';
-                    hw8_fsm_state = HW8_STATE_RECEIVED;
-                    display_changed = TRUE;
-                }
-                hw8_rx_count = 0;
-            }
-        }
-        else if (byte >= ' ' && byte <= '~')
-        {
-            if (hw8_rx_count < P8_MAX_CMD_LEN)
-            {
-                hw8_rx_accumulator[hw8_rx_count++] = (char)byte;
-                hw8_rx_accumulator[hw8_rx_count] = '\0';
-                if (strstr(hw8_rx_accumulator, "NCSU  #1") != NULL || hw8_rx_count >= 8)
-                {
-                    if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
-                    {
-                        strncpy(hw8_received_str, hw8_rx_accumulator, P8_BUF_SIZE - 1);
-                        hw8_received_str[P8_BUF_SIZE - 1] = '\0';
-                        hw8_fsm_state = HW8_STATE_RECEIVED;
-                        display_changed = TRUE;
-                    }
-                }
-            }
-            else
-            {
-                // Roll buffer if full without newline so subsequent frames are never dropped
-                hw8_rx_accumulator[0] = (char)byte;
-                hw8_rx_accumulator[1] = '\0';
-                hw8_rx_count = 1;
-            }
-        }
+        Process_Single_Serial_Byte(byte);
     }
 
     // Check UCA1 (J14 / USB Backchannel) receive buffer
     while (Serial_Getc(SERIAL_PORT_UCA1, &byte))
     {
-        if (byte == '\r' || byte == '\n')
-        {
-            if (p8_rx_count > 0)
-            {
-                p8_rx_accumulator[p8_rx_count] = '\0';
-                strncpy(p8_received_cmd, p8_rx_accumulator, P8_BUF_SIZE - 1);
-                p8_received_cmd[P8_BUF_SIZE - 1] = '\0';
-                p8_rx_count = 0;
-                p8_fsm_state = P8_STATE_RECEIVED;
-                display_changed = TRUE;
-            }
-        }
-        else if (byte >= ' ' && byte <= '~')
-        {
-            if (p8_rx_count < P8_MAX_CMD_LEN)
-            {
-                p8_rx_accumulator[p8_rx_count++] = (char)byte;
-                if (p8_rx_count == P8_MAX_CMD_LEN)
-                {
-                    p8_rx_accumulator[P8_MAX_CMD_LEN] = '\0';
-                    strncpy(p8_received_cmd, p8_rx_accumulator, P8_BUF_SIZE - 1);
-                    p8_received_cmd[P8_BUF_SIZE - 1] = '\0';
-                    p8_rx_count = 0;
-                    p8_fsm_state = P8_STATE_RECEIVED;
-                    display_changed = TRUE;
-                }
-            }
-        }
-
-        if (byte == '\r' || byte == '\n')
-        {
-            if (hw8_rx_count > 0)
-            {
-                hw8_rx_accumulator[hw8_rx_count] = '\0';
-                if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
-                {
-                    strncpy(hw8_received_str, hw8_rx_accumulator, P8_BUF_SIZE - 1);
-                    hw8_received_str[P8_BUF_SIZE - 1] = '\0';
-                    hw8_fsm_state = HW8_STATE_RECEIVED;
-                    display_changed = TRUE;
-                }
-                hw8_rx_count = 0;
-            }
-        }
-        else if (byte >= ' ' && byte <= '~')
-        {
-            if (hw8_rx_count < P8_MAX_CMD_LEN)
-            {
-                hw8_rx_accumulator[hw8_rx_count++] = (char)byte;
-                hw8_rx_accumulator[hw8_rx_count] = '\0';
-                if (strstr(hw8_rx_accumulator, "NCSU  #1") != NULL || hw8_rx_count >= 8)
-                {
-                    if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
-                    {
-                        strncpy(hw8_received_str, hw8_rx_accumulator, P8_BUF_SIZE - 1);
-                        hw8_received_str[P8_BUF_SIZE - 1] = '\0';
-                        hw8_fsm_state = HW8_STATE_RECEIVED;
-                        display_changed = TRUE;
-                    }
-                }
-            }
-            else
-            {
-                hw8_rx_accumulator[0] = (char)byte;
-                hw8_rx_accumulator[1] = '\0';
-                hw8_rx_count = 1;
-            }
-        }
+        Process_Single_Serial_Byte(byte);
     }
 }
 
