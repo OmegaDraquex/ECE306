@@ -336,6 +336,7 @@ void Stop_Active_Test_Mode(void)
     test_mode_running = FALSE;
     mode_in_start_delay = FALSE;
     min_spd_cal_state = MIN_SPD_STATE_IDLE;
+    mode2_cal_state = MODE2_STATE_IDLE;
     display_changed = TRUE;
 }
 
@@ -1086,18 +1087,59 @@ void Run_Test_Mode_1_IMU_Circle(void)
 }
 
 //==============================================================================
-// MODE 2: Straight-Line Drive Calibration with Closed-Loop PID Heading Lock
+// MODE 2: Discrete 3-Pass Straight-Line Trim Calibration (3.0s per Pass)
+//   - Pass 1 (3.0s): Starts with ZERO trim (L=1000, R=1000), measures net drift
+//   - Pause  (0.8s): Computes coarse L/R trim adjustment from Pass 1 heading drift
+//   - Pass 2 (3.0s): Drives with adjusted trim, measures residual drift
+//   - Pause  (0.8s): Refines L/R trim adjustment from Pass 2 residual drift
+//   - Pass 3 (3.0s): Drives with refined trim for final verification & fine-tune
+//   - Done:          Saves final trim and displays L and R trim values on LCD
 //==============================================================================
-// Mode 2 calibration working variables
 static int mode2_baseline_heading = 0;
-static unsigned int mode2_sample_timer = 0;
-static unsigned int mode2_sample_interval = STRAIGHT_SAMP_SLOW_TICKS;
-static unsigned int mode2_target_duration = STRAIGHT_TIME_SLOW_TICKS;
-static int mode2_accum_error = 0;
-static unsigned int mode2_sample_count = 0;
-static int mode2_current_trim = 0; // Negative = trim Left motor down, Positive = trim Right motor down
+static unsigned int mode2_sub_timer = 0;
+unsigned char mode2_cal_state = MODE2_STATE_IDLE;
+unsigned char mode2_pass_num = 1; // 1, 2, or 3
+int mode2_current_trim = 0;       // Negative = trim Left motor down, Positive = trim Right motor down
 static unsigned int mode2_pwm_left = PWM_FULL;
 static unsigned int mode2_pwm_right = PWM_FULL;
+
+static void Apply_Mode2_Trim_PWM(int trim)
+{
+    // Enforce RULE: One motor is ALWAYS PWM_FULL (100%), the faster motor is trimmed down!
+    if (trim >= 0)
+    {
+        mode2_pwm_left = PWM_FULL;
+        mode2_pwm_right = (trim > 200) ? (PWM_FULL - 200) : (PWM_FULL - (unsigned int)trim);
+    }
+    else
+    {
+        int abs_trim = -trim;
+        mode2_pwm_right = PWM_FULL;
+        mode2_pwm_left = (abs_trim > 200) ? (PWM_FULL - 200) : (PWM_FULL - (unsigned int)abs_trim);
+    }
+}
+
+static void Save_Mode2_Final_Trim(int trim)
+{
+    char side = (trim >= 0) ? 'R' : 'L';
+    unsigned int val = (trim >= 0) ? (unsigned int)trim : (unsigned int)(-trim);
+
+    if (straight_calib_speed_idx == STRAIGHT_SPEED_LOW)
+    {
+        trim_low_side = side;
+        trim_low_val = val;
+    }
+    else if (straight_calib_speed_idx == STRAIGHT_SPEED_MED)
+    {
+        trim_med_side = side;
+        trim_med_val = val;
+    }
+    else if (straight_calib_speed_idx == STRAIGHT_SPEED_HIGH)
+    {
+        trim_high_side = side;
+        trim_high_val = val;
+    }
+}
 
 void Start_Test_Mode_2_Straight(void)
 {
@@ -1105,16 +1147,13 @@ void Start_Test_Mode_2_Straight(void)
     Emitter_Off();
     test_timer = 0;
     mode_last_ticks = time_ticks_5ms;
-    mode2_sample_timer = 0;
-    mode2_accum_error = 0;
-    mode2_sample_count = 0;
+    mode2_sub_timer = 0;
 
     P2OUT |= DAC_ENB; // Force motor rail enabled
 
     switch (straight_calib_speed_idx)
     {
         case STRAIGHT_SPEED_LOW:
-            // Low speed calibrated from stiction floor with ~0.1V safety headroom
             if (min_motion_dac_count >= (DAC_TARGET_6V + 35))
             {
                 Set_DAC_Target(min_motion_dac_count - 35);
@@ -1123,23 +1162,14 @@ void Start_Test_Mode_2_Straight(void)
             {
                 Set_DAC_Target(min_motion_dac_count);
             }
-            mode2_target_duration = STRAIGHT_TIME_SLOW_TICKS; // 12.0s
-            mode2_sample_interval = STRAIGHT_SAMP_SLOW_TICKS; // 600ms
-            mode2_current_trim = (trim_low_side == 'R') ? (int)trim_low_val : -(int)trim_low_val;
             break;
 
         case STRAIGHT_SPEED_MED:
             Set_DAC_Target(DAC_CRUISE_VALUE); // ~4.9V medium
-            mode2_target_duration = STRAIGHT_TIME_MED_TICKS;  // 8.0s
-            mode2_sample_interval = STRAIGHT_SAMP_MED_TICKS;  // 400ms
-            mode2_current_trim = (trim_med_side == 'R') ? (int)trim_med_val : -(int)trim_med_val;
             break;
 
         case STRAIGHT_SPEED_HIGH:
-            Set_DAC_Target(DAC_TARGET_6V); // ~6.0V fast
-            mode2_target_duration = STRAIGHT_TIME_FAST_TICKS; // 5.0s
-            mode2_sample_interval = STRAIGHT_SAMP_FAST_TICKS; // 250ms
-            mode2_current_trim = (trim_high_side == 'R') ? (int)trim_high_val : -(int)trim_high_val;
+            Set_DAC_Target(DAC_TARGET_6V);    // ~6.0V fast
             break;
 
         case STRAIGHT_SPEED_REPORT:
@@ -1150,21 +1180,19 @@ void Start_Test_Mode_2_Straight(void)
             return;
     }
 
+    // Always start Pass 1 with ZERO trim!
+    mode2_pass_num = 1;
+    mode2_current_trim = 0;
+    mode2_cal_state = MODE2_STATE_RUN_PASS;
+    Apply_Mode2_Trim_PWM(0);
+
     if (bno055_present)
     {
         mode2_baseline_heading = BNO055_Get_Heading_Degrees();
     }
-
-    // Set initial motor PWM: one motor is 100% (PWM_FULL), the other trimmed down
-    if (mode2_current_trim >= 0)
-    {
-        mode2_pwm_left = PWM_FULL;
-        mode2_pwm_right = (mode2_current_trim > 200) ? (PWM_FULL - 200) : (PWM_FULL - (unsigned int)mode2_current_trim);
-    }
     else
     {
-        mode2_pwm_right = PWM_FULL;
-        mode2_pwm_left = ((-mode2_current_trim) > 200) ? (PWM_FULL - 200) : (PWM_FULL - (unsigned int)(-mode2_current_trim));
+        mode2_baseline_heading = 0;
     }
 
     Move_Forward(mode2_pwm_left, mode2_pwm_right);
@@ -1176,8 +1204,8 @@ void Run_Test_Mode_2_Straight(void)
     unsigned int current_ticks = time_ticks_5ms;
     unsigned int elapsed = current_ticks - mode_last_ticks;
     int current_heading;
-    int heading_err;
-    int avg_err;
+    int net_err;
+    int gain;
 
     if (elapsed == 0)
     {
@@ -1185,111 +1213,93 @@ void Run_Test_Mode_2_Straight(void)
     }
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
-    mode2_sample_timer += elapsed;
+    mode2_sub_timer += elapsed;
 
-    if (bno055_present)
+    // Poll IMU at 50 Hz (every 20ms) to keep live heading updated on LCD
+    if (bno055_present && ((test_timer & 0x03) == 0))
     {
-        // Poll IMU every 20ms (4 ticks = 50 Hz) instead of every 5ms (200 Hz)
-        if ((mode2_sample_timer & 0x03) == 0)
-        {
-            current_heading = BNO055_Get_Heading_Degrees();
-            heading_err = PID_Compute_Heading_Error(mode2_baseline_heading, current_heading);
-
-            // Accumulate running error samples over the speed-dependent sampling interval
-            mode2_accum_error += heading_err;
-            mode2_sample_count++;
-        }
-
-        if ((mode2_sample_timer >= mode2_sample_interval) && (mode2_sample_count > 0))
-        {
-            mode2_sample_timer = 0;
-            avg_err = mode2_accum_error / (int)mode2_sample_count;
-            mode2_accum_error = 0;
-            mode2_sample_count = 0;
-
-            // Trim calibration update:
-            // If vehicle drifted Right (heading_err > 0), the left wheel is spinning faster:
-            // reduce left wheel PWM (make mode2_current_trim more negative).
-            // If vehicle drifted Left (heading_err < 0), the right wheel is spinning faster:
-            // reduce right wheel PWM (make mode2_current_trim more positive).
-            if (avg_err > 0)
-            {
-                mode2_current_trim -= (avg_err >= 2) ? 2 : 1;
-            }
-            else if (avg_err < 0)
-            {
-                mode2_current_trim += (avg_err <= -2) ? 2 : 1;
-            }
-
-            // Clamp trim adjustments to safe range [-200, +200]
-            if (mode2_current_trim > 200) mode2_current_trim = 200;
-            if (mode2_current_trim < -200) mode2_current_trim = -200;
-
-            // Enforce RULE: One motor is ALWAYS PWM_FULL (100%), the other trimmed down!
-            if (mode2_current_trim >= 0)
-            {
-                mode2_pwm_left = PWM_FULL;
-                mode2_pwm_right = PWM_FULL - (unsigned int)mode2_current_trim;
-            }
-            else
-            {
-                mode2_pwm_right = PWM_FULL;
-                mode2_pwm_left = PWM_FULL - (unsigned int)(-mode2_current_trim);
-            }
-
-            Set_Left_Motor_Forward(mode2_pwm_left);
-            Set_Right_Motor_Forward(mode2_pwm_right);
-        }
+        current_heading = BNO055_Get_Heading_Degrees();
+    }
+    else
+    {
+        current_heading = bno055_current_heading;
     }
 
-    // When run duration completes (distance = time * speed), save the learned trim!
-    if (test_timer >= mode2_target_duration)
+    switch (mode2_cal_state)
     {
-        All_Motors_Off();
-        test_mode_running = FALSE;
+        case MODE2_STATE_RUN_PASS:
+            Move_Forward(mode2_pwm_left, mode2_pwm_right);
 
-        // Save into global calibration variables
-        if (straight_calib_speed_idx == STRAIGHT_SPEED_LOW)
-        {
-            if (mode2_current_trim >= 0)
+            // Run discrete pass for 3.0 seconds (600 ticks)
+            if (mode2_sub_timer >= STRAIGHT_PASS_RUN_TICKS)
             {
-                trim_low_side = 'R';
-                trim_low_val = (unsigned int)mode2_current_trim;
-            }
-            else
-            {
-                trim_low_side = 'L';
-                trim_low_val = (unsigned int)(-mode2_current_trim);
-            }
-        }
-        else if (straight_calib_speed_idx == STRAIGHT_SPEED_MED)
-        {
-            if (mode2_current_trim >= 0)
-            {
-                trim_med_side = 'R';
-                trim_med_val = (unsigned int)mode2_current_trim;
-            }
-            else
-            {
-                trim_med_side = 'L';
-                trim_med_val = (unsigned int)(-mode2_current_trim);
-            }
-        }
-        else if (straight_calib_speed_idx == STRAIGHT_SPEED_HIGH)
-        {
-            if (mode2_current_trim >= 0)
-            {
-                trim_high_side = 'R';
-                trim_high_val = (unsigned int)mode2_current_trim;
-            }
-            else
-            {
-                trim_high_side = 'L';
-                trim_high_val = (unsigned int)(-mode2_current_trim);
-            }
-        }
+                All_Motors_Off();
+                mode2_sub_timer = 0;
 
-        display_changed = TRUE;
+                if (bno055_present)
+                {
+                    current_heading = BNO055_Get_Heading_Degrees();
+                    // Compute net heading error: target - current
+                    // Positive net_err: vehicle drifted Left (Right wheel faster -> increase +trim)
+                    // Negative net_err: vehicle drifted Right (Left wheel faster -> decrease -trim)
+                    net_err = PID_Compute_Heading_Error(mode2_baseline_heading, current_heading);
+
+                    // Proportional step gain per pass:
+                    // Pass 1 (from 0 trim): 3 PWM counts per degree of drift
+                    // Pass 2 (refinement):  2 PWM counts per degree of residual drift
+                    // Pass 3 (fine polish): 1 PWM count per degree of residual drift
+                    gain = (mode2_pass_num == 1) ? 3 : ((mode2_pass_num == 2) ? 2 : 1);
+                    mode2_current_trim += (net_err * gain);
+
+                    if (mode2_current_trim > 200) mode2_current_trim = 200;
+                    if (mode2_current_trim < -200) mode2_current_trim = -200;
+                }
+
+                Apply_Mode2_Trim_PWM(mode2_current_trim);
+                Save_Mode2_Final_Trim(mode2_current_trim);
+
+                if (mode2_pass_num >= STRAIGHT_TOTAL_PASSES)
+                {
+                    // Completed all 3 passes! Halt and show L/R trim results
+                    mode2_cal_state = MODE2_STATE_DONE;
+                    test_mode_running = FALSE;
+                }
+                else
+                {
+                    // Pause briefly before starting next pass with adjusted trim
+                    mode2_cal_state = MODE2_STATE_PAUSE_ADJUST;
+                }
+                display_changed = TRUE;
+            }
+            break;
+
+        case MODE2_STATE_PAUSE_ADJUST:
+            All_Motors_Off();
+
+            // Pause 0.8 seconds between discrete passes so car settles and user sees new trim
+            if (mode2_sub_timer >= STRAIGHT_PASS_PAUSE_TICKS)
+            {
+                mode2_sub_timer = 0;
+                mode2_pass_num++;
+
+                // Re-baseline heading at start of next pass so each 3s pass measures its own straightness!
+                if (bno055_present)
+                {
+                    mode2_baseline_heading = BNO055_Get_Heading_Degrees();
+                }
+
+                mode2_cal_state = MODE2_STATE_RUN_PASS;
+                Move_Forward(mode2_pwm_left, mode2_pwm_right);
+                display_changed = TRUE;
+            }
+            break;
+
+        case MODE2_STATE_DONE:
+        case MODE2_STATE_IDLE:
+        default:
+            All_Motors_Off();
+            test_mode_running = FALSE;
+            break;
     }
 }
 //------------------------------------------------------------------------------
@@ -2307,6 +2317,22 @@ void Test_Modes_Process_Display(void)
                     display_line[LINE_4][9] = ' ';
                     display_line[LINE_4][10] = '\0';
                 }
+                else if (mode2_cal_state == MODE2_STATE_DONE)
+                {
+                    unsigned int l_trm = (mode2_current_trim < 0) ? (unsigned int)(-mode2_current_trim) : 0;
+                    unsigned int r_trm = (mode2_current_trim >= 0) ? (unsigned int)mode2_current_trim : 0;
+
+                    strcpy(display_line[LINE_1], "TRIM DONE ");
+                    strcpy(display_line[LINE_2], "L-TRM:    ");
+                    Format_4Digits_At(display_line[LINE_2], 6, l_trm);
+                    display_line[LINE_2][10] = '\0';
+
+                    strcpy(display_line[LINE_3], "R-TRM:    ");
+                    Format_4Digits_At(display_line[LINE_3], 6, r_trm);
+                    display_line[LINE_3][10] = '\0';
+
+                    strcpy(display_line[LINE_4], "SW1:RERUN ");
+                }
                 else
                 {
                     strcpy(display_line[LINE_1], "TRIM CALIB");
@@ -2351,7 +2377,15 @@ void Test_Modes_Process_Display(void)
             }
             else
             {
-                strcpy(display_line[LINE_1], "CALIBRATNG");
+                if (mode2_cal_state == MODE2_STATE_PAUSE_ADJUST)
+                {
+                    strcpy(display_line[LINE_1], "ADJUSTING ");
+                }
+                else
+                {
+                    strcpy(display_line[LINE_1], "PASS  /3  ");
+                    display_line[LINE_1][5] = (char)('0' + mode2_pass_num);
+                }
                 display_line[LINE_2][0] = 'H';
                 display_line[LINE_2][1] = 'D';
                 display_line[LINE_2][2] = 'G';
@@ -2369,7 +2403,7 @@ void Test_Modes_Process_Display(void)
                 Format_4Digits_At(display_line[LINE_3], 5, (mode2_current_trim >= 0) ? (unsigned int)mode2_current_trim : (unsigned int)(-mode2_current_trim));
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
-                Format_Timer_Line(display_line[LINE_4], TICKS_5MS_TO_TENTHS(test_timer));
+                Format_Timer_Line(display_line[LINE_4], TICKS_5MS_TO_TENTHS(mode2_sub_timer));
             }
             break;
 

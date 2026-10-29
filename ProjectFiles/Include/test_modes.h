@@ -48,17 +48,19 @@
 #define STRAIGHT_SPEED_HIGH         (3)
 #define STRAIGHT_SPEED_REPORT       (4)
 
-// Mode 2 Auto-Calibration Durations (twice as far: distance = time * speed)
-// Slow:  ~4.2V (DAC 1900) -> 12.0s run, 600ms sample interval
-// Med:   ~4.9V (DAC 1800) ->  8.0s run, 400ms sample interval
-// Fast:  ~6.0V (DAC 1200) ->  5.0s run, 250ms sample interval
-#define STRAIGHT_TIME_SLOW_TICKS    (2400) // 12.0s
-#define STRAIGHT_TIME_MED_TICKS     (1600) // 8.0s
-#define STRAIGHT_TIME_FAST_TICKS    (1000) // 5.0s
+// Mode 2 Discrete 3-Pass Auto-Calibration Constants
+// Runs 3 discrete 3.0s straight bursts starting from 0 trim:
+//   Pass 1 (3.0s, Trim=0) -> 0.8s Pause + Compute Trim ->
+//   Pass 2 (3.0s, Adjusted Trim) -> 0.8s Pause + Refine Trim ->
+//   Pass 3 (3.0s, Final Trim) -> Halt & Display L/R Trim Result
+#define STRAIGHT_PASS_RUN_TICKS     (600)  // 3.0 seconds per discrete pass (600 * 5ms)
+#define STRAIGHT_PASS_PAUSE_TICKS   (160)  // 0.8 seconds pause between passes (160 * 5ms)
+#define STRAIGHT_TOTAL_PASSES       (3)    // 3 discrete passes per calibration
 
-#define STRAIGHT_SAMP_SLOW_TICKS    (120)  // 600ms
-#define STRAIGHT_SAMP_MED_TICKS     (80)   // 400ms
-#define STRAIGHT_SAMP_FAST_TICKS    (50)   // 250ms
+#define MODE2_STATE_IDLE            (0)
+#define MODE2_STATE_RUN_PASS        (1)
+#define MODE2_STATE_PAUSE_ADJUST    (2)
+#define MODE2_STATE_DONE            (3)
 
 // Mode 1 Inscribed Polygon Navigation States (Reuses P7 Front-End)
 #define MODE1_STATE_WAIT_START      (0) // Startup pause
@@ -137,6 +139,9 @@ void Test_Modes_Process_Display(void);
 
 extern unsigned char current_test_mode;
 extern unsigned char test_mode_running;
+extern unsigned char mode2_cal_state;
+extern unsigned char mode2_pass_num;
+extern int mode2_current_trim;
 extern unsigned int straight_calib_speed_idx;
 extern unsigned int trim_low_val;
 extern char trim_low_side;

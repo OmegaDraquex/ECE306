@@ -198,6 +198,7 @@ void switch_control(void)
             else if (mode == TEST_MODE_STRAIGHT_CALIB)
             {
                 // In Mode 2, SW2 cycles between Low, Med, High, and Report summary
+                mode2_cal_state = MODE2_STATE_IDLE;
                 if (++straight_calib_speed_idx > STRAIGHT_SPEED_REPORT)
                 {
                     straight_calib_speed_idx = STRAIGHT_SPEED_LOW;

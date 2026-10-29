@@ -1,16 +1,21 @@
 //==============================================================================
 // File Name: test_fsm.c
 // Description: Unit tests for Finite State Machines (Thumbwheel dispatcher,
-//              Inscribed Polygon geometry, Turntable, Figure-8, and Debounce FSM).
+//              Inscribed Polygon geometry, Turntable, Figure-8, Mode 2 3-Pass
+//              Discrete Trim Calibration, and Debounce FSM).
 //==============================================================================
 
 #include "test/test_framework.h"
+#include "test/mocks/mock_i2c.h"
 #include "Include/macros.h"
 #include "Include/ports.h"
 #include "Include/sensor.h"
+#include "Include/bno055.h"
 #include "Include/test_modes.h"
 #include "Include/functions.h"
 
+extern volatile unsigned int time_ticks_5ms;
+extern char display_line[4][11];
 extern volatile unsigned char sw1_pressed_flag;
 extern volatile unsigned char sw2_pressed_flag;
 extern volatile unsigned char sw1_debounce_active;
@@ -160,6 +165,89 @@ void test_switch_hardware_debounce_fsm(void)
     TEST_PASS();
 }
 
+void test_mode2_discrete_three_pass_trim_calibration(void)
+{
+    TEST_CASE("Mode 2 Straight-Line 3-Pass Discrete Trim Calibration");
+
+    Mock_I2C_Reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 100, 0);
+    Init_BNO055();
+
+    ADC_Thumb = 400; // Mode 4 (TEST_MODE_STRAIGHT_CALIB)
+    straight_calib_speed_idx = STRAIGHT_SPEED_LOW;
+    time_ticks_5ms = 100;
+    Test_Modes_Process_Display();
+
+    // Verify Pass 1 starts with ZERO trim (both wheels at PWM_FULL = 1000)
+    test_mode_running = TRUE;
+    mode_in_start_delay = FALSE;
+    Start_Test_Mode_2_Straight();
+    ASSERT_TRUE(test_mode_running);
+    ASSERT_EQ(mode2_cal_state, MODE2_STATE_RUN_PASS);
+    ASSERT_EQ(mode2_pass_num, 1);
+    ASSERT_EQ(mode2_current_trim, 0);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, 1000);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, 1000);
+
+    // Simulate +5 deg drift right (heading 100 -> 105, so net_err = -5) during Pass 1 (3.0s = 600 ticks)
+    // Since car drifted right, Left wheel is faster -> trim becomes -15 (L=985, R=1000)
+    Mock_I2C_Set_BNO055_Present(TRUE, 105, 0);
+    time_ticks_5ms += STRAIGHT_PASS_RUN_TICKS;
+    Run_Test_Mode_2_Straight();
+
+    // Pass 1 complete: enters 0.8s pause, motors off, trim adjusted (0 + (-5 * 3) = -15)
+    ASSERT_EQ(mode2_cal_state, MODE2_STATE_PAUSE_ADJUST);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(mode2_current_trim, -15);
+
+    // Complete 0.8s pause -> starts Pass 2 with L=985, R=1000
+    time_ticks_5ms += STRAIGHT_PASS_PAUSE_TICKS;
+    Run_Test_Mode_2_Straight();
+    ASSERT_EQ(mode2_cal_state, MODE2_STATE_RUN_PASS);
+    ASSERT_EQ(mode2_pass_num, 2);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, 985);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, 1000);
+
+    // Simulate +2 deg residual drift right (heading 105 -> 107, net_err = -2) during Pass 2 (3.0s)
+    Mock_I2C_Set_BNO055_Present(TRUE, 107, 0);
+    time_ticks_5ms += STRAIGHT_PASS_RUN_TICKS;
+    Run_Test_Mode_2_Straight();
+    ASSERT_EQ(mode2_cal_state, MODE2_STATE_PAUSE_ADJUST);
+    ASSERT_EQ(mode2_current_trim, -19); // -15 + (-2 * 2) = -19
+
+    // Complete 0.8s pause -> starts Pass 3 with L=981, R=1000
+    time_ticks_5ms += STRAIGHT_PASS_PAUSE_TICKS;
+    Run_Test_Mode_2_Straight();
+    ASSERT_EQ(mode2_cal_state, MODE2_STATE_RUN_PASS);
+    ASSERT_EQ(mode2_pass_num, 3);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, 981);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, 1000);
+
+    // Simulate +1 deg final drift right (heading 107 -> 108, net_err = -1) during Pass 3 (3.0s)
+    Mock_I2C_Set_BNO055_Present(TRUE, 108, 0);
+    time_ticks_5ms += STRAIGHT_PASS_RUN_TICKS;
+    Run_Test_Mode_2_Straight();
+
+    // All 3 passes done! Motors stopped, trim saved (L-020), state = MODE2_STATE_DONE
+    ASSERT_FALSE(test_mode_running);
+    ASSERT_EQ(mode2_cal_state, MODE2_STATE_DONE);
+    ASSERT_EQ(trim_low_side, 'L');
+    ASSERT_EQ(trim_low_val, 20);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, WHEEL_OFF);
+
+    // Verify LCD displays L-TRM and R-TRM summary screen
+    time_ticks_5ms += 100;
+    Test_Modes_Process_Display();
+    ASSERT_TRUE(strcmp(display_line[0], "TRIM DONE ") == 0);
+    ASSERT_TRUE(strcmp(display_line[1], "L-TRM:0020") == 0);
+    ASSERT_TRUE(strcmp(display_line[2], "R-TRM:0000") == 0);
+
+    time_ticks_5ms = 0;
+    TEST_PASS();
+}
+
 void run_fsm_tests(void)
 {
     TEST_SUITE_START("Finite State Machines & Debounce Dynamics");
@@ -167,4 +255,5 @@ void run_fsm_tests(void)
     test_mode1_polygon_geometry_and_cycling();
     test_turntable_angle_cycling();
     test_switch_hardware_debounce_fsm();
+    test_mode2_discrete_three_pass_trim_calibration();
 }

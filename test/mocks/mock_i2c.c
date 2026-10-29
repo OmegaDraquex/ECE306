@@ -134,7 +134,7 @@ unsigned char I2C_Read_Byte(unsigned char ack)
             int yaw_raw = mock_yaw_dps << 4;
             unsigned int heading_raw = (unsigned int)(mock_heading_deg << 4);
 
-            switch (read_byte_idx)
+            switch ((active_reg - BNO055_GYR_DATA_Z_LSB_ADDR) + read_byte_idx)
             {
                 case 0: val = (unsigned char)(yaw_raw & 0xFF); break;
                 case 1: val = (unsigned char)((yaw_raw >> 8) & 0xFF); break;
