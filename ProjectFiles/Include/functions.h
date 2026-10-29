@@ -14,6 +14,8 @@
 #include "msp430.h"
 #include "Include/sensor.h"
 #include "Include/bno055.h"
+#include "Include/vl53l0x.h"
+#include "Include/optical_flow.h"
 #include "Include/test_modes.h"
 
 //------------------------------------------------------------------------------

@@ -25,14 +25,18 @@
 #define TEST_MODE_TURNTABLE         (4) // Mode 4: Precision Angle Turntable (90/180/360)
 #define TEST_MODE_FIGURE8           (5) // Mode 5: Autonomous Closed-Loop Figure-8
 #define TEST_MODE_AGILITY_SHOWCASE  (6) // Mode 6: Precision Agility & Stunt Showcase
+#define TEST_MODE_TOF_DIAG          (7) // Mode 7: VL53L0X Time-of-Flight Live Distance & Diagnostics
+#define TEST_MODE_FLOW_DIAG         (8) // Mode 8: PMW3901 Optical Flow (X,Y) Live Odometry
 
-// Thumbwheel ADC threshold boundaries (0..1023 divided into 7 divisions ~146 counts each)
-#define THUMB_MODE_0_MAX            (146)
-#define THUMB_MODE_1_MAX            (292)
-#define THUMB_MODE_2_MAX            (438)
-#define THUMB_MODE_3_MAX            (584)
-#define THUMB_MODE_4_MAX            (730)
-#define THUMB_MODE_5_MAX            (876)
+// Thumbwheel ADC threshold boundaries (0..1023 divided into 9 divisions ~113 counts each)
+#define THUMB_MODE_0_MAX            (113)
+#define THUMB_MODE_1_MAX            (227)
+#define THUMB_MODE_2_MAX            (341)
+#define THUMB_MODE_3_MAX            (455)
+#define THUMB_MODE_4_MAX            (569)
+#define THUMB_MODE_5_MAX            (682)
+#define THUMB_MODE_6_MAX            (796)
+#define THUMB_MODE_7_MAX            (910)
 
 // Straight Calibration Sub-Speeds
 #define STRAIGHT_SPEED_LOW          (1)
@@ -118,6 +122,12 @@ void Run_Test_Mode_5_Figure8(void);
 
 void Start_Test_Mode_6_Showcase(void);
 void Run_Test_Mode_6_Showcase(void);
+
+void Start_Test_Mode_7_TOF(void);
+void Run_Test_Mode_7_TOF(void);
+
+void Start_Test_Mode_8_Flow(void);
+void Run_Test_Mode_8_Flow(void);
 
 void Test_Modes_Process_Display(void);
 

@@ -1,0 +1,130 @@
+//==============================================================================
+// File Name: optical_flow.c
+// Description: Optical Flow driver polling the Seeed Studio XIAO SAMD21 I2C
+//              bridge (address 0x30). Accumulates real-time ground-plane (X, Y)
+//              displacement and provides origin zeroing.
+//
+// Author: Anthony Bianchi
+// Date: October 2026
+// Built with: Code Composer Studio v12+
+//==============================================================================
+
+#include "msp430.h"
+#include "Include/macros.h"
+#include "Include/ports.h"
+#include "Include/functions.h"
+#include "Include/bno055.h"
+#include "Include/optical_flow.h"
+
+unsigned char flow_sensor_present = FALSE;
+int flow_delta_x = 0;
+int flow_delta_y = 0;
+long flow_accum_x = 0;
+long flow_accum_y = 0;
+
+//------------------------------------------------------------------------------
+// Function: Init_Flow_Sensor
+// Description: Probes the XIAO SAMD21 I2C slave bridge at address 0x30.
+//              If the bridge answers with ACK, flags flow_sensor_present = TRUE.
+//------------------------------------------------------------------------------
+unsigned char Init_Flow_Sensor(void)
+{
+    unsigned char i;
+
+    flow_sensor_present = FALSE;
+    flow_accum_x = 0;
+    flow_accum_y = 0;
+    flow_delta_x = 0;
+    flow_delta_y = 0;
+
+    // Test probe write to address 0x30
+    if (!I2C_Start())
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+
+    if (!I2C_Write_Byte((FLOW_BRIDGE_I2C_ADDR << 1) | 0x01)) // Read request
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+
+    // Read initial 4 bytes to flush and verify ACK
+    for (i = 0; i < 4; i++)
+    {
+        (void)I2C_Read_Byte((i == 3) ? FALSE : TRUE);
+    }
+    I2C_Stop();
+
+    flow_sensor_present = TRUE;
+    return TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Flow_Sensor_Is_Connected
+// Description: Returns TRUE if the XIAO bridge is responding.
+//------------------------------------------------------------------------------
+unsigned char Flow_Sensor_Is_Connected(void)
+{
+    return flow_sensor_present;
+}
+
+//------------------------------------------------------------------------------
+// Function: Flow_Update_Odometry
+// Description: Polls the XIAO bridge for the latest delta (dX, dY) packet
+//              and integrates into cumulative (flow_accum_x, flow_accum_y).
+//------------------------------------------------------------------------------
+unsigned char Flow_Update_Odometry(void)
+{
+    unsigned char buf[4];
+    unsigned char i;
+    int dx, dy;
+
+    if (!flow_sensor_present)
+    {
+        return FALSE;
+    }
+
+    if (!I2C_Start())
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+
+    if (!I2C_Write_Byte((FLOW_BRIDGE_I2C_ADDR << 1) | 0x01)) // Read address
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+
+    for (i = 0; i < 4; i++)
+    {
+        buf[i] = I2C_Read_Byte((i == 3) ? FALSE : TRUE);
+    }
+    I2C_Stop();
+
+    // Assemble signed 16-bit little endian deltas
+    dx = (int)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
+    dy = (int)((unsigned int)buf[2] | ((unsigned int)buf[3] << 8));
+
+    flow_delta_x = dx;
+    flow_delta_y = dy;
+
+    flow_accum_x += (long)dx;
+    flow_accum_y += (long)dy;
+
+    return TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Flow_Reset_Origin
+// Description: Resets cumulative ground displacement coordinates to (0, 0).
+//------------------------------------------------------------------------------
+void Flow_Reset_Origin(void)
+{
+    flow_accum_x = 0;
+    flow_accum_y = 0;
+    flow_delta_x = 0;
+    flow_delta_y = 0;
+}

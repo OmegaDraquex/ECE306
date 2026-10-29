@@ -21,6 +21,8 @@
 #include "Include/functions.h"
 #include "Include/sensor.h"
 #include "Include/bno055.h"
+#include "Include/vl53l0x.h"
+#include "Include/optical_flow.h"
 #include "Include/test_modes.h"
 
 unsigned char current_test_mode = TEST_MODE_CIRCLE_IMU;
@@ -102,7 +104,7 @@ extern unsigned int dynamic_step_timeout;
 
 //------------------------------------------------------------------------------
 // Function: Get_Selected_Test_Mode
-// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 7 modes.
+// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 9 modes.
 //------------------------------------------------------------------------------
 unsigned char Get_Selected_Test_Mode(void)
 {
@@ -130,9 +132,17 @@ unsigned char Get_Selected_Test_Mode(void)
     {
         return TEST_MODE_FIGURE8;
     }
-    else
+    else if (ADC_Thumb <= THUMB_MODE_6_MAX)
     {
         return TEST_MODE_AGILITY_SHOWCASE;
+    }
+    else if (ADC_Thumb <= THUMB_MODE_7_MAX)
+    {
+        return TEST_MODE_TOF_DIAG;
+    }
+    else
+    {
+        return TEST_MODE_FLOW_DIAG;
     }
 }
 
@@ -169,8 +179,16 @@ static void Dispatch_Active_Test_Mode_Start(void)
             break;
 
         case TEST_MODE_AGILITY_SHOWCASE:
-        default:
             Start_Test_Mode_6_Showcase();
+            break;
+
+        case TEST_MODE_TOF_DIAG:
+            Start_Test_Mode_7_TOF();
+            break;
+
+        case TEST_MODE_FLOW_DIAG:
+        default:
+            Start_Test_Mode_8_Flow();
             break;
     }
 }
@@ -184,9 +202,11 @@ void Start_Selected_Test_Mode(void)
     mode_last_ticks = time_ticks_5ms;
     test_timer = 0;
 
-    // Mode 0 (IMU diagnostic display) starts instantly without movement.
-    // All other driving/calibration modes get a 2.5 second delay before motion.
-    if (current_test_mode == TEST_MODE_IMU_DIAG)
+    // Modes 0, 7, and 8 (diagnostic telemetry displays) start instantly without movement.
+    // All driving/calibration modes get a 2.5 second delay before motion.
+    if (current_test_mode == TEST_MODE_IMU_DIAG ||
+        current_test_mode == TEST_MODE_TOF_DIAG ||
+        current_test_mode == TEST_MODE_FLOW_DIAG)
     {
         mode_in_start_delay = FALSE;
         Dispatch_Active_Test_Mode_Start();
@@ -264,8 +284,16 @@ void Run_Selected_Test_Mode(void)
             break;
 
         case TEST_MODE_AGILITY_SHOWCASE:
-        default:
             Run_Test_Mode_6_Showcase();
+            break;
+
+        case TEST_MODE_TOF_DIAG:
+            Run_Test_Mode_7_TOF();
+            break;
+
+        case TEST_MODE_FLOW_DIAG:
+        default:
+            Run_Test_Mode_8_Flow();
             break;
     }
 }
@@ -1890,6 +1918,70 @@ void Run_Test_Mode_6_Showcase(void)
 }
 
 //==============================================================================
+// Test Mode 7: VL53L0X Time-of-Flight Live Distance & Diagnostics
+//==============================================================================
+void Start_Test_Mode_7_TOF(void)
+{
+    All_Motors_Off();
+    Emitter_Off();
+    display_changed = TRUE;
+}
+
+void Run_Test_Mode_7_TOF(void)
+{
+    unsigned int current_ticks = time_ticks_5ms;
+    unsigned int elapsed = current_ticks - mode_last_ticks;
+
+    if (elapsed > 0)
+    {
+        mode_last_ticks = current_ticks;
+        test_timer += elapsed;
+    }
+
+    // Poll distance every ~100ms (20 ticks)
+    if ((test_timer % 20) == 0)
+    {
+        if (vl53l0x_present)
+        {
+            VL53L0X_Read_Distance_mm();
+        }
+        display_changed = TRUE;
+    }
+}
+
+//==============================================================================
+// Test Mode 8: PMW3901 Optical Flow (X,Y) Live Odometry
+//==============================================================================
+void Start_Test_Mode_8_Flow(void)
+{
+    All_Motors_Off();
+    Emitter_Off();
+    display_changed = TRUE;
+}
+
+void Run_Test_Mode_8_Flow(void)
+{
+    unsigned int current_ticks = time_ticks_5ms;
+    unsigned int elapsed = current_ticks - mode_last_ticks;
+
+    if (elapsed > 0)
+    {
+        mode_last_ticks = current_ticks;
+        test_timer += elapsed;
+    }
+
+    // Poll optical flow displacement every ~25ms (5 ticks)
+    if ((test_timer % 5) == 0)
+    {
+        if (flow_sensor_present)
+        {
+            Flow_Update_Odometry();
+        }
+        display_changed = TRUE;
+    }
+}
+
+//==============================================================================
 // Test Mode Display Telemetry
 //==============================================================================
 void Test_Modes_Process_Display(void)
@@ -2379,7 +2471,6 @@ void Test_Modes_Process_Display(void)
             break;
 
         case TEST_MODE_AGILITY_SHOWCASE:
-        default:
             if (mode_in_start_delay)
             {
                 strcpy(display_line[LINE_1], "START DELAY");
@@ -2431,6 +2522,72 @@ void Test_Modes_Process_Display(void)
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
                 Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
+            }
+            break;
+
+        case TEST_MODE_TOF_DIAG:
+            strcpy(display_line[LINE_1], "TOF RANGE ");
+            if (!vl53l0x_present)
+            {
+                strcpy(display_line[LINE_2], "NO SENSOR ");
+                strcpy(display_line[LINE_3], "ADDR: 0x29");
+                strcpy(display_line[LINE_4], "CHECK WIRE");
+            }
+            else
+            {
+                display_line[LINE_2][0] = 'D';
+                display_line[LINE_2][1] = 'I';
+                display_line[LINE_2][2] = 'S';
+                display_line[LINE_2][3] = 'T';
+                display_line[LINE_2][4] = ':';
+                Format_4Digits_At(display_line[LINE_2], 5, vl53l0x_last_distance_mm);
+                display_line[LINE_2][9] = 'm';
+                display_line[LINE_2][10] = '\0';
+
+                if (vl53l0x_range_status == VL53L0X_RANGE_VALID)
+                {
+                    strcpy(display_line[LINE_3], "STAT: OK  ");
+                }
+                else
+                {
+                    strcpy(display_line[LINE_3], "OUT RANGE ");
+                }
+                strcpy(display_line[LINE_4], "SW2: STOP ");
+            }
+            break;
+
+        case TEST_MODE_FLOW_DIAG:
+        default:
+            strcpy(display_line[LINE_1], "FLOW TRACK");
+            if (!flow_sensor_present)
+            {
+                strcpy(display_line[LINE_2], "NO SENSOR ");
+                strcpy(display_line[LINE_3], "ADDR: 0x30");
+                strcpy(display_line[LINE_4], "CHECK WIRE");
+            }
+            else
+            {
+                // Format X displacement
+                display_line[LINE_2][0] = 'X';
+                display_line[LINE_2][1] = ':';
+                display_line[LINE_2][2] = (flow_accum_x >= 0) ? '+' : '-';
+                Format_4Digits_At(display_line[LINE_2], 3, (unsigned int)(flow_accum_x >= 0 ? flow_accum_x : -flow_accum_x));
+                display_line[LINE_2][7] = ' ';
+                display_line[LINE_2][8] = 'd';
+                display_line[LINE_2][9] = (char)('0' + ((flow_delta_x >= 0 ? flow_delta_x : -flow_delta_x) % 10));
+                display_line[LINE_2][10] = '\0';
+
+                // Format Y displacement
+                display_line[LINE_3][0] = 'Y';
+                display_line[LINE_3][1] = ':';
+                display_line[LINE_3][2] = (flow_accum_y >= 0) ? '+' : '-';
+                Format_4Digits_At(display_line[LINE_3], 3, (unsigned int)(flow_accum_y >= 0 ? flow_accum_y : -flow_accum_y));
+                display_line[LINE_3][7] = ' ';
+                display_line[LINE_3][8] = 'd';
+                display_line[LINE_3][9] = (char)('0' + ((flow_delta_y >= 0 ? flow_delta_y : -flow_delta_y) % 10));
+                display_line[LINE_3][10] = '\0';
+
+                strcpy(display_line[LINE_4], "SW1: ZERO ");
             }
             break;
     }

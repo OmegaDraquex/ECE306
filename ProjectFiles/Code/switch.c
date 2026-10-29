@@ -15,6 +15,8 @@
 #include "Include/ports.h"
 #include "Include/functions.h"
 #include "Include/sensor.h"
+#include "Include/vl53l0x.h"
+#include "Include/optical_flow.h"
 #include "Include/test_modes.h"
 
 extern volatile char state;
@@ -101,6 +103,13 @@ void switch_control(void)
                         Stop_Active_Test_Mode();
                         break;
                 }
+                display_changed = TRUE;
+                return;
+            }
+            else if (current_test_mode == TEST_MODE_FLOW_DIAG)
+            {
+                // In Mode 8 (Optical Flow), SW1 zeros the cumulative displacement
+                Flow_Reset_Origin();
                 display_changed = TRUE;
                 return;
             }

@@ -55,6 +55,10 @@ void main(void)
     // Probe and initialize Adafruit 9-DOF BNO055 IMU (graceful fallback if absent)
     Init_BNO055();
 
+    // Probe and initialize VL53L0X ToF and PMW3901 Flow sensors (graceful fallback if absent)
+    Init_VL53L0X();
+    Init_Flow_Sensor();
+
     // Keep IR Emitter OFF at startup to conserve battery and prevent USB
     // current overload during CCS flashing.
     Emitter_Off();
