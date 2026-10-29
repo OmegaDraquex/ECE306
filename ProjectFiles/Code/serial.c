@@ -400,6 +400,7 @@ __interrupt void eUSCI_A0_ISR(void)
             {
                 // Ring empty: disable TX interrupt to avoid spinning
                 UCA0IE &= ~UCTXIE;
+                UCA0IFG |= UCTXIFG;
             }
             break;
 
@@ -465,6 +466,7 @@ __interrupt void eUSCI_A1_ISR(void)
             {
                 // Ring empty: disable TX interrupt to avoid spinning
                 UCA1IE &= ~UCTXIE;
+                UCA1IFG |= UCTXIFG;
             }
             break;
 
@@ -826,6 +828,7 @@ void Homework_8_Handle_SW1(void)
     hw8_rx_accumulator[0] = '\0';
     hw8_last_ticks = time_ticks_5ms;
     hw8_fsm_state = HW8_STATE_WAIT_TX;
+    serial_relay_mode = FALSE;
     hw8_countdown_ticks = HW8_DELAY_2S_TICKS; // 2.0 seconds (400 * 5ms)
     display_changed = TRUE;
 }
@@ -843,6 +846,7 @@ void Homework_8_Handle_SW2(void)
     hw8_rx_accumulator[0] = '\0';
     hw8_last_ticks = time_ticks_5ms;
     hw8_fsm_state = HW8_STATE_WAIT_TX;
+    serial_relay_mode = FALSE;
     hw8_countdown_ticks = HW8_DELAY_2S_TICKS; // 2.0 seconds (400 * 5ms)
     display_changed = TRUE;
 }

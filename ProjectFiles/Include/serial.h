@@ -39,8 +39,8 @@
 #define BAUD_115200_MCTLW           (0x5551)
 
 // 460,800 Baud: N = 17.3611 -> BRW = 1, MCTLW = 0x4A11 (UCOS16=1, UCF=1, UCS=0x4A)
-#define BAUD_460800_BRW             (1)
-#define BAUD_460800_MCTLW           (0xBB21)
+#define BAUD_460800_BRW             (17)
+#define BAUD_460800_MCTLW           (0x4A00)
 
 // 9,600 Baud: N = 833.3333 -> BRW = 52, MCTLW = 0x4911 (UCOS16=1, UCF=1, UCS=0x49)
 #define BAUD_9600_BRW               (52)
