@@ -27,6 +27,7 @@ int bno055_current_yaw_rate = 0;
 #define I2C_DELAY()             __delay_cycles(16)
 #define I2C_CLOCK_STRETCH_LIMIT (4000)
 
+#ifndef HOST_MOCK_I2C
 //------------------------------------------------------------------------------
 // Low-Level I2C Pin Control (Open-Drain Simulation)
 // For Open-Drain:
@@ -72,6 +73,7 @@ static unsigned char SDA_Read(void)
 {
     return (P2IN & SLOW_CLK) ? 1 : 0;
 }
+#endif /* HOST_MOCK_I2C */
 
 //------------------------------------------------------------------------------
 // Function: Init_I2C_BitBang
@@ -97,6 +99,7 @@ void Init_I2C_BitBang(void)
     I2C_DELAY();
 }
 
+#ifndef HOST_MOCK_I2C
 //------------------------------------------------------------------------------
 // Function: I2C_Start
 // Description: Generates I2C START condition: SDA transitions High->Low while SCL is High.
@@ -234,6 +237,7 @@ unsigned char I2C_Read_Byte(unsigned char ack)
 
     return data;
 }
+#endif /* HOST_MOCK_I2C */
 
 //------------------------------------------------------------------------------
 // High-Level BNO055 Register Access
@@ -444,7 +448,7 @@ unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
 
     if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 4))
     {
-        raw_yaw = (int)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
+        raw_yaw = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
         bno055_current_yaw_rate = (raw_yaw >> 4);
 
         raw_heading = ((unsigned int)buf[3] << 8) | (unsigned int)buf[2];

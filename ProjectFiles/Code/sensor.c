@@ -314,12 +314,54 @@ void Advance_Calibration_Step(void)
     }
 }
 
+//------------------------------------------------------------------------------
+// Function: Get_Line_Sensors_Atomic
+// Description: Atomically snapshots both left and right line detector readings
+//              within a critical section, eliminating cross-channel sample skew
+//              caused by ADC ISR preemption between detector readings.
+//------------------------------------------------------------------------------
+void Get_Line_Sensors_Atomic(unsigned int *left, unsigned int *right)
+{
+    unsigned int l, r;
+    unsigned short sr = __get_SR_register();
+    __bic_SR_register(GIE);
+    l = ADC_Left_Det;
+    r = ADC_Right_Det;
+    __bis_SR_register(sr & GIE);
+
+    if (left != 0)
+    {
+        *left = l;
+    }
+    if (right != 0)
+    {
+        *right = r;
+    }
+}
+
+//------------------------------------------------------------------------------
+// Function: Get_Battery_Voltage_Atomic
+// Description: Atomically reads the EMA-filtered battery voltage.
+//------------------------------------------------------------------------------
+unsigned int Get_Battery_Voltage_Atomic(void)
+{
+    unsigned int v;
+    unsigned short sr = __get_SR_register();
+    __bic_SR_register(GIE);
+    v = bat_voltage_hundredths;
+    __bis_SR_register(sr & GIE);
+    return v;
+}
+
 unsigned char Evaluate_Line_Position(void)
 {
-    unsigned char left_black  = (ADC_Left_Det  >= thresh_black_left);
-    unsigned char right_black = (ADC_Right_Det >= thresh_black_right);
-    unsigned char left_gray   = (ADC_Left_Det  >= thresh_gray_left);
-    unsigned char right_gray  = (ADC_Right_Det >= thresh_gray_right);
+    unsigned int l_det, r_det;
+    Get_Line_Sensors_Atomic(&l_det, &r_det);
+
+    unsigned char left_black  = (l_det >= thresh_black_left);
+    unsigned char right_black = (r_det >= thresh_black_right);
+    unsigned char left_gray   = (l_det >= thresh_gray_left);
+    unsigned char right_gray  = (r_det >= thresh_gray_right);
 
     if (left_black && right_black)
     {

@@ -60,12 +60,25 @@ void disable_switch_SW2(void)
 //------------------------------------------------------------------------------
 void switch_control(void)
 {
-    unsigned char mode;
+    unsigned char mode = Get_Selected_Test_Mode();
 
     // Handle Switch 1 actuation
     if (sw1_pressed_flag)
     {
         sw1_pressed_flag = FALSE;
+
+        if (mode == TEST_MODE_PROJECT_8)
+        {
+            Project_8_Handle_SW1();
+            display_changed = TRUE;
+            return;
+        }
+        else if (mode == TEST_MODE_HW_8)
+        {
+            Homework_8_Handle_SW1();
+            display_changed = TRUE;
+            return;
+        }
 
         if (test_mode_running)
         {
@@ -132,6 +145,19 @@ void switch_control(void)
     if (sw2_pressed_flag)
     {
         sw2_pressed_flag = FALSE;
+
+        if (mode == TEST_MODE_PROJECT_8)
+        {
+            Project_8_Handle_SW2();
+            display_changed = TRUE;
+            return;
+        }
+        else if (mode == TEST_MODE_HW_8)
+        {
+            Homework_8_Handle_SW2();
+            display_changed = TRUE;
+            return;
+        }
 
         if (test_mode_running)
         {

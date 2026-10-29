@@ -24,8 +24,9 @@
 #include "Include/vl53l0x.h"
 #include "Include/optical_flow.h"
 #include "Include/test_modes.h"
+#include "Include/serial.h"
 
-unsigned char current_test_mode = TEST_MODE_CIRCLE_IMU;
+unsigned char current_test_mode = TEST_MODE_PROJECT_8;
 unsigned char test_mode_running = FALSE;
 
 unsigned int straight_calib_speed_idx = STRAIGHT_SPEED_LOW;
@@ -104,39 +105,47 @@ extern unsigned int dynamic_step_timeout;
 
 //------------------------------------------------------------------------------
 // Function: Get_Selected_Test_Mode
-// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 9 modes.
+// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 11 modes.
 //------------------------------------------------------------------------------
 unsigned char Get_Selected_Test_Mode(void)
 {
     if (ADC_Thumb <= THUMB_MODE_0_MAX)
     {
-        return TEST_MODE_IMU_DIAG;
+        return TEST_MODE_PROJECT_8;
     }
     else if (ADC_Thumb <= THUMB_MODE_1_MAX)
     {
-        return TEST_MODE_CIRCLE_IMU;
+        return TEST_MODE_HW_8;
     }
     else if (ADC_Thumb <= THUMB_MODE_2_MAX)
     {
-        return TEST_MODE_STRAIGHT_CALIB;
+        return TEST_MODE_IMU_DIAG;
     }
     else if (ADC_Thumb <= THUMB_MODE_3_MAX)
     {
-        return TEST_MODE_VOLTAGE_CALIB;
+        return TEST_MODE_CIRCLE_IMU;
     }
     else if (ADC_Thumb <= THUMB_MODE_4_MAX)
     {
-        return TEST_MODE_TURNTABLE;
+        return TEST_MODE_STRAIGHT_CALIB;
     }
     else if (ADC_Thumb <= THUMB_MODE_5_MAX)
     {
-        return TEST_MODE_FIGURE8;
+        return TEST_MODE_VOLTAGE_CALIB;
     }
     else if (ADC_Thumb <= THUMB_MODE_6_MAX)
     {
-        return TEST_MODE_AGILITY_SHOWCASE;
+        return TEST_MODE_TURNTABLE;
     }
     else if (ADC_Thumb <= THUMB_MODE_7_MAX)
+    {
+        return TEST_MODE_FIGURE8;
+    }
+    else if (ADC_Thumb <= THUMB_MODE_8_MAX)
+    {
+        return TEST_MODE_AGILITY_SHOWCASE;
+    }
+    else if (ADC_Thumb <= THUMB_MODE_9_MAX)
     {
         return TEST_MODE_TOF_DIAG;
     }
@@ -154,6 +163,14 @@ static void Dispatch_Active_Test_Mode_Start(void)
 {
     switch (current_test_mode)
     {
+        case TEST_MODE_PROJECT_8:
+            Init_Project_8_State();
+            break;
+
+        case TEST_MODE_HW_8:
+            Init_Homework_8_State();
+            break;
+
         case TEST_MODE_IMU_DIAG:
             Start_Test_Mode_0_Diag();
             break;
@@ -202,9 +219,10 @@ void Start_Selected_Test_Mode(void)
     mode_last_ticks = time_ticks_5ms;
     test_timer = 0;
 
-    // Modes 0, 7, and 8 (diagnostic telemetry displays) start instantly without movement.
-    // All driving/calibration modes get a 2.5 second delay before motion.
-    if (current_test_mode == TEST_MODE_IMU_DIAG ||
+    // Modes Project 8, HW8, IMU Diag, ToF Diag, Flow Diag start instantly without motor delay
+    if (current_test_mode == TEST_MODE_PROJECT_8 ||
+        current_test_mode == TEST_MODE_HW_8 ||
+        current_test_mode == TEST_MODE_IMU_DIAG ||
         current_test_mode == TEST_MODE_TOF_DIAG ||
         current_test_mode == TEST_MODE_FLOW_DIAG)
     {
@@ -259,6 +277,14 @@ void Run_Selected_Test_Mode(void)
 
     switch (current_test_mode)
     {
+        case TEST_MODE_PROJECT_8:
+            Run_Project_8();
+            break;
+
+        case TEST_MODE_HW_8:
+            Run_Homework_8();
+            break;
+
         case TEST_MODE_IMU_DIAG:
             Run_Test_Mode_0_Diag();
             break;
@@ -539,7 +565,11 @@ void Run_Test_Mode_1_IMU_Circle(void)
     test_timer += elapsed;
     mode1_sub_timer += elapsed;
 
+    unsigned int adc_l_det;
+    unsigned int adc_r_det;
+
     Update_Project7_Time_Math();
+    Get_Line_Sensors_Atomic(&adc_l_det, &adc_r_det);
 
     // ONLY poll I2C during states that need IMU (Lap 1, Entry Turn, Chord, Vertex Turn)
     // This keeps Intercept & Line Alignment at 100% full ADC speed with zero I2C latency!
@@ -585,29 +615,29 @@ void Run_Test_Mode_1_IMU_Circle(void)
             if (mode1_sub_timer >= P7_INTERCEPT_BLIND_TICKS)
             {
                 if ((mode1_sub_timer >= dynamic_intercept_decel) ||
-                    (ADC_Left_Det >= thresh_gray_left) ||
-                    (ADC_Right_Det >= thresh_gray_right))
+                    (adc_l_det >= thresh_gray_left) ||
+                    (adc_r_det >= thresh_gray_right))
                 {
                     Set_DAC_Target(DAC_CREEP_VALUE);
                 }
 
-                if ((ADC_Left_Det >= thresh_black_left) &&
+                if ((adc_l_det >= thresh_black_left) &&
                     (mode1_line_first == DETECTOR_NONE))
                 {
                     mode1_line_first = DETECTOR_LEFT;
                 }
-                else if ((ADC_Right_Det >= thresh_black_right) &&
+                else if ((adc_r_det >= thresh_black_right) &&
                          (mode1_line_first == DETECTOR_NONE))
                 {
                     mode1_line_first = DETECTOR_RIGHT;
                 }
 
-                if ((ADC_Left_Det >= thresh_black_left) ||
-                    (ADC_Right_Det >= thresh_black_right))
+                if ((adc_l_det >= thresh_black_left) ||
+                    (adc_r_det >= thresh_black_right))
                 {
                     if (mode1_line_first == DETECTOR_NONE)
                     {
-                        mode1_line_first = (ADC_Left_Det >= ADC_Right_Det)
+                        mode1_line_first = (adc_l_det >= adc_r_det)
                                            ? DETECTOR_LEFT : DETECTOR_RIGHT;
                     }
 
@@ -635,8 +665,8 @@ void Run_Test_Mode_1_IMU_Circle(void)
             {
                 All_Motors_Off();
             }
-            else if ((ADC_Left_Det >= thresh_black_left) ||
-                     (ADC_Right_Det >= thresh_black_right) ||
+            else if ((adc_l_det >= thresh_black_left) ||
+                     (adc_r_det >= thresh_black_right) ||
                      (mode1_sub_timer >= (P7_DEADTIME_TICKS + P7_SMART_BRAKE_TICKS)))
             {
                 All_Motors_Off();
@@ -675,8 +705,8 @@ void Run_Test_Mode_1_IMU_Circle(void)
             if (mode1_sub_timer >= P7_TURN_INIT_MIN_TICKS)
             {
                 aligned_sensor_black = (mode1_circle_dir == DIR_CW)
-                    ? (ADC_Right_Det >= thresh_black_right)
-                    : (ADC_Left_Det >= thresh_black_left);
+                    ? (adc_r_det >= thresh_black_right)
+                    : (adc_l_det >= thresh_black_left);
 
                 if (aligned_sensor_black || (mode1_sub_timer >= dynamic_turn_init_max))
                 {
@@ -701,8 +731,8 @@ void Run_Test_Mode_1_IMU_Circle(void)
 
         case MODE1_STATE_STEP_OUTER:
             outer_sees_white = (mode1_circle_dir == DIR_CW)
-                ? (ADC_Left_Det < thresh_black_left)
-                : (ADC_Right_Det < thresh_black_right);
+                ? (adc_l_det < thresh_black_left)
+                : (adc_r_det < thresh_black_right);
 
             mode1_align_fwd += elapsed;
 
@@ -728,8 +758,8 @@ void Run_Test_Mode_1_IMU_Circle(void)
 
         case MODE1_STATE_STEP_INNER:
             inner_sees_black = (mode1_circle_dir == DIR_CW)
-                ? (ADC_Right_Det >= thresh_black_right)
-                : (ADC_Left_Det >= thresh_black_left);
+                ? (adc_r_det >= thresh_black_right)
+                : (adc_l_det >= thresh_black_left);
 
             mode1_align_fwd += elapsed;
 
@@ -751,7 +781,7 @@ void Run_Test_Mode_1_IMU_Circle(void)
             // simultaneously for at least 150ms dead-halt. If not, continue alternating steps.
             All_Motors_Off();
 
-            if ((ADC_Left_Det >= thresh_black_left) && (ADC_Right_Det >= thresh_black_right))
+            if ((adc_l_det >= thresh_black_left) && (adc_r_det >= thresh_black_right))
             {
                 if (mode1_sub_timer >= (P7_DEADTIME_TICKS + 25))
                 {
@@ -964,8 +994,8 @@ void Run_Test_Mode_1_IMU_Circle(void)
             // Check for black line intercept at next vertex (after 800ms blanking period to clear departure line)
             if (mode1_sub_timer >= POLY_BLANKING_TICKS)
             {
-                if ((ADC_Left_Det >= thresh_black_left) ||
-                    (ADC_Right_Det >= thresh_black_right) ||
+                if ((adc_l_det >= thresh_black_left) ||
+                    (adc_r_det >= thresh_black_right) ||
                     (mode1_sub_timer >= POLY_MAX_CHORD_TICKS))
                 {
                     All_Motors_Off();
@@ -1272,9 +1302,18 @@ static void Format_DAC_Voltage(char *buffer, unsigned int dac)
     buffer[3] = 'T';
     buffer[4] = ':';
     buffer[5] = '~';
-    buffer[6] = (char)('0' + (tenths / 10));
-    buffer[7] = '.';
-    buffer[8] = (char)('0' + (tenths % 10));
+    {
+        unsigned char tens_d = 0;
+        unsigned int rem_t = tenths;
+        while (rem_t >= 10)
+        {
+            rem_t -= 10;
+            tens_d++;
+        }
+        buffer[6] = (char)('0' + tens_d);
+        buffer[7] = '.';
+        buffer[8] = (char)('0' + rem_t);
+    }
     buffer[9] = 'V';
     buffer[10] = '\0';
 }
@@ -1834,7 +1873,11 @@ void Run_Test_Mode_6_Showcase(void)
                 showcase_stage = SHOWCASE_STAGE_SNAP180;
                 showcase_sub_timer = 0;
                 // Target: turn 180 degrees from origin
-                showcase_target_heading = (current_h + 180) % 360;
+                showcase_target_heading = current_h + 180;
+                if (showcase_target_heading >= 360)
+                {
+                    showcase_target_heading -= 360;
+                }
                 display_changed = TRUE;
             }
             break;
@@ -1861,7 +1904,11 @@ void Run_Test_Mode_6_Showcase(void)
                 All_Motors_Off();
                 showcase_stage = SHOWCASE_STAGE_SLALOM1;
                 showcase_sub_timer = 0;
-                showcase_target_heading = (current_h + 60) % 360;
+                showcase_target_heading = current_h + 60;
+                if (showcase_target_heading >= 360)
+                {
+                    showcase_target_heading -= 360;
+                }
                 display_changed = TRUE;
             }
             break;
@@ -2002,7 +2049,7 @@ static unsigned int Get_Start_Delay_Remaining_Tenths(void)
     {
         remaining = TIME_2_5_SEC - mode_start_delay_timer;
     }
-    return (remaining >> 2) / 5;
+    return TICKS_5MS_TO_TENTHS(remaining);
 }
 
 void Test_Modes_Process_Display(void)
@@ -2016,6 +2063,14 @@ void Test_Modes_Process_Display(void)
 
     switch (mode)
     {
+        case TEST_MODE_PROJECT_8:
+            Project8_Process_Display();
+            return;
+
+        case TEST_MODE_HW_8:
+            Homework8_Process_Display();
+            return;
+
         case TEST_MODE_IMU_DIAG:
             if (!bno055_present)
             {
@@ -2166,7 +2221,7 @@ void Test_Modes_Process_Display(void)
                 display_line[LINE_3][8] = ' ';
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
-                Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], TICKS_5MS_TO_TENTHS(test_timer));
             }
             break;
 
@@ -2276,7 +2331,7 @@ void Test_Modes_Process_Display(void)
                 Format_4Digits_At(display_line[LINE_3], 5, (mode2_current_trim >= 0) ? (unsigned int)mode2_current_trim : (unsigned int)(-mode2_current_trim));
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
-                Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], TICKS_5MS_TO_TENTHS(test_timer));
             }
             break;
 
@@ -2448,7 +2503,7 @@ void Test_Modes_Process_Display(void)
                 Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)turntable_accum_deg);
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
-                Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], TICKS_5MS_TO_TENTHS(test_timer));
             }
             break;
 
@@ -2487,7 +2542,7 @@ void Test_Modes_Process_Display(void)
                 display_line[LINE_3][8] = ' ';
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
-                Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], TICKS_5MS_TO_TENTHS(test_timer));
             }
             break;
 
@@ -2542,7 +2597,7 @@ void Test_Modes_Process_Display(void)
                 display_line[LINE_3][8] = ' ';
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
-                Format_Timer_Line(display_line[LINE_4], (test_timer >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], TICKS_5MS_TO_TENTHS(test_timer));
             }
             break;
 
@@ -2595,7 +2650,11 @@ void Test_Modes_Process_Display(void)
                 Format_4Digits_At(display_line[LINE_2], 3, (unsigned int)(flow_accum_x >= 0 ? flow_accum_x : -flow_accum_x));
                 display_line[LINE_2][7] = ' ';
                 display_line[LINE_2][8] = 'd';
-                display_line[LINE_2][9] = (char)('0' + ((flow_delta_x >= 0 ? flow_delta_x : -flow_delta_x) % 10));
+                {
+                    unsigned int abs_dx = (unsigned int)(flow_delta_x >= 0 ? flow_delta_x : -flow_delta_x);
+                    while (abs_dx >= 10) { abs_dx -= 10; }
+                    display_line[LINE_2][9] = (char)('0' + abs_dx);
+                }
                 display_line[LINE_2][10] = '\0';
 
                 // Format Y displacement
@@ -2605,7 +2664,11 @@ void Test_Modes_Process_Display(void)
                 Format_4Digits_At(display_line[LINE_3], 3, (unsigned int)(flow_accum_y >= 0 ? flow_accum_y : -flow_accum_y));
                 display_line[LINE_3][7] = ' ';
                 display_line[LINE_3][8] = 'd';
-                display_line[LINE_3][9] = (char)('0' + ((flow_delta_y >= 0 ? flow_delta_y : -flow_delta_y) % 10));
+                {
+                    unsigned int abs_dy = (unsigned int)(flow_delta_y >= 0 ? flow_delta_y : -flow_delta_y);
+                    while (abs_dy >= 10) { abs_dy -= 10; }
+                    display_line[LINE_3][9] = (char)('0' + abs_dy);
+                }
                 display_line[LINE_3][10] = '\0';
 
                 strcpy(display_line[LINE_4], "SW1: ZERO ");

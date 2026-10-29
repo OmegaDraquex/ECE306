@@ -18,25 +18,29 @@
 #include "msp430.h"
 
 // Thumbwheel Mode Selection Enums
-#define TEST_MODE_IMU_DIAG          (0) // Mode 0: Live IMU Telemetry Diagnostic (Heading, Yaw, Calib)
-#define TEST_MODE_CIRCLE_IMU        (1) // Mode 1: IMU Smooth Circle & Laps
-#define TEST_MODE_STRAIGHT_CALIB    (2) // Mode 2: Multi-Speed Straight Calibrator
-#define TEST_MODE_VOLTAGE_CALIB     (3) // Mode 3: Minimum Speed & Stiction Calibrator
-#define TEST_MODE_TURNTABLE         (4) // Mode 4: Precision Angle Turntable (90/180/360)
-#define TEST_MODE_FIGURE8           (5) // Mode 5: Autonomous Closed-Loop Figure-8
-#define TEST_MODE_AGILITY_SHOWCASE  (6) // Mode 6: Precision Agility & Stunt Showcase
-#define TEST_MODE_TOF_DIAG          (7) // Mode 7: VL53L0X Time-of-Flight Live Distance & Diagnostics
-#define TEST_MODE_FLOW_DIAG         (8) // Mode 8: PMW3901 Optical Flow (X,Y) Live Odometry
+#define TEST_MODE_PROJECT_8         (0) // Mode 0: Project 8 Serial Comm (AD2 10-Char Echo, Dynamic Baud)
+#define TEST_MODE_HW_8              (1) // Mode 1: Homework 8 Serial Loopback (2.0s Timed "NCSU  #1", Relay)
+#define TEST_MODE_IMU_DIAG          (2) // Mode 2: Live IMU Telemetry Diagnostic (Heading, Yaw, Calib)
+#define TEST_MODE_CIRCLE_IMU        (3) // Mode 3: IMU Smooth Circle & Inscribed Polygon
+#define TEST_MODE_STRAIGHT_CALIB    (4) // Mode 4: Multi-Speed Straight Calibrator
+#define TEST_MODE_VOLTAGE_CALIB     (5) // Mode 5: Minimum Speed & Stiction Calibrator
+#define TEST_MODE_TURNTABLE         (6) // Mode 6: Precision Angle Turntable (90/180/360)
+#define TEST_MODE_FIGURE8           (7) // Mode 7: Autonomous Closed-Loop Figure-8
+#define TEST_MODE_AGILITY_SHOWCASE  (8) // Mode 8: Precision Agility & Stunt Showcase
+#define TEST_MODE_TOF_DIAG          (9) // Mode 9: VL53L0X Time-of-Flight Live Distance & Diagnostics
+#define TEST_MODE_FLOW_DIAG         (10)// Mode 10: PMW3901 Optical Flow (X,Y) Live Odometry
 
-// Thumbwheel ADC threshold boundaries (0..1023 divided into 9 divisions ~113 counts each)
-#define THUMB_MODE_0_MAX            (113)
-#define THUMB_MODE_1_MAX            (227)
-#define THUMB_MODE_2_MAX            (341)
-#define THUMB_MODE_3_MAX            (455)
-#define THUMB_MODE_4_MAX            (569)
-#define THUMB_MODE_5_MAX            (682)
-#define THUMB_MODE_6_MAX            (796)
-#define THUMB_MODE_7_MAX            (910)
+// Thumbwheel ADC threshold boundaries (0..1023 divided into 11 divisions ~93 counts each)
+#define THUMB_MODE_0_MAX            (93)
+#define THUMB_MODE_1_MAX            (186)
+#define THUMB_MODE_2_MAX            (279)
+#define THUMB_MODE_3_MAX            (372)
+#define THUMB_MODE_4_MAX            (465)
+#define THUMB_MODE_5_MAX            (558)
+#define THUMB_MODE_6_MAX            (651)
+#define THUMB_MODE_7_MAX            (744)
+#define THUMB_MODE_8_MAX            (837)
+#define THUMB_MODE_9_MAX            (930)
 
 // Straight Calibration Sub-Speeds
 #define STRAIGHT_SPEED_LOW          (1)

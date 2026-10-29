@@ -19,6 +19,7 @@
 #include "Include/sensor.h"
 #include "Include/bno055.h"
 #include "Include/test_modes.h"
+#include "Include/serial.h"
 
 volatile char event = NONE;
 volatile char state = WAIT;
@@ -62,6 +63,9 @@ void main(void)
     Init_VL53L0X();
     Init_Flow_Sensor();
 
+    // Initialize eUSCI_A0 (J9 / AD2) and eUSCI_A1 (J14 / USB Backchannel) dual UARTs
+    Init_Serial();
+
     // Keep IR Emitter OFF at startup to conserve battery and prevent USB
     // current overload during CCS flashing.
     Emitter_Off();
@@ -82,6 +86,9 @@ void main(void)
 
         // Monitor H-Bridge outputs to prevent shoot-through damage
         Check_Motor_Safety();
+
+        // Process incoming and outgoing serial UART telemetry on J9 and J14
+        Process_Serial_IO();
 
         // Dispatch interrupt-latched switch events
         switch_control();

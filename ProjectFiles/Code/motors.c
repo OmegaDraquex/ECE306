@@ -124,6 +124,10 @@ void All_Motors_Off(void)
     RIGHT_REVERSE_SPEED = WHEEL_OFF;
     LEFT_FORWARD_SPEED  = WHEEL_OFF;
     LEFT_REVERSE_SPEED  = WHEEL_OFF;
+    left_bridge_dir     = MOTOR_DIR_OFF;
+    right_bridge_dir    = MOTOR_DIR_OFF;
+    left_in_deadtime    = FALSE;
+    right_in_deadtime   = FALSE;
 }
 
 //------------------------------------------------------------------------------
@@ -377,6 +381,8 @@ void Run_Project_7(void)
     unsigned char line_pos;
     unsigned char tick_weight;
     unsigned long scaled_progress_delta;
+    unsigned int adc_l_det;
+    unsigned int adc_r_det;
 
     if (elapsed_ticks == RESET_STATE)
     {
@@ -386,6 +392,7 @@ void Run_Project_7(void)
     p7_timer  += elapsed_ticks;
 
     Update_Project7_Time_Math();
+    Get_Line_Sensors_Atomic(&adc_l_det, &adc_r_det);
 
     switch (p7_state)
     {
@@ -416,29 +423,29 @@ void Run_Project_7(void)
             if (p7_timer >= P7_INTERCEPT_BLIND_TICKS)
             {
                 if ((p7_timer >= dynamic_intercept_decel) ||
-                    (ADC_Left_Det >= thresh_gray_left) ||
-                    (ADC_Right_Det >= thresh_gray_right))
+                    (adc_l_det >= thresh_gray_left) ||
+                    (adc_r_det >= thresh_gray_right))
                 {
                     Set_DAC_Target(DAC_CREEP_VALUE);
                 }
 
-                if ((ADC_Left_Det >= thresh_black_left) &&
+                if ((adc_l_det >= thresh_black_left) &&
                     (line_first_detected == DETECTOR_NONE))
                 {
                     line_first_detected = DETECTOR_LEFT;
                 }
-                else if ((ADC_Right_Det >= thresh_black_right) &&
+                else if ((adc_r_det >= thresh_black_right) &&
                          (line_first_detected == DETECTOR_NONE))
                 {
                     line_first_detected = DETECTOR_RIGHT;
                 }
 
-                if ((ADC_Left_Det >= thresh_black_left) ||
-                    (ADC_Right_Det >= thresh_black_right))
+                if ((adc_l_det >= thresh_black_left) ||
+                    (adc_r_det >= thresh_black_right))
                 {
                     if (line_first_detected == DETECTOR_NONE)
                     {
-                        line_first_detected = (ADC_Left_Det >= ADC_Right_Det)
+                        line_first_detected = (adc_l_det >= adc_r_det)
                                               ? DETECTOR_LEFT : DETECTOR_RIGHT;
                     }
 
@@ -469,8 +476,8 @@ void Run_Project_7(void)
             {
                 All_Motors_Off();
             }
-            else if ((ADC_Left_Det >= thresh_black_left) ||
-                     (ADC_Right_Det >= thresh_black_right) ||
+            else if ((adc_l_det >= thresh_black_left) ||
+                     (adc_r_det >= thresh_black_right) ||
                      (p7_timer >= (P7_DEADTIME_TICKS + P7_SMART_BRAKE_TICKS)))
             {
                 All_Motors_Off();
@@ -509,8 +516,8 @@ void Run_Project_7(void)
             if (p7_timer >= P7_TURN_INIT_MIN_TICKS)
             {
                 unsigned char aligned_sensor_black = (circle_direction == DIR_CW)
-                    ? (ADC_Right_Det >= thresh_black_right)
-                    : (ADC_Left_Det >= thresh_black_left);
+                    ? (adc_r_det >= thresh_black_right)
+                    : (adc_l_det >= thresh_black_left);
 
                 if (aligned_sensor_black || (p7_timer >= dynamic_turn_init_max))
                 {
@@ -536,8 +543,8 @@ void Run_Project_7(void)
         case P7_STEP_OUTER_WHEEL:
         {
             unsigned char outer_sees_white = (circle_direction == DIR_CW)
-                ? (ADC_Left_Det < thresh_black_left)
-                : (ADC_Right_Det < thresh_black_right);
+                ? (adc_l_det < thresh_black_left)
+                : (adc_r_det < thresh_black_right);
 
             align_forward_ticks += elapsed_ticks;
 
@@ -565,8 +572,8 @@ void Run_Project_7(void)
         case P7_STEP_INNER_WHEEL:
         {
             unsigned char inner_sees_black = (circle_direction == DIR_CW)
-                ? (ADC_Right_Det >= thresh_black_right)
-                : (ADC_Left_Det >= thresh_black_left);
+                ? (adc_r_det >= thresh_black_right)
+                : (adc_l_det >= thresh_black_left);
 
             align_forward_ticks += elapsed_ticks;
 
@@ -577,8 +584,8 @@ void Run_Project_7(void)
                 p7_timer = STARTCOUNT;
                 walk_cycle++;
 
-                unsigned char both_black = (ADC_Left_Det >= thresh_black_left) &&
-                                           (ADC_Right_Det >= thresh_black_right);
+                unsigned char both_black = (adc_l_det >= thresh_black_left) &&
+                                           (adc_r_det >= thresh_black_right);
 
                 if (both_black || (walk_cycle >= P7_MAX_WALK_CYCLES))
                 {

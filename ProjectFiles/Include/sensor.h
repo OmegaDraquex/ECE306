@@ -66,4 +66,8 @@ void Advance_Calibration_Step(void);
 void Compute_Calibration_Thresholds(void);
 unsigned char Evaluate_Line_Position(void);
 
+// Atomic Snapshot Accessors (Eliminates ISR preemption skew)
+void Get_Line_Sensors_Atomic(unsigned int *left, unsigned int *right);
+unsigned int Get_Battery_Voltage_Atomic(void);
+
 #endif /* SENSOR_H_ */

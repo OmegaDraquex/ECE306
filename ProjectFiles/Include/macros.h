@@ -42,37 +42,59 @@
 #define LINE_2                 (1)
 #define LINE_3                 (2)
 #define LINE_4                 (3)
-#define FIRST_CHAR             (0)
+#define FIRST_CHAR             (0U)
 
 // LCD Character Column Positions (0 through 9)
-#define COL_0                  (0)
-#define COL_1                  (1)
-#define COL_2                  (2)
-#define COL_3                  (3)
-#define COL_4                  (4)
-#define COL_5                  (5)
-#define COL_6                  (6)
-#define COL_7                  (7)
-#define COL_8                  (8)
-#define COL_9                  (9)
+#define COL_0                  (0U)
+#define COL_1                  (1U)
+#define COL_2                  (2U)
+#define COL_3                  (3U)
+#define COL_4                  (4U)
+#define COL_5                  (5U)
+#define COL_6                  (6U)
+#define COL_7                  (7U)
+#define COL_8                  (8U)
+#define COL_9                  (9U)
 
 // Display Column Aliases for Two-Value Telemetry (e.g. LxxxxRyyyy)
-#define POS_L_LABEL            (0)
-#define POS_L_THOU             (1)
-#define POS_L_HUND             (2)
-#define POS_L_TENS             (3)
-#define POS_L_ONES             (4)
-#define POS_R_LABEL            (5)
-#define POS_R_THOU             (6)
-#define POS_R_HUND             (7)
-#define POS_R_TENS             (8)
-#define POS_R_ONES             (9)
+#define POS_L_LABEL            (0U)
+#define POS_L_THOU             (1U)
+#define POS_L_HUND             (2U)
+#define POS_L_TENS             (3U)
+#define POS_L_ONES             (4U)
+#define POS_R_LABEL            (5U)
+#define POS_R_THOU             (6U)
+#define POS_R_HUND             (7U)
+#define POS_R_TENS             (8U)
+#define POS_R_ONES             (9U)
+
+//------------------------------------------------------------------------------
+// Compile-Time Assertions & Static Verification
+//------------------------------------------------------------------------------
+#ifndef STATIC_ASSERT
+#define STATIC_ASSERT_GLUE(a, b) a##b
+#define STATIC_ASSERT_JOIN(a, b) STATIC_ASSERT_GLUE(a, b)
+#define STATIC_ASSERT(cond, name) typedef char STATIC_ASSERT_JOIN(static_assert_, name)[(cond) ? 1 : -1]
+#endif
+
+// Compile-time checks for architecture assumptions and buffer sizes
+STATIC_ASSERT(sizeof(char) == 1, char_size_is_1_byte);
+#if defined(__MSP430__) || defined(__MSP430FR2355__)
+STATIC_ASSERT(sizeof(int) == 2, int_size_is_2_bytes);
+#endif
+STATIC_ASSERT(sizeof(long) == 4, long_size_is_4_bytes);
+STATIC_ASSERT(MAX_CHARS == 11, lcd_buffer_length_is_11);
+STATIC_ASSERT(DISPLAY_LINES == 4, lcd_lines_count_is_4);
+
+// Division-free 5ms ticks to tenths-of-second converter via MPY32 (1/20 ~= 3277 / 65536)
+#define TICKS_5MS_TO_TENTHS(ticks) ((unsigned int)(((unsigned long)(ticks) * 3277UL) >> 16))
 
 //------------------------------------------------------------------------------
 // Timer B0 Timing Parameters
 // Clock: SMCLK (8 MHz) / 2 [ID__2] / 8 [TBIDEX__8] = 500 kHz (2 us per count)
 //------------------------------------------------------------------------------
 #define TB0CCR0_INTERVAL       (2500)  // 5 ms base system tick
+STATIC_ASSERT(TB0CCR0_INTERVAL == 2500, tb0_tick_interval_is_5ms);
 #define TB0CCR1_INTERVAL       (25000) // 50 ms SW1 debounce tick
 #define TB0CCR2_INTERVAL       (25000) // 50 ms SW2 debounce tick
 

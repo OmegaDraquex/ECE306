@@ -17,6 +17,7 @@
 #include "Include/vl53l0x.h"
 #include "Include/optical_flow.h"
 #include "Include/test_modes.h"
+#include "Include/serial.h"
 
 //------------------------------------------------------------------------------
 // Main Entry Point & System Initialization

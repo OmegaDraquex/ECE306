@@ -104,9 +104,9 @@ unsigned char Flow_Update_Odometry(void)
     }
     I2C_Stop();
 
-    // Assemble signed 16-bit little endian deltas
-    dx = (int)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
-    dy = (int)((unsigned int)buf[2] | ((unsigned int)buf[3] << 8));
+    // Assemble signed 16-bit little endian deltas with guaranteed sign-extension
+    dx = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
+    dy = (int)(short)((unsigned int)buf[2] | ((unsigned int)buf[3] << 8));
 
     flow_delta_x = dx;
     flow_delta_y = dy;

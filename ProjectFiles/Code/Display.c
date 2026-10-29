@@ -16,6 +16,7 @@
 #include "Include/sensor.h"
 #include "Include/test_modes.h"
 #include "Include/bno055.h"
+#include "Include/serial.h"
 #include <string.h>
 
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
@@ -37,10 +38,22 @@ extern volatile unsigned int circle_lap_ticks;
 //------------------------------------------------------------------------------
 void Display_Text(void)
 {
-    strcpy(display_line[LINE_1], "PROJECT 08");
-    strcpy(display_line[LINE_2], "THUMB:MODE");
-    strcpy(display_line[LINE_3], "SW1: START");
-    strcpy(display_line[LINE_4], "TIME 000.0");
+    unsigned char mode = Get_Selected_Test_Mode();
+    if (mode == TEST_MODE_PROJECT_8)
+    {
+        Project8_Process_Display();
+    }
+    else if (mode == TEST_MODE_HW_8)
+    {
+        Homework8_Process_Display();
+    }
+    else
+    {
+        strcpy(display_line[LINE_1], "PROJECT 08");
+        strcpy(display_line[LINE_2], "THUMB:MODE");
+        strcpy(display_line[LINE_3], "SW1: START");
+        strcpy(display_line[LINE_4], "TIME 000.0");
+    }
     display_changed = TRUE;
 }
 
