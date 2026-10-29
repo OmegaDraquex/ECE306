@@ -227,7 +227,17 @@ void Switches_Process(void)
 
 void switch_state_machine(void)
 {
-    if (test_mode_running)
+    unsigned char mode = Get_Selected_Test_Mode();
+
+    if (mode == TEST_MODE_PROJECT_8)
+    {
+        Run_Project_8();
+    }
+    else if (mode == TEST_MODE_HW_8)
+    {
+        Run_Homework_8();
+    }
+    else if (test_mode_running)
     {
         Run_Selected_Test_Mode();
     }
