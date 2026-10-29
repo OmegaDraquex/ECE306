@@ -59,6 +59,8 @@ static unsigned char right_in_deadtime     = FALSE;
 //------------------------------------------------------------------------------
 void Update_Project7_Time_Math(void)
 {
+    static unsigned int last_computed_bat = 0xFFFF;
+    static unsigned int last_computed_intercept = 0xFFFF;
     unsigned int clamped_bat = bat_voltage_hundredths;
     unsigned int scaled_exit_drive;
 
@@ -70,6 +72,13 @@ void Update_Project7_Time_Math(void)
     {
         clamped_bat = P7_BAT_CLAMP_MAX;
     }
+
+    if ((clamped_bat == last_computed_bat) && (measured_intercept_ticks == last_computed_intercept))
+    {
+        return;
+    }
+    last_computed_bat = clamped_bat;
+    last_computed_intercept = measured_intercept_ticks;
 
     dynamic_net_volt = clamped_bat - P7_MOTOR_DEADZONE_HUNDREDTHS;
 

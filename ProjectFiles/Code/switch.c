@@ -60,7 +60,14 @@ void disable_switch_SW2(void)
 //------------------------------------------------------------------------------
 void switch_control(void)
 {
-    unsigned char mode = Get_Selected_Test_Mode();
+    unsigned char mode;
+
+    if (!sw1_pressed_flag && !sw2_pressed_flag)
+    {
+        return;
+    }
+
+    mode = Get_Selected_Test_Mode();
 
     // Handle Switch 1 actuation
     if (sw1_pressed_flag)

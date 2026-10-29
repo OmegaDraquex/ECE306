@@ -768,6 +768,10 @@ void Run_Homework_8(void)
 {
     unsigned int cur_ticks = time_ticks_5ms;
     unsigned int elapsed = cur_ticks - hw8_last_ticks;
+    if (elapsed == 0)
+    {
+        return;
+    }
     hw8_last_ticks = cur_ticks;
 
     // Handle initial 5.0s splash screen countdown

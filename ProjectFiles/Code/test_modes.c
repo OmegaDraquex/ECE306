@@ -363,12 +363,16 @@ void Run_Test_Mode_0_Diag(void)
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
 
-    // Periodically update sensor readings for live display via single 4-byte burst read
-    if (bno055_present)
+    // Poll BNO055 motion telemetry every 20ms (4 * 5ms = 50 Hz) instead of 200 Hz
+    if (test_timer >= 4)
     {
-        BNO055_Read_Motion_Telemetry(0, 0);
+        test_timer = 0;
+        if (bno055_present)
+        {
+            BNO055_Read_Motion_Telemetry(0, 0);
+        }
+        display_changed = TRUE;
     }
-    display_changed = TRUE;
 }
 
 //------------------------------------------------------------------------------
@@ -571,22 +575,33 @@ void Run_Test_Mode_1_IMU_Circle(void)
     Update_Project7_Time_Math();
     Get_Line_Sensors_Atomic(&adc_l_det, &adc_r_det);
 
-    // ONLY poll I2C during states that need IMU (Lap 1, Entry Turn, Chord, Vertex Turn)
-    // This keeps Intercept & Line Alignment at 100% full ADC speed with zero I2C latency!
+    // Poll BNO055 IMU at 50 Hz (every 4 ticks = 20ms) during active IMU states.
+    // The BNO055 internal fusion rate is 100 Hz, and keeping I2C reads to 50 Hz
+    // frees 75% of bit-banged I2C bus time while maintaining 200 Hz line sensor polling!
     if (bno055_present && (mode1_state >= MODE1_STATE_CIRCLE_LAP1))
     {
-        current_heading = BNO055_Get_Heading_Degrees();
-        delta = current_heading - last_sampled_heading;
-        if (delta > 180)
+        static unsigned int imu_poll_accum = 0;
+        imu_poll_accum += elapsed;
+        if (imu_poll_accum >= 4)
         {
-            delta -= 360;
+            imu_poll_accum = 0;
+            current_heading = BNO055_Get_Heading_Degrees();
+            delta = current_heading - last_sampled_heading;
+            if (delta > 180)
+            {
+                delta -= 360;
+            }
+            else if (delta < -180)
+            {
+                delta += 360;
+            }
+            accumulated_heading_delta += delta;
+            last_sampled_heading = current_heading;
         }
-        else if (delta < -180)
+        else
         {
-            delta += 360;
+            current_heading = bno055_current_heading;
         }
-        accumulated_heading_delta += delta;
-        last_sampled_heading = current_heading;
     }
     else
     {
@@ -1174,14 +1189,18 @@ void Run_Test_Mode_2_Straight(void)
 
     if (bno055_present)
     {
-        current_heading = BNO055_Get_Heading_Degrees();
-        heading_err = PID_Compute_Heading_Error(mode2_baseline_heading, current_heading);
+        // Poll IMU every 20ms (4 ticks = 50 Hz) instead of every 5ms (200 Hz)
+        if ((mode2_sample_timer & 0x03) == 0)
+        {
+            current_heading = BNO055_Get_Heading_Degrees();
+            heading_err = PID_Compute_Heading_Error(mode2_baseline_heading, current_heading);
 
-        // Accumulate running error samples over the speed-dependent sampling interval
-        mode2_accum_error += heading_err;
-        mode2_sample_count++;
+            // Accumulate running error samples over the speed-dependent sampling interval
+            mode2_accum_error += heading_err;
+            mode2_sample_count++;
+        }
 
-        if (mode2_sample_timer >= mode2_sample_interval)
+        if ((mode2_sample_timer >= mode2_sample_interval) && (mode2_sample_count > 0))
         {
             mode2_sample_timer = 0;
             avg_err = mode2_accum_error / (int)mode2_sample_count;
@@ -1385,16 +1404,15 @@ void Run_Test_Mode_3_Voltage(void)
             break;
 
         case MIN_SPD_STATE_RAMP_LEFT:
-            // Check IMU motion every sample
-            if (bno055_present)
+            // Check IMU motion every 20ms (50 Hz) via single 4-byte burst read
+            if (bno055_present && ((test_timer & 0x03) == 0))
             {
-                cur_h = BNO055_Get_Heading_Degrees();
+                BNO055_Read_Motion_Telemetry(&cur_h, &yaw);
                 delta_h = cur_h - min_cal_start_heading;
                 if (delta_h < -180) delta_h += 360;
                 else if (delta_h > 180) delta_h -= 360;
                 if (delta_h < 0) delta_h = -delta_h;
 
-                yaw = BNO055_Get_Yaw_Rate();
                 if (yaw < 0) yaw = -yaw;
 
                 if ((delta_h >= MIN_SPD_MOTION_DEG) || (yaw >= MIN_SPD_MOTION_DPS))
@@ -1470,15 +1488,14 @@ void Run_Test_Mode_3_Voltage(void)
             break;
 
         case MIN_SPD_STATE_RAMP_RIGHT:
-            if (bno055_present)
+            if (bno055_present && ((test_timer & 0x03) == 0))
             {
-                cur_h = BNO055_Get_Heading_Degrees();
+                BNO055_Read_Motion_Telemetry(&cur_h, &yaw);
                 delta_h = cur_h - min_cal_start_heading;
                 if (delta_h < -180) delta_h += 360;
                 else if (delta_h > 180) delta_h -= 360;
                 if (delta_h < 0) delta_h = -delta_h;
 
-                yaw = BNO055_Get_Yaw_Rate();
                 if (yaw < 0) yaw = -yaw;
 
                 if ((delta_h >= MIN_SPD_MOTION_DEG) || (yaw >= MIN_SPD_MOTION_DPS))
@@ -1624,13 +1641,20 @@ void Run_Test_Mode_4_Turntable(void)
         return;
     }
 
-    current_h = BNO055_Get_Heading_Degrees();
-    delta = current_h - turntable_last_heading;
-    if (delta < -180) delta += 360;
-    else if (delta > 180) delta -= 360;
-    if (delta < 0) turntable_accum_deg += (-delta);
-    else turntable_accum_deg += delta;
-    turntable_last_heading = current_h;
+    if ((test_timer & 0x03) == 0)
+    {
+        current_h = BNO055_Get_Heading_Degrees();
+        delta = current_h - turntable_last_heading;
+        if (delta < -180) delta += 360;
+        else if (delta > 180) delta -= 360;
+        if (delta < 0) turntable_accum_deg += (-delta);
+        else turntable_accum_deg += delta;
+        turntable_last_heading = current_h;
+    }
+    else
+    {
+        current_h = bno055_current_heading;
+    }
 
     // Safety timeout: If no movement at all after 1.0 second
     if ((test_timer >= TIME_1_SEC) && (turntable_accum_deg < 5))
@@ -1730,18 +1754,25 @@ void Run_Test_Mode_5_Figure8(void)
         return;
     }
 
-    current_h = BNO055_Get_Heading_Degrees();
-    delta = current_h - fig8_last_heading;
-    if (delta < -180)
+    if ((test_timer & 0x03) == 0)
     {
-        delta += 360;
+        current_h = BNO055_Get_Heading_Degrees();
+        delta = current_h - fig8_last_heading;
+        if (delta < -180)
+        {
+            delta += 360;
+        }
+        else if (delta > 180)
+        {
+            delta -= 360;
+        }
+        fig8_accum_deg += delta;
+        fig8_last_heading = current_h;
     }
-    else if (delta > 180)
+    else
     {
-        delta -= 360;
+        current_h = bno055_current_heading;
     }
-    fig8_accum_deg += delta;
-    fig8_last_heading = current_h;
 
     switch (figure8_state)
     {
@@ -1858,7 +1889,14 @@ void Run_Test_Mode_6_Showcase(void)
     test_timer += elapsed;
     showcase_sub_timer += elapsed;
 
-    current_h = bno055_present ? BNO055_Get_Heading_Degrees() : 0;
+    if (bno055_present && ((test_timer & 0x03) == 0))
+    {
+        current_h = BNO055_Get_Heading_Degrees();
+    }
+    else
+    {
+        current_h = bno055_current_heading;
+    }
 
     switch (showcase_stage)
     {
