@@ -58,6 +58,7 @@ volatile unsigned char hw8_fsm_state     = HW8_STATE_SPLASH;
 char hw8_received_str[P8_BUF_SIZE]       = {0};
 static unsigned int hw8_timer_ticks      = 0;
 static unsigned int hw8_countdown_ticks  = 0;
+static unsigned int hw8_last_ticks       = 0;
 static char hw8_rx_accumulator[P8_BUF_SIZE] = {0};
 static unsigned char hw8_rx_count        = 0;
 
@@ -242,13 +243,24 @@ unsigned char Serial_Putc(unsigned char port, unsigned char c)
     ring->buffer[ring->head] = c;
     ring->head = next_head;
 
-    // Enable TX interrupt so ISR pushes byte into TXBUF
+    // Enable transmit interrupt so ISR pushes byte into TXBUF.
+    // Note: Because UCTXIE is disabled when the ring empties, UCTXIFG may
+    // already be set (1) while UCTXIE is 0. Explicitly ensure UCTXIFG is set
+    // before enabling UCTXIE so the eUSCI_A hardware vector triggers immediately.
     if (port == SERIAL_PORT_UCA0)
     {
+        if (!(UCA0IE & UCTXIE))
+        {
+            UCA0IFG |= UCTXIFG;
+        }
         UCA0IE |= UCTXIE;
     }
     else
     {
+        if (!(UCA1IE & UCTXIE))
+        {
+            UCA1IFG |= UCTXIFG;
+        }
         UCA1IE |= UCTXIE;
     }
 
@@ -467,12 +479,11 @@ void Process_Serial_IO(void)
             }
         }
 
-        // Homework 8 Loopback Assembly (checks for "NCSU  #1")
-        if (byte >= ' ' && byte <= '~')
+        // Homework 8 Loopback Assembly (checks for "NCSU  #1" once full 8 chars arrive)
+        if (byte == '\r' || byte == '\n')
         {
-            if (hw8_rx_count < P8_MAX_CMD_LEN)
+            if (hw8_rx_count > 0)
             {
-                hw8_rx_accumulator[hw8_rx_count++] = (char)byte;
                 hw8_rx_accumulator[hw8_rx_count] = '\0';
                 if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
                 {
@@ -481,6 +492,32 @@ void Process_Serial_IO(void)
                     hw8_fsm_state = HW8_STATE_RECEIVED;
                     display_changed = TRUE;
                 }
+                hw8_rx_count = 0;
+            }
+        }
+        else if (byte >= ' ' && byte <= '~')
+        {
+            if (hw8_rx_count < P8_MAX_CMD_LEN)
+            {
+                hw8_rx_accumulator[hw8_rx_count++] = (char)byte;
+                hw8_rx_accumulator[hw8_rx_count] = '\0';
+                if (strstr(hw8_rx_accumulator, "NCSU  #1") != NULL || hw8_rx_count >= 8)
+                {
+                    if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
+                    {
+                        strncpy(hw8_received_str, hw8_rx_accumulator, P8_BUF_SIZE - 1);
+                        hw8_received_str[P8_BUF_SIZE - 1] = '\0';
+                        hw8_fsm_state = HW8_STATE_RECEIVED;
+                        display_changed = TRUE;
+                    }
+                }
+            }
+            else
+            {
+                // Roll buffer if full without newline so subsequent frames are never dropped
+                hw8_rx_accumulator[0] = (char)byte;
+                hw8_rx_accumulator[1] = '\0';
+                hw8_rx_count = 1;
             }
         }
     }
@@ -517,11 +554,10 @@ void Process_Serial_IO(void)
             }
         }
 
-        if (byte >= ' ' && byte <= '~')
+        if (byte == '\r' || byte == '\n')
         {
-            if (hw8_rx_count < P8_MAX_CMD_LEN)
+            if (hw8_rx_count > 0)
             {
-                hw8_rx_accumulator[hw8_rx_count++] = (char)byte;
                 hw8_rx_accumulator[hw8_rx_count] = '\0';
                 if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
                 {
@@ -530,6 +566,31 @@ void Process_Serial_IO(void)
                     hw8_fsm_state = HW8_STATE_RECEIVED;
                     display_changed = TRUE;
                 }
+                hw8_rx_count = 0;
+            }
+        }
+        else if (byte >= ' ' && byte <= '~')
+        {
+            if (hw8_rx_count < P8_MAX_CMD_LEN)
+            {
+                hw8_rx_accumulator[hw8_rx_count++] = (char)byte;
+                hw8_rx_accumulator[hw8_rx_count] = '\0';
+                if (strstr(hw8_rx_accumulator, "NCSU  #1") != NULL || hw8_rx_count >= 8)
+                {
+                    if (strstr(hw8_rx_accumulator, "NCSU") != NULL)
+                    {
+                        strncpy(hw8_received_str, hw8_rx_accumulator, P8_BUF_SIZE - 1);
+                        hw8_received_str[P8_BUF_SIZE - 1] = '\0';
+                        hw8_fsm_state = HW8_STATE_RECEIVED;
+                        display_changed = TRUE;
+                    }
+                }
+            }
+            else
+            {
+                hw8_rx_accumulator[0] = (char)byte;
+                hw8_rx_accumulator[1] = '\0';
+                hw8_rx_count = 1;
             }
         }
     }
@@ -693,6 +754,7 @@ void Init_Homework_8_State(void)
     hw8_fsm_state = HW8_STATE_SPLASH;
     hw8_timer_ticks = HW8_SPLASH_TICKS; // 5.0 seconds (1000 * 5ms)
     hw8_countdown_ticks = 0;
+    hw8_last_ticks = time_ticks_5ms;
     hw8_received_str[0] = '\0';
     hw8_rx_count = 0;
     serial_relay_mode = TRUE; // Enable cross-forwarding between UCA0 and UCA1
@@ -704,7 +766,6 @@ void Init_Homework_8_State(void)
 //------------------------------------------------------------------------------
 void Run_Homework_8(void)
 {
-    static unsigned int hw8_last_ticks = 0;
     unsigned int cur_ticks = time_ticks_5ms;
     unsigned int elapsed = cur_ticks - hw8_last_ticks;
     hw8_last_ticks = cur_ticks;
@@ -737,13 +798,21 @@ void Run_Homework_8(void)
             hw8_rx_count = 0;
             hw8_rx_accumulator[0] = '\0';
 
+            // Flush any stale bytes from RX ring buffers before transmitting
+            {
+                unsigned char dummy;
+                while (Serial_Getc(SERIAL_PORT_UCA0, &dummy)) {}
+                while (Serial_Getc(SERIAL_PORT_UCA1, &dummy)) {}
+            }
+
+            hw8_fsm_state = HW8_STATE_IDLE;
+
             // Transmit "NCSU  #1" out UCA1 (and UCA0)
             Serial_Puts(SERIAL_PORT_UCA1, test_string);
             Serial_Puts(SERIAL_PORT_UCA1, "\r\n");
             Serial_Puts(SERIAL_PORT_UCA0, test_string);
             Serial_Puts(SERIAL_PORT_UCA0, "\r\n");
 
-            hw8_fsm_state = HW8_STATE_IDLE;
             display_changed = TRUE;
         }
     }
@@ -758,6 +827,9 @@ void Homework_8_Handle_SW1(void)
 {
     Set_Serial_Baud(BAUD_INDEX_115200);
     hw8_received_str[0] = '\0';
+    hw8_rx_count = 0;
+    hw8_rx_accumulator[0] = '\0';
+    hw8_last_ticks = time_ticks_5ms;
     hw8_fsm_state = HW8_STATE_WAIT_TX;
     hw8_countdown_ticks = HW8_DELAY_2S_TICKS; // 2.0 seconds (400 * 5ms)
     display_changed = TRUE;
@@ -772,6 +844,9 @@ void Homework_8_Handle_SW2(void)
 {
     Set_Serial_Baud(BAUD_INDEX_460800);
     hw8_received_str[0] = '\0';
+    hw8_rx_count = 0;
+    hw8_rx_accumulator[0] = '\0';
+    hw8_last_ticks = time_ticks_5ms;
     hw8_fsm_state = HW8_STATE_WAIT_TX;
     hw8_countdown_ticks = HW8_DELAY_2S_TICKS; // 2.0 seconds (400 * 5ms)
     display_changed = TRUE;
