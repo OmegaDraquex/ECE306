@@ -46,72 +46,71 @@ extern volatile unsigned char sw2_debounce_active;
 #pragma vector = PORT4_VECTOR
 __interrupt void switchP4_interrupt(void)
 {
-    if (P4IFG & SW1)
+    switch (__even_in_range(P4IV, P4IV_16))
     {
-        // 1. Clear pending Port 4 Switch 1 interrupt flag
-        P4IFG &= ~SW1;
+        case P4IV__P4IFG1: // SW1 on P4.1 (reading P4IV clears P4IFG1 automatically)
+            // 1. Disable Switch 1 interrupt to block contact bounce
+            P4IE &= ~SW1;
 
-        // 2. Disable Switch 1 interrupt to block contact bounce
-        P4IE &= ~SW1;
+            // 2. Mark SW1 debounce active and zero the debounce counter
+            sw1_debounce_active = TRUE;
+            sw1_debounce_count = RESET_STATE;
 
-        // 3. Mark SW1 debounce active and zero the debounce counter
-        sw1_debounce_active = TRUE;
-        sw1_debounce_count = RESET_STATE;
+            // 3. Turn off LCD backlight during debounce (restored in Timer0_B1_ISR)
+            P6OUT &= ~LCD_BACKLITE;
+            backlight_count = STARTCOUNT;
 
-        // 4. Turn off LCD backlight during debounce (restored in Timer0_B1_ISR)
-        P6OUT &= ~LCD_BACKLITE;
-        backlight_count = STARTCOUNT;
+            // 4. Schedule and enable independent SW1 debounce timer on TB0CCR1
+            TB0CCR1 = TB0R + TB0CCR1_INTERVAL;
+            TB0CCTL1 &= ~CCIFG;
+            TB0CCTL1 |= CCIE;
 
-        // 5. Schedule and enable independent SW1 debounce timer on TB0CCR1
-        TB0CCR1 = TB0R + TB0CCR1_INTERVAL;
-        TB0CCTL1 &= ~CCIFG;
-        TB0CCTL1 |= CCIE;
+            // 5. Signal foreground switch handler that SW1 was pressed
+            sw1_pressed_flag = TRUE;
+            break;
 
-        // 6. Signal foreground switch handler that SW1 was pressed
-        sw1_pressed_flag = TRUE;
+        default:
+            break;
     }
 }
 
 //------------------------------------------------------------------------------
 // Function: switchP2_interrupt
-// Description: Interrupt Service Routine for Port 2. Detects Switch 2 (P2.3)
-//              falling-edge actuation, clears the interrupt flag, disables SW2
-//              interrupt during debounce, turns off LCD backlight briefly to
-//              acknowledge press, latches sw2_pressed_flag for calibration
-//              stepping or emergency stop, and starts TB0CCR2 debounce timer.
+// Description: Interrupt Service Routine for Port 2 using P2IV vector register.
+//              Detects Switch 2 (P2.3) falling-edge actuation, clears interrupt
+//              automatically via P2IV read, disables SW2 interrupt during debounce,
+//              turns off LCD backlight briefly, latches sw2_pressed_flag,
+//              and starts TB0CCR2 debounce timer.
 // Interrupt Source: Port 2 Pin 3 (SW2) Edge Interrupt (PORT2_VECTOR)
 // Trigger Condition: High-to-low transition (1 -> 0) on P2.3 pushbutton press
-// Globals Used/Mod: P2IFG (mod), P2IE (mod), P6OUT (mod), backlight_count (mod),
-//                   sw2_debounce_active (mod), sw2_debounce_count (mod),
-//                   sw2_pressed_flag (mod), TB0CCR2 (mod), TB0CCTL2 (mod),
-//                   TB0R (read)
-// Local Variables: None
 //------------------------------------------------------------------------------
 #pragma vector = PORT2_VECTOR
 __interrupt void switchP2_interrupt(void)
 {
-    if (P2IFG & SW2)
+    switch (__even_in_range(P2IV, P2IV_16))
     {
-        // 1. Clear pending Port 2 Switch 2 interrupt flag
-        P2IFG &= ~SW2;
+        case P2IV__P2IFG3: // SW2 on P2.3 (reading P2IV clears P2IFG3 automatically)
+            // 1. Disable Switch 2 interrupt to block contact bounce
+            P2IE &= ~SW2;
 
-        // 2. Disable Switch 2 interrupt to block contact bounce
-        P2IE &= ~SW2;
+            // 2. Mark SW2 debounce active and zero the debounce counter
+            sw2_debounce_active = TRUE;
+            sw2_debounce_count = RESET_STATE;
 
-        // 3. Mark SW2 debounce active and zero the debounce counter
-        sw2_debounce_active = TRUE;
-        sw2_debounce_count = RESET_STATE;
+            // 3. Turn off LCD backlight during debounce (restored in Timer0_B1_ISR)
+            P6OUT &= ~LCD_BACKLITE;
+            backlight_count = STARTCOUNT;
 
-        // 4. Turn off LCD backlight during debounce (restored in Timer0_B1_ISR)
-        P6OUT &= ~LCD_BACKLITE;
-        backlight_count = STARTCOUNT;
+            // 4. Schedule and enable independent SW2 debounce timer on TB0CCR2
+            TB0CCR2 = TB0R + TB0CCR2_INTERVAL;
+            TB0CCTL2 &= ~CCIFG;
+            TB0CCTL2 |= CCIE;
 
-        // 5. Schedule and enable independent SW2 debounce timer on TB0CCR2
-        TB0CCR2 = TB0R + TB0CCR2_INTERVAL;
-        TB0CCTL2 &= ~CCIFG;
-        TB0CCTL2 |= CCIE;
+            // 5. Signal foreground switch handler that SW2 was pressed
+            sw2_pressed_flag = TRUE;
+            break;
 
-        // 6. Signal foreground switch handler that SW2 was pressed
-        sw2_pressed_flag = TRUE;
+        default:
+            break;
     }
 }

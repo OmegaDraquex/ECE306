@@ -85,7 +85,7 @@ void Start_ADC_Sequence(void)
     {
         adc_char = ADC_CHANNEL_THUMB;
         ADCCTL0 &= ~ADCENC;
-        ADCMCTL0 = ADCINCH_5;
+        ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_5;
         ADCCTL0 |= ADCENC | ADCSC;
     }
 }
@@ -111,31 +111,29 @@ __interrupt void ADC_ISR(void)
             {
                 case ADC_CHANNEL_THUMB:
                     ADC_Thumb = ADCMEM0 >> ADC_SHIFT_12_TO_10;
-                    ADCMCTL0 &= ~ADCINCH_5;
-                    ADCMCTL0 |= ADCINCH_2;
+                    ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_2;
                     adc_char = ADC_CHANNEL_LEFT;
                     ADCCTL0 |= ADCENC | ADCSC;
                     break;
 
                 case ADC_CHANNEL_LEFT:
                     ADC_Left_Det = ADCMEM0 >> ADC_SHIFT_12_TO_10;
-                    ADCMCTL0 &= ~ADCINCH_2;
-                    ADCMCTL0 |= ADCINCH_3;
+                    ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_3;
                     adc_char = ADC_CHANNEL_RIGHT;
                     ADCCTL0 |= ADCENC | ADCSC;
                     break;
 
                 case ADC_CHANNEL_RIGHT:
                     ADC_Right_Det = ADCMEM0 >> ADC_SHIFT_12_TO_10;
-                    ADCMCTL0 &= ~ADCINCH_3;
-                    ADCMCTL0 |= ADCINCH_8;
+                    ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_8;
                     adc_char = ADC_CHANNEL_BAT;
                     ADCCTL0 |= ADCENC | ADCSC;
                     break;
 
                 case ADC_CHANNEL_BAT:
                     ADC_Bat = ADCMEM0 >> ADC_SHIFT_12_TO_10;
-                    raw_bat_hundredths = (unsigned int)(((unsigned long)ADC_Bat * BAT_MULT_HUNDREDTHS) / ADC_MAX_10BIT);
+                    // Division-free exact 10-bit scaling via MPY32: (ADC_Bat * 1000) / 1023 ~= (ADC_Bat * 64079UL) >> 16
+                    raw_bat_hundredths = (unsigned int)(((unsigned long)ADC_Bat * 64079UL) >> 16);
                     if (bat_voltage_hundredths == RESET_STATE)
                     {
                         bat_voltage_hundredths = raw_bat_hundredths;
@@ -145,8 +143,7 @@ __interrupt void ADC_ISR(void)
                         // Division-free 4-sample EMA filter: (3 * old + new) >> 2
                         bat_voltage_hundredths = (unsigned int)(((bat_voltage_hundredths * BAT_EMA_WEIGHT_OLD) + raw_bat_hundredths) >> BAT_EMA_SHIFT);
                     }
-                    ADCMCTL0 &= ~ADCINCH_8;
-                    ADCMCTL0 |= ADCINCH_5;
+                    ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_5;
                     adc_char = ADC_CHANNEL_THUMB;
                     adc_data_ready = TRUE;
                     ADCCTL0 |= ADCENC;
@@ -154,7 +151,7 @@ __interrupt void ADC_ISR(void)
 
                 default:
                     adc_char = ADC_CHANNEL_THUMB;
-                    ADCMCTL0 = ADCINCH_5;
+                    ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_5;
                     ADCCTL0 |= ADCENC;
                     break;
             }

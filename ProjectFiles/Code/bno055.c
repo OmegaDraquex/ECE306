@@ -378,7 +378,7 @@ unsigned char BNO055_Is_Connected(void)
 int BNO055_Get_Heading_Degrees(void)
 {
     unsigned char buf[2];
-    int raw_heading;
+    unsigned int raw_heading;
 
     if (!bno055_present)
     {
@@ -387,14 +387,10 @@ int BNO055_Get_Heading_Degrees(void)
 
     if (BNO055_Read_Bytes(BNO055_EULER_H_LSB_ADDR, buf, 2))
     {
-        raw_heading = (int)((buf[1] << 8) | buf[0]);
-        // 1 degree = 16 LSBs
-        bno055_current_heading = (raw_heading >> 4);
-        if (bno055_current_heading < 0)
-        {
-            bno055_current_heading += 360;
-        }
-        else if (bno055_current_heading >= 360)
+        raw_heading = ((unsigned int)buf[1] << 8) | (unsigned int)buf[0];
+        // 1 degree = 16 LSBs (0..5759 unsigned counts -> 0..359 degrees)
+        bno055_current_heading = (int)(raw_heading >> 4);
+        if (bno055_current_heading >= 360)
         {
             bno055_current_heading %= 360;
         }
@@ -418,11 +414,52 @@ int BNO055_Get_Yaw_Rate(void)
 
     if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 2))
     {
-        raw_rate = (int)((buf[1] << 8) | buf[0]);
+        raw_rate = (int)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
         // 1 dps = 16 LSBs
         bno055_current_yaw_rate = (raw_rate >> 4);
     }
     return bno055_current_yaw_rate;
+}
+
+//------------------------------------------------------------------------------
+// Function: BNO055_Read_Motion_Telemetry
+// Description: Reads 4 contiguous registers starting at 0x18:
+//              - 0x18, 0x19: Gyroscope Z-axis angular velocity (LSB, MSB)
+//              - 0x1A, 0x1B: Fused Euler Heading angle (LSB, MSB)
+//              Reduces I2C bus traffic and CPU spin by combining heading & yaw
+//              into a single multi-byte transaction.
+//------------------------------------------------------------------------------
+unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
+{
+    unsigned char buf[4];
+    unsigned int raw_heading;
+    int raw_yaw;
+
+    if (!bno055_present)
+    {
+        if (heading_deg) *heading_deg = 0;
+        if (yaw_rate_dps) *yaw_rate_dps = 0;
+        return FALSE;
+    }
+
+    if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 4))
+    {
+        raw_yaw = (int)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
+        bno055_current_yaw_rate = (raw_yaw >> 4);
+
+        raw_heading = ((unsigned int)buf[3] << 8) | (unsigned int)buf[2];
+        bno055_current_heading = (int)(raw_heading >> 4);
+        if (bno055_current_heading >= 360)
+        {
+            bno055_current_heading %= 360;
+        }
+
+        if (heading_deg) *heading_deg = bno055_current_heading;
+        if (yaw_rate_dps) *yaw_rate_dps = bno055_current_yaw_rate;
+        return TRUE;
+    }
+
+    return FALSE;
 }
 
 //------------------------------------------------------------------------------

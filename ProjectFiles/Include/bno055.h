@@ -121,6 +121,7 @@ unsigned char Init_BNO055(void);
 unsigned char BNO055_Is_Connected(void);
 int BNO055_Get_Heading_Degrees(void);
 int BNO055_Get_Yaw_Rate(void);
+unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps);
 unsigned char BNO055_Get_Calib_Status(unsigned char *sys, unsigned char *gyr, unsigned char *acc, unsigned char *mag);
 
 //------------------------------------------------------------------------------

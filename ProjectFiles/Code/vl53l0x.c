@@ -181,7 +181,7 @@ unsigned int VL53L0X_Read_Distance_mm(void)
 {
     unsigned char buf[2];
     unsigned int raw_dist;
-    unsigned int timeout = 1000;
+    unsigned int timeout = 120; // 120 * ~300us = ~36ms max (ST standard timing budget)
     unsigned char stat = 0;
 
     if (!vl53l0x_present)

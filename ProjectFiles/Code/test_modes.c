@@ -337,11 +337,10 @@ void Run_Test_Mode_0_Diag(void)
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
 
-    // Periodically update sensor readings for live display
+    // Periodically update sensor readings for live display via single 4-byte burst read
     if (bno055_present)
     {
-        BNO055_Get_Heading_Degrees();
-        BNO055_Get_Yaw_Rate();
+        BNO055_Read_Motion_Telemetry(0, 0);
     }
     display_changed = TRUE;
 }
@@ -1924,6 +1923,8 @@ void Start_Test_Mode_7_TOF(void)
 {
     All_Motors_Off();
     Emitter_Off();
+    test_timer = 0;
+    mode_last_ticks = time_ticks_5ms;
     display_changed = TRUE;
 }
 
@@ -1932,15 +1933,17 @@ void Run_Test_Mode_7_TOF(void)
     unsigned int current_ticks = time_ticks_5ms;
     unsigned int elapsed = current_ticks - mode_last_ticks;
 
-    if (elapsed > 0)
+    if (elapsed == 0)
     {
-        mode_last_ticks = current_ticks;
-        test_timer += elapsed;
+        return;
     }
+    mode_last_ticks = current_ticks;
+    test_timer += elapsed;
 
     // Poll distance every ~100ms (20 ticks)
-    if ((test_timer % 20) == 0)
+    if (test_timer >= 20)
     {
+        test_timer = 0;
         if (vl53l0x_present)
         {
             VL53L0X_Read_Distance_mm();
@@ -1956,6 +1959,8 @@ void Start_Test_Mode_8_Flow(void)
 {
     All_Motors_Off();
     Emitter_Off();
+    test_timer = 0;
+    mode_last_ticks = time_ticks_5ms;
     display_changed = TRUE;
 }
 
@@ -1964,15 +1969,17 @@ void Run_Test_Mode_8_Flow(void)
     unsigned int current_ticks = time_ticks_5ms;
     unsigned int elapsed = current_ticks - mode_last_ticks;
 
-    if (elapsed > 0)
+    if (elapsed == 0)
     {
-        mode_last_ticks = current_ticks;
-        test_timer += elapsed;
+        return;
     }
+    mode_last_ticks = current_ticks;
+    test_timer += elapsed;
 
     // Poll optical flow displacement every ~25ms (5 ticks)
-    if ((test_timer % 5) == 0)
+    if (test_timer >= 5)
     {
+        test_timer = 0;
         if (flow_sensor_present)
         {
             Flow_Update_Odometry();
@@ -1984,6 +1991,20 @@ void Run_Test_Mode_8_Flow(void)
 //==============================================================================
 // Test Mode Display Telemetry
 //==============================================================================
+static unsigned int Get_Start_Delay_Remaining_Tenths(void)
+{
+    unsigned int remaining;
+    if (mode_start_delay_timer >= TIME_2_5_SEC)
+    {
+        remaining = 0;
+    }
+    else
+    {
+        remaining = TIME_2_5_SEC - mode_start_delay_timer;
+    }
+    return (remaining >> 2) / 5;
+}
+
 void Test_Modes_Process_Display(void)
 {
     unsigned char mode = test_mode_running ? current_test_mode : Get_Selected_Test_Mode();
@@ -2065,7 +2086,7 @@ void Test_Modes_Process_Display(void)
                 strcpy(display_line[LINE_1], "START DELAY");
                 strcpy(display_line[LINE_2], "STAND CLEAR");
                 strcpy(display_line[LINE_3], "COUNTDOWN: ");
-                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], Get_Start_Delay_Remaining_Tenths());
             }
             else if (!test_mode_running)
             {
@@ -2155,7 +2176,7 @@ void Test_Modes_Process_Display(void)
                 strcpy(display_line[LINE_1], "START DELAY");
                 strcpy(display_line[LINE_2], "STAND CLEAR");
                 strcpy(display_line[LINE_3], "COUNTDOWN: ");
-                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], Get_Start_Delay_Remaining_Tenths());
             }
             else if (!test_mode_running)
             {
@@ -2265,7 +2286,7 @@ void Test_Modes_Process_Display(void)
                 strcpy(display_line[LINE_1], "START DELAY");
                 strcpy(display_line[LINE_2], "STAND CLEAR");
                 strcpy(display_line[LINE_3], "COUNTDOWN: ");
-                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], Get_Start_Delay_Remaining_Tenths());
                 break;
             }
 
@@ -2390,7 +2411,7 @@ void Test_Modes_Process_Display(void)
                 strcpy(display_line[LINE_1], "START DELAY");
                 strcpy(display_line[LINE_2], "STAND CLEAR");
                 strcpy(display_line[LINE_3], "COUNTDOWN: ");
-                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], Get_Start_Delay_Remaining_Tenths());
             }
             else if (!test_mode_running)
             {
@@ -2476,7 +2497,7 @@ void Test_Modes_Process_Display(void)
                 strcpy(display_line[LINE_1], "START DELAY");
                 strcpy(display_line[LINE_2], "STAND CLEAR");
                 strcpy(display_line[LINE_3], "COUNTDOWN: ");
-                Format_Timer_Line(display_line[LINE_4], ((TIME_2_5_SEC - mode_start_delay_timer) >> 2) / 5);
+                Format_Timer_Line(display_line[LINE_4], Get_Start_Delay_Remaining_Tenths());
             }
             else if (!test_mode_running)
             {

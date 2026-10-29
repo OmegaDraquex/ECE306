@@ -34,6 +34,9 @@ extern volatile unsigned char display_changed;
 //------------------------------------------------------------------------------
 void main(void)
 {
+    // Halt Watchdog Timer immediately before any port or peripheral operations
+    WDTCTL = WDTPW | WDTHOLD;
+
     // Unlock GPIO pins from high-impedance power-on state
     PM5CTL0 &= ~LOCKLPM5;
 

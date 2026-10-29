@@ -85,7 +85,7 @@
 #define GREENLEDBLINKRATE      (100)   // 100 * 5ms = 500ms heartbeat toggle
 
 // Hardware Switch Debounce Parameters (50 ms per CCR1/CCR2 tick)
-#define DEBOUNCE_THRESHOLD     (16)    // 16 * 50ms = 800ms debounce window
+#define DEBOUNCE_THRESHOLD     (2)     // 2 * 50ms = 100ms debounce window
 #define DEBOUNCE_TICKS         (4)
 #define TIME_SEQUENCE_LIMIT    (250)
 #define ONE_TIME_VAL           (1)
