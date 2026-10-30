@@ -24,7 +24,8 @@ int bno055_current_heading = 0;
 int bno055_current_yaw_rate = 0;
 
 // Internal timing delays for ~50kHz - 100kHz bit-banging at 8MHz MCLK
-#define I2C_DELAY()             __delay_cycles(16)
+// Slowed to ~5us half-period (~60-80kHz) for margin with 3 devices + longer bus wiring
+#define I2C_DELAY()             __delay_cycles(40)
 #define I2C_CLOCK_STRETCH_LIMIT (4000)
 
 #ifndef HOST_MOCK_I2C
@@ -80,6 +81,32 @@ static unsigned char SDA_Read(void)
 // Description: Configures P2.0 (SDA) and P3.4 (SCL) as GPIO open-drain with
 //              pull-up resistors enabled.
 //------------------------------------------------------------------------------
+void Init_I2C_BitBang(void);
+void I2C_Stop(void);
+
+//------------------------------------------------------------------------------
+// Function: I2C_Bus_Recover
+// Description: If the MSP430 is reset mid-transaction, a slave can be left
+//              holding SDA low (bus stuck until power cycle). Clock SCL up to
+//              9 times until SDA releases, then issue a STOP.
+//------------------------------------------------------------------------------
+static void I2C_Bus_Recover(void)
+{
+#ifndef HOST_MOCK_I2C
+    unsigned char k;
+    for (k = 0; (k < 9) && !SDA_Read(); k++)
+    {
+        SCL_Low();
+        I2C_DELAY();
+        SCL_High_CheckStretch();
+        I2C_DELAY();
+    }
+    SCL_Low();
+    I2C_DELAY();
+    I2C_Stop();
+#endif
+}
+
 void Init_I2C_BitBang(void)
 {
     // Configure P2.0 (SLOW_CLK pin reused for SDA)
@@ -95,6 +122,7 @@ void Init_I2C_BitBang(void)
     P3REN  |= SMCLK;
     P3OUT  |= SMCLK;
     P3DIR  &= ~SMCLK; // Start released (High)
+    I2C_Bus_Recover();
 
     I2C_DELAY();
 }
@@ -324,7 +352,8 @@ unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsign
 unsigned char Init_BNO055(void)
 {
     unsigned char chip_id = 0;
-    unsigned int retry = 5;
+    unsigned int retry = 40; // 40 x 25ms = 1.0s (BNO055 needs ~650ms after power-on)
+    unsigned char mode_rb = 0xFF;
 
     Init_I2C_BitBang();
 
@@ -364,6 +393,17 @@ unsigned char Init_BNO055(void)
 
     // Switch to IMU mode (Gyro + Accel fusion, immune to motor magnets!)
     BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU);
+    __delay_cycles(200000); // 25ms
+    // Verify mode switch landed; else chip stays in CONFIG and fusion data reads all zeros
+    for (retry = 0; retry < 3; retry++)
+    {
+        if (BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb) && ((mode_rb & 0x0F) == BNO055_OPR_MODE_IMU))
+        {
+            break;
+        }
+        BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU);
+        __delay_cycles(200000); // 25ms
+    }
     __delay_cycles(200000); // 25ms
 
     bno055_present = TRUE;
