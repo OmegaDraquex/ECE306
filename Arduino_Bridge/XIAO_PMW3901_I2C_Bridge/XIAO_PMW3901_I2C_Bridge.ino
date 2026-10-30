@@ -10,7 +10,7 @@
  *
  * Wiring from PMW3901 to XIAO SAMD21:
  *   PMW3901 VDD / 3V3  -> XIAO 3V3
- *   PMW3901 GND        -> XIAO GND
+ *   PMW3901 GND        -> XIAO D0 (Configured as OUTPUT LOW virtual ground)
  *   PMW3901 SCLK / CLK -> XIAO D8 (SCK)
  *   PMW3901 MOSI / MOS -> XIAO D10 (MOSI)
  *   PMW3901 MISO / MIS -> XIAO D9 (MISO)
@@ -29,6 +29,7 @@
 #include <SPI.h>
 
 #define I2C_SLAVE_ADDRESS  0x30
+#define PIN_GND_VIRTUAL    0   // D0 driven LOW as virtual ground for PMW3901
 #define PIN_CS             7
 #define PIN_RST            2
 
@@ -66,6 +67,11 @@ void writeReg(uint8_t reg, uint8_t val) {
 }
 
 void initPMW3901() {
+  // First initialize Pin 0 as strong LOW virtual ground before touching sensor
+  pinMode(PIN_GND_VIRTUAL, OUTPUT);
+  digitalWrite(PIN_GND_VIRTUAL, LOW);
+  delay(10);
+
   pinMode(PIN_CS, OUTPUT);
   digitalWrite(PIN_CS, HIGH);
 
@@ -115,6 +121,10 @@ void requestEvent() {
 }
 
 void setup() {
+  // Guarantee Pin 0 is driven LOW immediately upon boot
+  pinMode(PIN_GND_VIRTUAL, OUTPUT);
+  digitalWrite(PIN_GND_VIRTUAL, LOW);
+
   initPMW3901();
 
   // Initialize I2C Slave at address 0x30
