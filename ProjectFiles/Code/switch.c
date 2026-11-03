@@ -86,6 +86,12 @@ void switch_control(void)
             display_changed = TRUE;
             return;
         }
+        else if (mode == TEST_MODE_FLOW_DIAG)
+        {
+            Flow_Reset_Origin();
+            display_changed = TRUE;
+            return;
+        }
 
         if (test_mode_running)
         {
@@ -244,6 +250,18 @@ void switch_state_machine(void)
     else if (mode == TEST_MODE_HW_8)
     {
         Run_Homework_8();
+    }
+    else if (mode == TEST_MODE_IMU_DIAG)
+    {
+        Run_Test_Mode_0_Diag();
+    }
+    else if (mode == TEST_MODE_TOF_DIAG)
+    {
+        Run_Test_Mode_7_TOF();
+    }
+    else if (mode == TEST_MODE_FLOW_DIAG)
+    {
+        Run_Test_Mode_8_Flow();
     }
     else if (test_mode_running)
     {

@@ -372,6 +372,14 @@ void Run_Test_Mode_0_Diag(void)
         {
             BNO055_Read_Motion_Telemetry(0, 0);
         }
+        else
+        {
+            unsigned char id = 0;
+            if (BNO055_Read_Register(BNO055_CHIP_ID_ADDR, &id) && (id == BNO055_CHIP_ID_VAL))
+            {
+                Init_BNO055();
+            }
+        }
         display_changed = TRUE;
     }
 }
@@ -2043,6 +2051,10 @@ void Run_Test_Mode_7_TOF(void)
         {
             VL53L0X_Read_Distance_mm();
         }
+        else
+        {
+            Init_VL53L0X();
+        }
         display_changed = TRUE;
     }
 }
@@ -2078,6 +2090,10 @@ void Run_Test_Mode_8_Flow(void)
         if (flow_sensor_present)
         {
             Flow_Update_Odometry();
+        }
+        else
+        {
+            Init_Flow_Sensor();
         }
         display_changed = TRUE;
     }
