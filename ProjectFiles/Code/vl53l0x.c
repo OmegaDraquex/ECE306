@@ -72,10 +72,13 @@ unsigned char VL53L0X_Read_Register(unsigned char reg, unsigned char *val)
 unsigned char VL53L0X_Read_Multi(unsigned char reg, unsigned char *buf, unsigned char count)
 {
     unsigned char i;
+    unsigned char sda_hi = 1;
+    unsigned char scl_hi = 1;
 
     if (!I2C_Start())
     {
         I2C_Stop();
+        I2C_Bus_Recover();
         return FALSE;
     }
     if (!I2C_Write_Byte((VL53L0X_I2C_ADDR << 1) | 0x00))
@@ -89,10 +92,13 @@ unsigned char VL53L0X_Read_Multi(unsigned char reg, unsigned char *buf, unsigned
         return FALSE;
     }
 
-    // Repeated START
+    I2C_Stop();
+    __delay_cycles(40);
+
     if (!I2C_Start())
     {
         I2C_Stop();
+        I2C_Bus_Recover();
         return FALSE;
     }
     if (!I2C_Write_Byte((VL53L0X_I2C_ADDR << 1) | 0x01))
@@ -106,13 +112,56 @@ unsigned char VL53L0X_Read_Multi(unsigned char reg, unsigned char *buf, unsigned
         buf[i] = I2C_Read_Byte((i == (count - 1)) ? FALSE : TRUE);
     }
     I2C_Stop();
+
+    I2C_Get_Pin_States(&sda_hi, &scl_hi);
+    if (!sda_hi)
+    {
+        I2C_Bus_Recover();
+        return FALSE;
+    }
     return TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Helper: VL53L0X_PerformSingleRefCalibration
+// Description: Runs the ST VHV (0x40) or Phase (0x00) reference calibration
+//              step so the SPAD array produces valid range measurements instead
+//              of the power-on default 1034mm / 8190mm.
+//------------------------------------------------------------------------------
+static unsigned char VL53L0X_PerformSingleRefCalibration(unsigned char vhv_init_byte)
+{
+    unsigned int timeout = 500;
+    unsigned char stat = 0;
+
+    if (!VL53L0X_Write_Register(VL53L0X_REG_SYS_RANGE_START, (unsigned char)(0x01 | vhv_init_byte)))
+    {
+        return FALSE;
+    }
+
+    while (timeout > 0)
+    {
+        if (!VL53L0X_Read_Register(VL53L0X_REG_RESULT_INTERRUPT_STATUS, &stat))
+        {
+            return FALSE;
+        }
+        if ((stat & 0x07) != 0)
+        {
+            break;
+        }
+        __delay_cycles(800);
+        timeout--;
+    }
+
+    VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR, 0x01);
+    VL53L0X_Write_Register(VL53L0X_REG_SYS_RANGE_START, 0x00);
+    return (timeout > 0) ? TRUE : FALSE;
 }
 
 //------------------------------------------------------------------------------
 // Function: Init_VL53L0X
 // Description: Probes for the VL53L0X sensor at 0x29, reads factory stop_variable
-//              from register 0x91, and configures single-shot ranging.
+//              from register 0x91, performs VHV + Phase reference calibration,
+//              and configures single-shot ranging.
 //------------------------------------------------------------------------------
 unsigned char Init_VL53L0X(void)
 {
@@ -135,6 +184,7 @@ unsigned char Init_VL53L0X(void)
                 break;
             }
         }
+        I2C_Bus_Recover();
         __delay_cycles(40000);
     }
 
@@ -165,7 +215,13 @@ unsigned char Init_VL53L0X(void)
     VL53L0X_Write_Register(VL53L0X_REG_GPIO_HV_MUX_ACTIVE_HIGH, 0x01);
     VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR, 0x01);
 
-    // Set sequence steps: enable DSS, Pre-range, Final range
+    // Perform ST VHV (0x01) and Phase (0x02) single reference calibrations
+    VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_SEQUENCE_CONFIG, 0x01);
+    (void)VL53L0X_PerformSingleRefCalibration(0x40);
+    VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_SEQUENCE_CONFIG, 0x02);
+    (void)VL53L0X_PerformSingleRefCalibration(0x00);
+
+    // Restore full sequence steps: enable DSS, Pre-range, Final range
     VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_SEQUENCE_CONFIG, 0xE8);
 
     vl53l0x_present = TRUE;
@@ -183,14 +239,15 @@ unsigned char VL53L0X_Is_Connected(void)
 
 //------------------------------------------------------------------------------
 // Function: VL53L0X_Read_Distance_mm
-// Description: Triggers a single measurement cycle and reads back distance in mm.
-//              Marks sensor disconnected and recovers bus on I2C failure.
+// Description: Triggers a single measurement cycle, waits for RESULT_INTERRUPT_STATUS
+//              (0x13 bits [2:0] != 0) so the ~30ms laser ranging completes before
+//              reading register 0x1E, and returns distance in mm.
 //------------------------------------------------------------------------------
 unsigned int VL53L0X_Read_Distance_mm(void)
 {
     unsigned char buf[2];
     unsigned int raw_dist;
-    unsigned int timeout = 120;
+    unsigned int timeout = 500;
     unsigned char stat = 0;
 
     if (!vl53l0x_present)
@@ -214,11 +271,12 @@ unsigned int VL53L0X_Read_Distance_mm(void)
         return 0;
     }
 
+    // Poll RESULT_INTERRUPT_STATUS (0x13) bits [2:0] until measurement is done
     while (timeout > 0)
     {
-        if (VL53L0X_Read_Register(VL53L0X_REG_SYS_RANGE_START, &stat))
+        if (VL53L0X_Read_Register(VL53L0X_REG_RESULT_INTERRUPT_STATUS, &stat))
         {
-            if (!(stat & 0x01))
+            if ((stat & 0x07) != 0)
             {
                 break;
             }

@@ -178,16 +178,24 @@ unsigned char I2C_Read_Byte(unsigned char ack)
         }
         else if (active_reg >= BNO055_GYR_DATA_Z_LSB_ADDR && active_reg <= BNO055_EULER_H_MSB_ADDR)
         {
-            int yaw_raw = mock_yaw_dps << 4;
-            unsigned int heading_raw = (unsigned int)(mock_heading_deg << 4);
-
-            switch ((active_reg - BNO055_GYR_DATA_Z_LSB_ADDR) + read_byte_idx)
+            if ((mock_bno055_opr_mode & 0x0F) == BNO055_OPR_MODE_CONFIG)
             {
-                case 0: val = (unsigned char)(yaw_raw & 0xFF); break;
-                case 1: val = (unsigned char)((yaw_raw >> 8) & 0xFF); break;
-                case 2: val = (unsigned char)(heading_raw & 0xFF); break;
-                case 3: val = (unsigned char)((heading_raw >> 8) & 0xFF); break;
-                default: val = 0; break;
+                // In CONFIG_MODE (0x00), BNO055 Euler/Gyro fusion output registers read 0x00
+                val = 0;
+            }
+            else
+            {
+                int yaw_raw = mock_yaw_dps << 4;
+                unsigned int heading_raw = (unsigned int)(mock_heading_deg << 4);
+
+                switch ((active_reg - BNO055_GYR_DATA_Z_LSB_ADDR) + read_byte_idx)
+                {
+                    case 0: val = (unsigned char)(yaw_raw & 0xFF); break;
+                    case 1: val = (unsigned char)((yaw_raw >> 8) & 0xFF); break;
+                    case 2: val = (unsigned char)(heading_raw & 0xFF); break;
+                    case 3: val = (unsigned char)((heading_raw >> 8) & 0xFF); break;
+                    default: val = 0; break;
+                }
             }
         }
         else if (active_reg == BNO055_CALIB_STAT_ADDR)

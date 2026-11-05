@@ -44,6 +44,11 @@ unsigned char i2c_scl_pin_high = 1;
 static unsigned int mode_last_ticks = 0;
 static unsigned int test_timer      = 0;
 static unsigned int reprobe_timer   = 0;
+static unsigned char calib_divider  = 0;
+static unsigned char cached_sys_cal = 0;
+static unsigned char cached_gyr_cal = 0;
+static unsigned char cached_acc_cal = 0;
+static unsigned char cached_mag_cal = 0;
 
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
 extern volatile unsigned char display_changed;
@@ -257,21 +262,44 @@ void Run_Test_Mode_I2C_Scan(void)
     if (test_timer >= DIAG_SCAN_POLL_TICKS)
     {
         test_timer = 0;
-        I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
         i2c_scan_found_count = I2C_Scan_Bus(i2c_scan_addrs, I2C_SCAN_MAX_FOUND);
+        I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
 
-        // Keep sensor presence flags synchronized with live bus scan
-        if (!bno055_present && (I2C_Probe_Address(BNO055_I2C_ADDR_LO) || I2C_Probe_Address(BNO055_I2C_ADDR_HI)))
+        if (i2c_scan_found_count == 0)
         {
-            Init_BNO055();
+            bno055_present = FALSE;
+            vl53l0x_present = FALSE;
+            flow_sensor_present = FALSE;
         }
-        if (!vl53l0x_present && I2C_Probe_Address(VL53L0X_I2C_ADDR))
+        else
         {
-            Init_VL53L0X();
-        }
-        if (!flow_sensor_present && I2C_Probe_Address(FLOW_BRIDGE_I2C_ADDR))
-        {
-            Init_Flow_Sensor();
+            // Keep sensor presence flags synchronized with live bus scan
+            if (I2C_Probe_Address(BNO055_I2C_ADDR_LO) || I2C_Probe_Address(BNO055_I2C_ADDR_HI))
+            {
+                if (!bno055_present) Init_BNO055();
+            }
+            else
+            {
+                bno055_present = FALSE;
+            }
+
+            if (I2C_Probe_Address(VL53L0X_I2C_ADDR))
+            {
+                if (!vl53l0x_present) Init_VL53L0X();
+            }
+            else
+            {
+                vl53l0x_present = FALSE;
+            }
+
+            if (I2C_Probe_Address(FLOW_BRIDGE_I2C_ADDR))
+            {
+                if (!flow_sensor_present) Init_Flow_Sensor();
+            }
+            else
+            {
+                flow_sensor_present = FALSE;
+            }
         }
         display_changed = TRUE;
     }
@@ -287,8 +315,13 @@ void Start_Test_Mode_0_Diag(void)
     Ensure_LCD_4Line();
     I2C_Bus_Recover();
     Init_BNO055();
+    if (bno055_present)
+    {
+        BNO055_Get_Calib_Status(&cached_sys_cal, &cached_gyr_cal, &cached_acc_cal, &cached_mag_cal);
+    }
     test_timer = 0;
     reprobe_timer = 0;
+    calib_divider = 0;
     mode_last_ticks = time_ticks_5ms;
     display_changed = TRUE;
 }
@@ -312,6 +345,12 @@ void Run_Test_Mode_0_Diag(void)
         {
             test_timer = 0;
             BNO055_Read_Motion_Telemetry(0, 0);
+            calib_divider++;
+            if (calib_divider >= 10 && bno055_present)
+            {
+                calib_divider = 0;
+                BNO055_Get_Calib_Status(&cached_sys_cal, &cached_gyr_cal, &cached_acc_cal, &cached_mag_cal);
+            }
             display_changed = TRUE;
         }
     }
@@ -431,10 +470,6 @@ void Run_Test_Mode_8_Flow(void)
 void Test_Modes_Process_Display(void)
 {
     unsigned char mode = Get_Selected_Test_Mode();
-    unsigned char sys_cal = 0;
-    unsigned char gyr_cal = 0;
-    unsigned char acc_cal = 0;
-    unsigned char mag_cal = 0;
     int yaw_rate;
     unsigned char i;
 
@@ -520,12 +555,11 @@ void Test_Modes_Process_Display(void)
                 display_line[LINE_3][9] = ' ';
                 display_line[LINE_3][10] = '\0';
 
-                // Line 4: Calibration status
-                BNO055_Get_Calib_Status(&sys_cal, &gyr_cal, &acc_cal, &mag_cal);
+                // Line 4: Calibration status (sampled lazily in Run_Test_Mode_0_Diag)
                 strcpy(display_line[LINE_4], "S:0 G:0 A0");
-                display_line[LINE_4][2] = (char)('0' + sys_cal);
-                display_line[LINE_4][6] = (char)('0' + gyr_cal);
-                display_line[LINE_4][9] = (char)('0' + acc_cal);
+                display_line[LINE_4][2] = (char)('0' + cached_sys_cal);
+                display_line[LINE_4][6] = (char)('0' + cached_gyr_cal);
+                display_line[LINE_4][9] = (char)('0' + cached_acc_cal);
             }
             break;
 

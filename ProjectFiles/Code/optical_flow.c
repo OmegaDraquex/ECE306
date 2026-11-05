@@ -31,8 +31,16 @@ long flow_accum_y = 0;
 unsigned char Init_Flow_Sensor(void)
 {
     unsigned char i;
+    unsigned char sda_hi = 1;
+    unsigned char scl_hi = 1;
 
     Init_I2C_BitBang();
+    I2C_Get_Pin_States(&sda_hi, &scl_hi);
+    if (!sda_hi || !scl_hi)
+    {
+        flow_sensor_present = FALSE;
+        return FALSE;
+    }
 
     flow_sensor_present = FALSE;
     flow_accum_x = 0;
@@ -57,6 +65,13 @@ unsigned char Init_Flow_Sensor(void)
         (void)I2C_Read_Byte((i == 3) ? FALSE : TRUE);
     }
     I2C_Stop();
+
+    I2C_Get_Pin_States(&sda_hi, &scl_hi);
+    if (!sda_hi)
+    {
+        I2C_Bus_Recover();
+        return FALSE;
+    }
 
     flow_sensor_present = TRUE;
     return TRUE;
