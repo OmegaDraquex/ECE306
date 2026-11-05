@@ -134,13 +134,17 @@ void test_project9_caret_commands_and_passthrough(void)
     Mock_Reset_All_Registers();
     Init_Serial();
 
-    // 1. Send "^^\r" from PC -> should unlock PC TX and respond "I'm here\r\n" on UCA1
-    //    without changing UCA0 baud or forwarding '^' to UCA0
+    // 1. Send "^^\r\n" from PC -> should unlock PC TX and respond "I'm here\r\n" on UCA1
+    //    without changing UCA0 baud or forwarding '^' or '\n' to UCA0
     UCA0TXBUF = 0;
-    Inject_UCA1_String("^^\r");
+    UCA1TXBUF = 0;
+    UCA1IE &= ~UCTXIE;
+    UCA1IFG |= UCTXIFG;
+    Inject_UCA1_String("^^\r\n");
     Process_Serial_IO();
     ASSERT_TRUE(pc_tx_enabled);
-    ASSERT_EQ(UCA0TXBUF, 0); // '^' was NOT forwarded to IoT UCA0!
+    ASSERT_EQ(UCA0TXBUF, 0);   // '^' and '\r\n' were NOT forwarded to IoT UCA0!
+    ASSERT_EQ(UCA1TXBUF, 'I'); // First char of "I'm here\r\n" sent to PC UCA1!
 
     // 2. Send "^S\r" -> switches UCA0 to 9,600 baud
     Inject_UCA1_String("^S\r");
@@ -283,18 +287,26 @@ void test_project9_ipd_motion_commands(void)
     ASSERT_EQ(strcmp(display_line[LINE_2], "  F 0002  "), 0);
 
     // Advance 400 ticks (2.0s) -> finishes F0002 and immediately starts R0090!
+    // Right motor reverses from FWD -> REV, so motors.c enforces a 5-tick (25ms)
+    // all-FETs-OFF dead-time before applying RIGHT_REVERSE_SPEED.
     time_ticks_5ms += 400;
     Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
     ASSERT_EQ(iot_cmd_queue_count, 0);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF); // In 25ms reversal dead-time!
+
+    // Advance 5 ticks (25ms dead-time expires) -> Right motor engages reverse!
+    time_ticks_5ms += P7_DEADTIME_TICKS;
+    Run_Project_9();
     ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
     ASSERT_TRUE(RIGHT_REVERSE_SPEED > 0);
 
     Project9_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_2], "  R 0090  "), 0);
 
-    // Advance 150 ticks (calibrated 90-deg turn) -> stops motors and returns to READY
-    time_ticks_5ms += IOT_TURN_90_TICKS;
+    // Advance remaining ticks -> stops motors and returns to READY
+    time_ticks_5ms += (IOT_TURN_90_TICKS - P7_DEADTIME_TICKS);
     Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
     ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);

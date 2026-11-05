@@ -32,7 +32,7 @@
 //------------------------------------------------------------------------------
 // Ring Buffer Dimensions (Must be power of two for single-cycle mask arithmetic)
 //------------------------------------------------------------------------------
-#define SERIAL_RING_SIZE            (64)
+#define SERIAL_RING_SIZE            (128)
 #define SERIAL_RING_MASK            (SERIAL_RING_SIZE - 1)
 
 //------------------------------------------------------------------------------
@@ -47,9 +47,9 @@
 #define BAUD_115200_BRW             (4)
 #define BAUD_115200_MCTLW           (0x5551)
 
-// 460,800 Baud
-#define BAUD_460800_BRW             (17)
-#define BAUD_460800_MCTLW           (0x4A00)
+// 460,800 Baud: N = 17.3611 -> BRW = 1, MCTLW = 0x4A11 (UCOS16=1, UCF=1, UCS=0x4A)
+#define BAUD_460800_BRW             (1)
+#define BAUD_460800_MCTLW           (0x4A11)
 
 // 9,600 Baud: N = 833.3333 -> BRW = 52, MCTLW = 0x4911 (UCOS16=1, UCF=1, UCS=0x49)
 #define BAUD_9600_BRW               (52)

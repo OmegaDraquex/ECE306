@@ -75,6 +75,7 @@ static unsigned char uca0_line_len       = 0;
 static char uca1_cmd_buf[IOT_LINE_BUF_SIZE];
 static unsigned char uca1_cmd_len        = 0;
 static volatile unsigned char uca1_caret_mode = FALSE;
+static char iot_active_dir               = 'S';
 
 // External display & timer variables
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
@@ -543,19 +544,28 @@ __interrupt void eUSCI_A1_ISR(void)
             }
 
             // Check if this byte begins or continues a '^' FRAM command
+            // uca1_caret_mode: 0 = AT passthrough, 1 = inside '^' command,
+            //                  2 = consuming trailing CR/LF of '^' command
             if (rx_byte == IOT_CMD_PREFIX)
             {
-                uca1_caret_mode = TRUE;
+                uca1_caret_mode = 1;
             }
-
-            if (uca1_caret_mode)
+            else if (uca1_caret_mode == 1)
             {
                 if (rx_byte == '\r' || rx_byte == '\n')
                 {
-                    uca1_caret_mode = FALSE;
+                    uca1_caret_mode = 2;
                 }
             }
-            else
+            else if (uca1_caret_mode == 2)
+            {
+                if (rx_byte != '\r' && rx_byte != '\n')
+                {
+                    uca1_caret_mode = 0;
+                }
+            }
+
+            if (uca1_caret_mode == 0)
             {
                 // Transparent passthrough of PC AT commands to IoT (UCA0 TX)
                 if (!(UCA0IE & UCTXIE) && (UCA0IFG & UCTXIFG))
@@ -683,6 +693,7 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                 if (dir == 'S' || dir == 's')
                 {
                     // Immediate emergency stop command
+                    iot_active_dir = 'S';
                     All_Motors_Off();
                     iot_cmd_head = 0;
                     iot_cmd_tail = 0;
@@ -887,11 +898,12 @@ void Process_Serial_IO(void)
                 uca0_line_buf[uca0_line_len] = '\0';
 
                 // Also check immediately if a full 10-char ^1234Xdddd command
-                // arrived without a trailing newline (common in raw TCP packets)
-                if (uca0_line_len >= 10 && strchr(uca0_line_buf, IOT_CMD_PREFIX) != NULL)
+                // or 6-char ^1234S emergency stop arrived without a trailing newline
+                if (uca0_line_len >= 6 && strchr(uca0_line_buf, IOT_CMD_PREFIX) != NULL)
                 {
                     const char *caret = strchr(uca0_line_buf, IOT_CMD_PREFIX);
-                    if (strlen(caret) >= 10 &&
+                    unsigned int c_len = (unsigned int)strlen(caret);
+                    if ((c_len >= 10 || (c_len >= 6 && (caret[5] == 'S' || caret[5] == 's'))) &&
                         strncmp(caret + 1, IOT_CMD_PIN, IOT_CMD_PIN_LEN) == 0)
                     {
                         IoT_Parse_And_Enqueue_Commands(caret);
@@ -914,9 +926,18 @@ void Process_Serial_IO(void)
     {
         if (byte == IOT_CMD_PREFIX)
         {
-            uca1_cmd_len = 0;
-            uca1_cmd_buf[uca1_cmd_len++] = (char)byte;
-            uca1_cmd_buf[uca1_cmd_len] = '\0';
+            if (uca1_cmd_len == 1 && uca1_cmd_buf[0] == IOT_CMD_PREFIX)
+            {
+                // Second '^' of "^^" FRAM ping command
+                uca1_cmd_buf[uca1_cmd_len++] = (char)byte;
+                uca1_cmd_buf[uca1_cmd_len] = '\0';
+            }
+            else
+            {
+                uca1_cmd_len = 0;
+                uca1_cmd_buf[uca1_cmd_len++] = (char)byte;
+                uca1_cmd_buf[uca1_cmd_len] = '\0';
+            }
         }
         else if (uca1_cmd_len > 0)
         {
@@ -964,33 +985,24 @@ void Init_Project_9_State(void)
     uca0_line_len       = 0;
     uca1_cmd_len        = 0;
     uca1_caret_mode     = FALSE;
+    iot_active_dir      = 'S';
 
     strcpy(iot_active_cmd_str, "  READY   ");
     display_changed = TRUE;
 }
 
 //------------------------------------------------------------------------------
-// Function: Start_Next_Queued_Command
-// Description: Dequeues the next motion command from iot_cmd_queue, configures
-//              DAC cruise voltage and wheel H-bridges, and switches the LCD to
-//              lcd_BIG_mid() per Project 9 Step 63.
-// Inputs: None
+// Function: Apply_IoT_Motion
+// Description: Applies the active Project 09 wheel motion command on each tick
+//              so the motors.c 25ms H-bridge reversal dead-time state machine
+//              automatically transitions from dead-time to active drive.
+// Inputs: dir - 'F', 'B', 'R', 'L', or 'S'
 // Outputs: None
-// Globals: iot_cmd_queue, iot_cmd_tail, iot_cmd_queue_count, iot_cmd_ticks_left,
-//          iot_active_cmd_str, iot_fsm_state, display_changed
+// Globals: None
 //------------------------------------------------------------------------------
-static void Start_Next_Queued_Command(void)
+static void Apply_IoT_Motion(char dir)
 {
-    IoT_Motion_Cmd_t *cmd = &iot_cmd_queue[iot_cmd_tail];
-    iot_cmd_tail = (unsigned char)((iot_cmd_tail + 1U) & (IOT_CMD_QUEUE_SIZE - 1U));
-    iot_cmd_queue_count--;
-
-    iot_cmd_ticks_left = cmd->duration_ticks;
-    strcpy(iot_active_cmd_str, cmd->display_text);
-
-    Set_DAC_Target(DAC_CRUISE_VALUE);
-
-    switch (cmd->direction)
+    switch (dir)
     {
         case 'F':
             Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
@@ -1008,6 +1020,30 @@ static void Start_Next_Queued_Command(void)
             All_Motors_Off();
             break;
     }
+}
+
+//------------------------------------------------------------------------------
+// Function: Start_Next_Queued_Command
+// Description: Dequeues the next motion command from iot_cmd_queue, configures
+//              DAC cruise voltage and wheel H-bridges, and switches the LCD to
+//              lcd_BIG_mid() per Project 9 Step 63.
+// Inputs: None
+// Outputs: None
+// Globals: iot_cmd_queue, iot_cmd_tail, iot_cmd_queue_count, iot_cmd_ticks_left,
+//          iot_active_cmd_str, iot_active_dir, iot_fsm_state, display_changed
+//------------------------------------------------------------------------------
+static void Start_Next_Queued_Command(void)
+{
+    IoT_Motion_Cmd_t *cmd = &iot_cmd_queue[iot_cmd_tail];
+    iot_cmd_tail = (unsigned char)((iot_cmd_tail + 1U) & (IOT_CMD_QUEUE_SIZE - 1U));
+    iot_cmd_queue_count--;
+
+    iot_active_dir     = cmd->direction;
+    iot_cmd_ticks_left = cmd->duration_ticks;
+    strcpy(iot_active_cmd_str, cmd->display_text);
+
+    Set_DAC_Target(DAC_CRUISE_VALUE);
+    Apply_IoT_Motion(iot_active_dir);
 
     Ensure_LCD_Big_Mid();
     iot_fsm_state = IOT_STATE_EXECUTING_CMD;
@@ -1041,19 +1077,23 @@ void Run_Project_9(void)
         if (iot_cmd_ticks_left > elapsed)
         {
             iot_cmd_ticks_left -= elapsed;
+            Apply_IoT_Motion(iot_active_dir);
         }
         else
         {
             iot_cmd_ticks_left = 0;
-            All_Motors_Off();
-            Set_DAC_Target(DAC_BRAKE_VALUE);
 
             if (iot_cmd_queue_count > 0)
             {
+                // Chain directly into next command so motors.c enforces 25ms
+                // dead-time if wheel polarity reverses between commands
                 Start_Next_Queued_Command();
             }
             else
             {
+                iot_active_dir = 'S';
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
                 iot_hold_ticks_left = IOT_CMD_DISPLAY_HOLD_TICKS;
                 iot_fsm_state = IOT_STATE_READY;
                 display_changed = TRUE;
