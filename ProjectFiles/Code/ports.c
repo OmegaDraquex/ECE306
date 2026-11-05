@@ -97,8 +97,8 @@ void Init_Port2(void)
 //              - P3.3: OA2P (Analog op-amp non-inverting input)
 //              - P3.4: SMCLK (SMCLK clock output)
 //              - P3.5: DAC_CNTL / OA3O (SAC3 DAC buffer output to LT1935 FB_DAC)
-//              - P3.6: IOT_LINK_CPU (GPIO Input)
-//              - P3.7: IOT_EN_CPU (GPIO Output high)
+//              - P3.6: IOT_LINK_CPU (GPIO Output low - IoT Link LED)
+//              - P3.7: IOT_EN_CPU (GPIO Output low initially - ESP32 Reset)
 // Inputs: None
 // Outputs: None
 // Globals: P3OUT, P3DIR, P3SEL0, P3SEL1, P3SELC, P3REN
@@ -147,7 +147,7 @@ void Init_Port4(void)
 //              - P5.1: V_5_0 (Analog input A9)
 //              - P5.2: V_DAC (Analog input A10)
 //              - P5.3: V_3_3 (Analog input A11)
-//              - P5.4: IOT_BOOT_CPU (GPIO Output low)
+//              - P5.4: IOT_BOOT_CPU (GPIO Output high - must remain high!)
 // Inputs: None
 // Outputs: None
 // Globals: P5OUT, P5DIR, P5SEL0, P5SEL1, P5SELC, P5REN

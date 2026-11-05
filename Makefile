@@ -14,6 +14,8 @@ SRCS = \
 	ProjectFiles/Code/bno055.c \
 	ProjectFiles/Code/sensor.c \
 	ProjectFiles/Code/motors.c \
+	ProjectFiles/Code/menus.c \
+	ProjectFiles/Code/ports.c \
 	ProjectFiles/Code/test_modes.c \
 	ProjectFiles/Code/switch.c \
 	ProjectFiles/Code/Display.c \

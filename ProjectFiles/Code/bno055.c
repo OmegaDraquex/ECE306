@@ -1,13 +1,14 @@
 //==============================================================================
 // File Name: bno055.c
-// Description: Software bit-banged I2C driver and BNO055 IMU interface on:
+// Description: Software bit-banged I2C driver, bus scanner, electrical pin
+//              diagnostics, and self-healing BNO055 IMU interface on:
 //              - P2.0: SDA (Open-drain with internal/external pull-up)
 //              - P3.4: SCL (J16 header / SMCLK test pin, open-drain with pull-up)
-//              Features clock-stretching detection with timeout and safe fallback
-//              when the BNO055 is not physically attached yet.
+//              Features automatic 0x28/0x29 address detection, OPR_MODE=0x08
+//              verification & self-healing, and bus recovery.
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -18,41 +19,38 @@
 #include "Include/bno055.h"
 
 // Connection and live telemetry flags
-unsigned char bno055_present = FALSE;
-unsigned char bno055_chip_id = 0x00;
-int bno055_current_heading = 0;
-int bno055_current_yaw_rate = 0;
+unsigned char bno055_present     = FALSE;
+unsigned char bno055_chip_id     = 0x00;
+unsigned char bno055_active_addr = BNO055_I2C_ADDR_LO;
+unsigned char bno055_opr_mode    = 0x00;
+int bno055_current_heading       = 0;
+int bno055_current_yaw_rate      = 0;
 
-// Internal timing delays for ~50kHz - 100kHz bit-banging at 8MHz MCLK
-// Slowed to ~5us half-period (~60-80kHz) for margin with 3 devices + longer bus wiring
+// Internal timing delays for ~60-80kHz bit-banging at 8MHz MCLK
 #define I2C_DELAY()             __delay_cycles(40)
 #define I2C_CLOCK_STRETCH_LIMIT (4000)
 
 #ifndef HOST_MOCK_I2C
 //------------------------------------------------------------------------------
 // Low-Level I2C Pin Control (Open-Drain Simulation)
-// For Open-Drain:
-//   To drive LOW: DIR=1 (Output), OUT=0
-//   To release HIGH: DIR=0 (Input), OUT=1 (Internal pull-up enabled with REN=1)
 //------------------------------------------------------------------------------
 static void SCL_Low(void)
 {
-    P3DIR |= SMCLK;   // Drive output
-    P3OUT &= ~SMCLK;  // Low
+    P3DIR |= SMCLK;
+    P3OUT &= ~SMCLK;
 }
 
 static unsigned char SCL_High_CheckStretch(void)
 {
     unsigned int timeout = I2C_CLOCK_STRETCH_LIMIT;
-    P3DIR &= ~SMCLK;  // Release to input (pulled high)
-    P3OUT |= SMCLK;   // Keep pull-up enabled
+    P3DIR &= ~SMCLK;
+    P3OUT |= SMCLK;
 
-    // Wait for slave to release clock stretch
     while (!(P3IN & SMCLK))
     {
         if (--timeout == 0)
         {
-            return FALSE; // Clock stretch timeout
+            return FALSE;
         }
     }
     return TRUE;
@@ -60,14 +58,14 @@ static unsigned char SCL_High_CheckStretch(void)
 
 static void SDA_Low(void)
 {
-    P2DIR |= SLOW_CLK;   // Drive output
-    P2OUT &= ~SLOW_CLK;  // Low
+    P2DIR |= SLOW_CLK;
+    P2OUT &= ~SLOW_CLK;
 }
 
 static void SDA_High(void)
 {
-    P2DIR &= ~SLOW_CLK;  // Release to input (pulled high)
-    P2OUT |= SLOW_CLK;   // Keep pull-up enabled
+    P2DIR &= ~SLOW_CLK;
+    P2OUT |= SLOW_CLK;
 }
 
 static unsigned char SDA_Read(void)
@@ -77,23 +75,18 @@ static unsigned char SDA_Read(void)
 #endif /* HOST_MOCK_I2C */
 
 //------------------------------------------------------------------------------
-// Function: Init_I2C_BitBang
-// Description: Configures P2.0 (SDA) and P3.4 (SCL) as GPIO open-drain with
-//              pull-up resistors enabled.
-//------------------------------------------------------------------------------
-void Init_I2C_BitBang(void);
-void I2C_Stop(void);
-
-//------------------------------------------------------------------------------
 // Function: I2C_Bus_Recover
-// Description: If the MSP430 is reset mid-transaction, a slave can be left
-//              holding SDA low (bus stuck until power cycle). Clock SCL up to
-//              9 times until SDA releases, then issue a STOP.
+// Description: If a slave device is interrupted mid-read, it may hold SDA low.
+//              Clocks SCL up to 9 times until SDA releases high, then issues STOP.
+// Inputs: None
+// Outputs: None
+// Globals: None
 //------------------------------------------------------------------------------
-static void I2C_Bus_Recover(void)
+void I2C_Bus_Recover(void)
 {
 #ifndef HOST_MOCK_I2C
     unsigned char k;
+    SDA_High();
     for (k = 0; (k < 9) && !SDA_Read(); k++)
     {
         SCL_Low();
@@ -107,6 +100,14 @@ static void I2C_Bus_Recover(void)
 #endif
 }
 
+//------------------------------------------------------------------------------
+// Function: Init_I2C_BitBang
+// Description: Configures P2.0 (SDA) and P3.4 (SCL) as GPIO open-drain with
+//              pull-up resistors enabled and performs a 9-clock bus recovery.
+// Inputs: None
+// Outputs: None
+// Globals: P2SEL0, P2SEL1, P2REN, P2OUT, P2DIR, P3SEL0, P3SEL1, P3REN, P3OUT, P3DIR
+//------------------------------------------------------------------------------
 void Init_I2C_BitBang(void)
 {
     // Configure P2.0 (SLOW_CLK pin reused for SDA)
@@ -114,17 +115,115 @@ void Init_I2C_BitBang(void)
     P2SEL1 &= ~SLOW_CLK;
     P2REN  |= SLOW_CLK;
     P2OUT  |= SLOW_CLK;
-    P2DIR  &= ~SLOW_CLK; // Start released (High)
+    P2DIR  &= ~SLOW_CLK;
 
     // Configure P3.4 (SMCLK pin / J16 reused for SCL)
     P3SEL0 &= ~SMCLK;
     P3SEL1 &= ~SMCLK;
     P3REN  |= SMCLK;
     P3OUT  |= SMCLK;
-    P3DIR  &= ~SMCLK; // Start released (High)
-    I2C_Bus_Recover();
+    P3DIR  &= ~SMCLK;
 
+    I2C_Bus_Recover();
     I2C_DELAY();
+}
+
+//------------------------------------------------------------------------------
+// Function: I2C_Get_Pin_States
+// Description: Releases SDA (P2.0) and SCL (P3.4) with pull-ups enabled and
+//              samples the physical pin logic levels to detect stuck-low shorts.
+// Inputs: sda_high - Pointer to receive 1 if SDA is HIGH, 0 if stuck LOW
+//         scl_high - Pointer to receive 1 if SCL is HIGH, 0 if stuck LOW
+// Outputs: None
+// Globals: P2IN, P3IN
+//------------------------------------------------------------------------------
+void I2C_Get_Pin_States(unsigned char *sda_high, unsigned char *scl_high)
+{
+    P2DIR &= ~SLOW_CLK;
+    P2REN |= SLOW_CLK;
+    P2OUT |= SLOW_CLK;
+
+    P3DIR &= ~SMCLK;
+    P3REN |= SMCLK;
+    P3OUT |= SMCLK;
+    I2C_DELAY();
+
+    if (sda_high)
+    {
+        *sda_high = (P2IN & SLOW_CLK) ? 1 : 0;
+    }
+    if (scl_high)
+    {
+        *scl_high = (P3IN & SMCLK) ? 1 : 0;
+    }
+}
+
+//------------------------------------------------------------------------------
+// Function: I2C_Probe_Address
+// Description: Probes a single 7-bit I2C slave address and returns TRUE if the
+//              slave responds with an ACK.
+// Inputs: addr_7bit - 7-bit I2C slave address (0x08..0x77)
+// Outputs: TRUE if slave ACKed, FALSE otherwise
+// Globals: None
+//------------------------------------------------------------------------------
+unsigned char I2C_Probe_Address(unsigned char addr_7bit)
+{
+    unsigned char ack = FALSE;
+
+    if (!I2C_Start())
+    {
+        I2C_Stop();
+        return FALSE;
+    }
+
+    // For address 0x30 (XIAO Flow bridge), probe with Read bit (0x61) or Write (0x60)
+    ack = I2C_Write_Byte((unsigned char)(addr_7bit << 1));
+    if (!ack && addr_7bit == 0x30)
+    {
+        I2C_Stop();
+        if (I2C_Start())
+        {
+            ack = I2C_Write_Byte((unsigned char)((addr_7bit << 1) | 0x01));
+            if (ack)
+            {
+                (void)I2C_Read_Byte(FALSE);
+            }
+        }
+    }
+
+    I2C_Stop();
+    return ack;
+}
+
+//------------------------------------------------------------------------------
+// Function: I2C_Scan_Bus
+// Description: Sweeps all standard 7-bit I2C addresses (0x08..0x77), stores up
+//              to max_addrs ACKed addresses in found_addrs[], and returns the
+//              total number of responding devices on the bus.
+// Inputs: found_addrs - Output array of responding 7-bit addresses
+//         max_addrs   - Capacity of found_addrs array
+// Outputs: Total count of ACKed I2C addresses
+// Globals: None
+//------------------------------------------------------------------------------
+unsigned char I2C_Scan_Bus(unsigned char *found_addrs, unsigned char max_addrs)
+{
+    unsigned char addr;
+    unsigned char count = 0;
+
+    Init_I2C_BitBang();
+
+    for (addr = I2C_SCAN_ADDR_MIN; addr <= I2C_SCAN_ADDR_MAX; addr++)
+    {
+        if (I2C_Probe_Address(addr))
+        {
+            if (found_addrs != 0 && count < max_addrs)
+            {
+                found_addrs[count] = addr;
+            }
+            count++;
+        }
+    }
+    return count;
 }
 
 #ifndef HOST_MOCK_I2C
@@ -194,8 +293,7 @@ unsigned char I2C_Write_Byte(unsigned char data)
         data <<= 1;
     }
 
-    // Read ACK from slave
-    SDA_High(); // Release SDA
+    SDA_High();
     I2C_DELAY();
 
     if (!SCL_High_CheckStretch())
@@ -204,7 +302,7 @@ unsigned char I2C_Write_Byte(unsigned char data)
     }
     I2C_DELAY();
 
-    ack = (SDA_Read() == 0) ? TRUE : FALSE; // Low = ACK
+    ack = (SDA_Read() == 0) ? TRUE : FALSE;
 
     SCL_Low();
     I2C_DELAY();
@@ -221,7 +319,7 @@ unsigned char I2C_Read_Byte(unsigned char ack)
     unsigned char i;
     unsigned char data = 0;
 
-    SDA_High(); // Release SDA to be driven by slave
+    SDA_High();
     I2C_DELAY();
 
     for (i = 0; i < 8; i++)
@@ -242,7 +340,6 @@ unsigned char I2C_Read_Byte(unsigned char ack)
         I2C_DELAY();
     }
 
-    // Send ACK or NACK
     if (ack)
     {
         SDA_Low();
@@ -261,14 +358,14 @@ unsigned char I2C_Read_Byte(unsigned char ack)
 
     SCL_Low();
     I2C_DELAY();
-    SDA_High(); // Release SDA
+    SDA_High();
 
     return data;
 }
 #endif /* HOST_MOCK_I2C */
 
 //------------------------------------------------------------------------------
-// High-Level BNO055 Register Access
+// High-Level BNO055 Register Access (uses bno055_active_addr: 0x28 or 0x29)
 //------------------------------------------------------------------------------
 unsigned char BNO055_Write_Register(unsigned char reg, unsigned char value)
 {
@@ -277,7 +374,7 @@ unsigned char BNO055_Write_Register(unsigned char reg, unsigned char value)
         I2C_Stop();
         return FALSE;
     }
-    if (!I2C_Write_Byte((BNO055_I2C_ADDR << 1) | 0x00)) // Write address
+    if (!I2C_Write_Byte((unsigned char)((bno055_active_addr << 1) | 0x00)))
     {
         I2C_Stop();
         return FALSE;
@@ -310,7 +407,7 @@ unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsign
         I2C_Stop();
         return FALSE;
     }
-    if (!I2C_Write_Byte((BNO055_I2C_ADDR << 1) | 0x00)) // Write address
+    if (!I2C_Write_Byte((unsigned char)((bno055_active_addr << 1) | 0x00)))
     {
         I2C_Stop();
         return FALSE;
@@ -321,13 +418,12 @@ unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsign
         return FALSE;
     }
 
-    // Repeated Start
     if (!I2C_Start())
     {
         I2C_Stop();
         return FALSE;
     }
-    if (!I2C_Write_Byte((BNO055_I2C_ADDR << 1) | 0x01)) // Read address
+    if (!I2C_Write_Byte((unsigned char)((bno055_active_addr << 1) | 0x01)))
     {
         I2C_Stop();
         return FALSE;
@@ -335,7 +431,6 @@ unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsign
 
     for (i = 0; i < length; i++)
     {
-        // ACK all except last byte
         buffer[i] = I2C_Read_Byte((i == (length - 1)) ? FALSE : TRUE);
     }
 
@@ -345,21 +440,25 @@ unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsign
 
 //------------------------------------------------------------------------------
 // Function: Init_BNO055
-// Description: Probes and configures the Adafruit BNO055 IMU in IMU fusion mode.
-//              If the device is not connected, it cleanly exits with
-//              bno055_present = FALSE so other features continue running.
+// Description: Probes both 0x28 (ADR=0) and 0x29 (ADR=1) for the BNO055 Chip ID
+//              (0xA0) with fast non-blocking retries, configures IMU fusion
+//              mode (0x08), and verifies OPR_MODE readback.
 //------------------------------------------------------------------------------
 unsigned char Init_BNO055(void)
 {
     unsigned char chip_id = 0;
-    unsigned int retry = 40; // 40 x 25ms = 1.0s (BNO055 needs ~650ms after power-on)
+    unsigned char retry;
     unsigned char mode_rb = 0xFF;
 
     Init_I2C_BitBang();
 
-    // Check device presence
-    while (retry--)
+    bno055_chip_id = 0x00;
+    bno055_opr_mode = 0x00;
+
+    // Fast 3-attempt probe across primary (0x28) and secondary (0x29) addresses
+    for (retry = 0; retry < 3; retry++)
     {
+        bno055_active_addr = BNO055_I2C_ADDR_LO;
         if (BNO055_Read_Register(BNO055_CHIP_ID_ADDR, &chip_id))
         {
             bno055_chip_id = chip_id;
@@ -368,7 +467,19 @@ unsigned char Init_BNO055(void)
                 break;
             }
         }
-        __delay_cycles(200000); // 25ms delay
+
+        bno055_active_addr = BNO055_I2C_ADDR_HI;
+        if (BNO055_Read_Register(BNO055_CHIP_ID_ADDR, &chip_id))
+        {
+            bno055_chip_id = chip_id;
+            if (chip_id == BNO055_CHIP_ID_VAL)
+            {
+                break;
+            }
+        }
+
+        bno055_active_addr = BNO055_I2C_ADDR_LO;
+        __delay_cycles(40000); // 5ms delay between fast retries
     }
 
     if (chip_id != BNO055_CHIP_ID_VAL)
@@ -377,34 +488,35 @@ unsigned char Init_BNO055(void)
         return FALSE;
     }
 
-    // Switch to CONFIG mode to configure
+    // Switch to CONFIG mode to configure registers
     BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_CONFIG);
-    __delay_cycles(200000); // 25ms
+    __delay_cycles(160000); // 20ms
 
     // Set normal power mode
     BNO055_Write_Register(BNO055_PWR_MODE_ADDR, BNO055_PWR_MODE_NORMAL);
     __delay_cycles(80000);  // 10ms
 
-    // Select Page 0
+    // Select Page 0 and standard units (Degrees, dps, m/s^2)
     BNO055_Write_Register(BNO055_PAGE_ID_ADDR, 0x00);
-
-    // Set units: Celsius, Degrees, dps, m/s^2 (default 0x00)
     BNO055_Write_Register(BNO055_UNIT_SEL_ADDR, 0x00);
 
-    // Switch to IMU mode (Gyro + Accel fusion, immune to motor magnets!)
+    // Switch to IMU fusion mode (0x08: Gyro + Accel fusion)
     BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU);
-    __delay_cycles(200000); // 25ms
-    // Verify mode switch landed; else chip stays in CONFIG and fusion data reads all zeros
+    __delay_cycles(160000); // 20ms
+
     for (retry = 0; retry < 3; retry++)
     {
-        if (BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb) && ((mode_rb & 0x0F) == BNO055_OPR_MODE_IMU))
+        if (BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb))
         {
-            break;
+            bno055_opr_mode = (unsigned char)(mode_rb & 0x0F);
+            if (bno055_opr_mode == BNO055_OPR_MODE_IMU)
+            {
+                break;
+            }
         }
         BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU);
-        __delay_cycles(200000); // 25ms
+        __delay_cycles(160000);
     }
-    __delay_cycles(200000); // 25ms
 
     bno055_present = TRUE;
     return TRUE;
@@ -432,12 +544,16 @@ int BNO055_Get_Heading_Degrees(void)
     if (BNO055_Read_Bytes(BNO055_EULER_H_LSB_ADDR, buf, 2))
     {
         raw_heading = ((unsigned int)buf[1] << 8) | (unsigned int)buf[0];
-        // 1 degree = 16 LSBs (0..5759 unsigned counts -> 0..359 degrees)
         bno055_current_heading = (int)(raw_heading >> 4);
-        if (bno055_current_heading >= 360)
+        while (bno055_current_heading >= 360)
         {
-            bno055_current_heading %= 360;
+            bno055_current_heading -= 360;
         }
+    }
+    else
+    {
+        bno055_present = FALSE;
+        I2C_Bus_Recover();
     }
     return bno055_current_heading;
 }
@@ -458,24 +574,28 @@ int BNO055_Get_Yaw_Rate(void)
 
     if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 2))
     {
-        raw_rate = (int)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
-        // 1 dps = 16 LSBs
+        raw_rate = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
         bno055_current_yaw_rate = (raw_rate >> 4);
+    }
+    else
+    {
+        bno055_present = FALSE;
+        I2C_Bus_Recover();
     }
     return bno055_current_yaw_rate;
 }
 
 //------------------------------------------------------------------------------
 // Function: BNO055_Read_Motion_Telemetry
-// Description: Reads 4 contiguous registers starting at 0x18:
-//              - 0x18, 0x19: Gyroscope Z-axis angular velocity (LSB, MSB)
-//              - 0x1A, 0x1B: Fused Euler Heading angle (LSB, MSB)
-//              Reduces I2C bus traffic and CPU spin by combining heading & yaw
-//              into a single multi-byte transaction.
+// Description: Verifies that the BNO055 is still in IMU fusion mode (self-healing
+//              if a brownout reset it to CONFIG_MODE 0x00), then reads 4
+//              contiguous registers starting at 0x18 (Gyro Z rate + Euler H).
+//              Clears bno055_present and recovers the I2C bus if disconnected.
 //------------------------------------------------------------------------------
 unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
 {
     unsigned char buf[4];
+    unsigned char mode_rb = 0;
     unsigned int raw_heading;
     int raw_yaw;
 
@@ -486,6 +606,26 @@ unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
         return FALSE;
     }
 
+    // Verify OPR_MODE is still IMU (0x08); self-heal if reset to CONFIG (0x00)
+    if (!BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb))
+    {
+        bno055_present = FALSE;
+        I2C_Bus_Recover();
+        return FALSE;
+    }
+    bno055_opr_mode = (unsigned char)(mode_rb & 0x0F);
+    if (bno055_opr_mode == BNO055_OPR_MODE_CONFIG)
+    {
+        BNO055_Write_Register(BNO055_PWR_MODE_ADDR, BNO055_PWR_MODE_NORMAL);
+        BNO055_Write_Register(BNO055_PAGE_ID_ADDR, 0x00);
+        BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU);
+        __delay_cycles(80000);
+        if (BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb))
+        {
+            bno055_opr_mode = (unsigned char)(mode_rb & 0x0F);
+        }
+    }
+
     if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 4))
     {
         raw_yaw = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
@@ -493,9 +633,9 @@ unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
 
         raw_heading = ((unsigned int)buf[3] << 8) | (unsigned int)buf[2];
         bno055_current_heading = (int)(raw_heading >> 4);
-        if (bno055_current_heading >= 360)
+        while (bno055_current_heading >= 360)
         {
-            bno055_current_heading %= 360;
+            bno055_current_heading -= 360;
         }
 
         if (heading_deg) *heading_deg = bno055_current_heading;
@@ -503,16 +643,14 @@ unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
         return TRUE;
     }
 
+    bno055_present = FALSE;
+    I2C_Bus_Recover();
     return FALSE;
 }
 
 //------------------------------------------------------------------------------
 // Function: BNO055_Get_Calib_Status
-// Description: Reads BNO055 calibration status register (0x35):
-//              Bits [7:6] = System calib (0..3)
-//              Bits [5:4] = Gyro calib (0..3)
-//              Bits [3:2] = Accel calib (0..3)
-//              Bits [1:0] = Mag calib (0..3)
+// Description: Reads BNO055 calibration status register (0x35).
 //------------------------------------------------------------------------------
 unsigned char BNO055_Get_Calib_Status(unsigned char *sys, unsigned char *gyr, unsigned char *acc, unsigned char *mag)
 {
@@ -535,6 +673,9 @@ unsigned char BNO055_Get_Calib_Status(unsigned char *sys, unsigned char *gyr, un
         if (mag) *mag = stat & 0x03;
         return TRUE;
     }
+
+    bno055_present = FALSE;
+    I2C_Bus_Recover();
     return FALSE;
 }
 
@@ -592,10 +733,8 @@ int PID_Compute(PID_Controller_t *pid, int error)
     long output;
     int derivative;
 
-    // Proportional term
     p_term = (long)pid->kp * error;
 
-    // Integral term with anti-windup clamp
     pid->integral += error;
     if (pid->integral > PID_INTEGRAL_MAX)
     {
@@ -605,10 +744,8 @@ int PID_Compute(PID_Controller_t *pid, int error)
     {
         pid->integral = -PID_INTEGRAL_MAX;
     }
-    // Shift by 4 (~/16) to scale integral gain cleanly without division
     i_term = ((long)pid->ki * pid->integral) >> 4;
 
-    // Derivative term
     derivative = error - pid->last_error;
     pid->last_error = error;
     d_term = (long)pid->kd * derivative;
@@ -626,4 +763,3 @@ int PID_Compute(PID_Controller_t *pid, int error)
 
     return (int)output;
 }
-

@@ -1,12 +1,12 @@
 //==============================================================================
 // File Name: main.c
-// Description: Main application entry point for ECE 306 Project 8:
-//              - BNO055 9-DOF IMU software bit-banged I2C initialization
-//              - Thumbwheel multi-mode testing & calibration dispatcher
-//              - Project 7 2-lap black line circle navigation fallback
+// Description: Main application entry point for ECE 306 Project 09 & Homework 09:
+//              - ESP32-WROOM IoT dual-UART communication & TCP Server (Project 09)
+//              - Thumbwheel scrolling menus for Resistor, Shapes, Song (HW 09)
+//              - Self-healing I2C bus scanner & BNO055/VL53L0X/Flow diagnostics
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -20,6 +20,7 @@
 #include "Include/bno055.h"
 #include "Include/test_modes.h"
 #include "Include/serial.h"
+#include "Include/menus.h"
 
 volatile char event = NONE;
 volatile char state = WAIT;
@@ -30,8 +31,8 @@ extern volatile unsigned char display_changed;
 //------------------------------------------------------------------------------
 // Function: main
 // Description: Microcontroller entry point. Configures system clocks, ports,
-//              timers, SAC3 DAC, ADC sequencer, switches, DOGS104 LCD, and
-//              probes the BNO055 IMU before launching foreground execution.
+//              timers, SAC3 DAC, ADC sequencer, switches, DOGS104 LCD, menus,
+//              I2C sensors, and dual UARTs before launching foreground execution.
 //------------------------------------------------------------------------------
 void main(void)
 {
@@ -42,7 +43,7 @@ void main(void)
     PM5CTL0 &= ~LOCKLPM5;
 
     // Hardware & Peripheral Initializations
-    Init_Ports();            // Configure GPIO pins and port interrupts
+    Init_Ports();            // Configure GPIO pins (P5.4 IOT_BOOT=1, P3.7 IOT_EN=0)
     Init_Clocks();           // Set MCLK = 8MHz, SMCLK = 8MHz, ACLK = 32.768kHz
     Init_Conditions();       // Reset global state machines and calibration vars
     Init_DAC();              // Configure SAC3 DAC buffer (~2.0V initial soft-start)
@@ -56,21 +57,21 @@ void main(void)
     Init_Motors_PWM();       // Configure Timer B3 for 8 kHz motor PWM
     Init_ADC();              // Configure ADC for Thumbwheel, IR, and Battery
 
-    // Probe and initialize Adafruit 9-DOF BNO055 IMU (graceful fallback if absent)
-    Init_BNO055();
+    // Initialize Homework 09 menu state machine
+    Init_Menus();
 
-    // Probe and initialize VL53L0X ToF and PMW3901 Flow sensors (graceful fallback if absent)
+    // Probe and initialize BNO055 IMU, VL53L0X ToF, and XIAO Flow sensors
+    Init_BNO055();
     Init_VL53L0X();
     Init_Flow_Sensor();
 
-    // Initialize eUSCI_A0 (J9 / AD2) and eUSCI_A1 (J14 / USB Backchannel) dual UARTs
+    // Initialize eUSCI_A0 (J9 IoT) and eUSCI_A1 (J14 USB Backchannel) dual UARTs
     Init_Serial();
 
-    // Keep IR Emitter OFF at startup to conserve battery and prevent USB
-    // current overload during CCS flashing.
+    // Keep IR Emitter OFF at startup to conserve battery
     Emitter_Off();
 
-    // Load initial Project 8 splash text into LCD buffers
+    // Load initial display text into LCD buffers
     Display_Text();
 
     // Enable global maskable interrupts (GIE)
@@ -93,7 +94,7 @@ void main(void)
         // Dispatch interrupt-latched switch events
         switch_control();
 
-        // Execute active test mode or Project 7 state machine
+        // Execute active mode (Project 9, HW 9, I2C Scan, IMU, ToF, Flow)
         switch_state_machine();
 
         // Push updated text to the physical LCD screen every 200ms

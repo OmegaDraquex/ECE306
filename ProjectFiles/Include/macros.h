@@ -468,7 +468,7 @@ STATIC_ASSERT(TB0CCR0_INTERVAL == 2500, tb0_tick_interval_is_5ms);
 // Port 3 Initialization Values
 // P3.4 (SMCLK) is initialized as input with pull-up for BNO055 SCL
 #define P3OUT_INIT             (SMCLK)
-#define P3DIR_INIT             (TEST_PROBE | OA2O | DAC_CNTL1 | IOT_EN_CPU)
+#define P3DIR_INIT             (TEST_PROBE | OA2O | DAC_CNTL1 | IOT_LINK_CPU | IOT_EN_CPU)
 #define P3SEL0_INIT            (PxSEL_GPIO_ALL)
 #define P3SEL1_INIT            (PxSEL_GPIO_ALL)
 #define P3SELC_ANALOG_PINS     (OA2O | OA2N | OA2P | DAC_CNTL)
@@ -485,7 +485,7 @@ STATIC_ASSERT(TB0CCR0_INTERVAL == 2500, tb0_tick_interval_is_5ms);
 #define P4IE_INIT              (SW1)
 
 // Port 5 Initialization Values
-#define P5OUT_INIT             (PxOUT_INIT_LOW)
+#define P5OUT_INIT             (IOT_BOOT_CPU)
 #define P5DIR_INIT             (IOT_BOOT_CPU)
 #define P5SEL0_INIT            (PxSEL_GPIO_ALL)
 #define P5SEL1_INIT            (PxSEL_GPIO_ALL)

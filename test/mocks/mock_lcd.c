@@ -12,10 +12,11 @@ char *display[DISPLAY_LINES];
 volatile unsigned char display_changed = 0;
 volatile unsigned char update_display = 0;
 volatile unsigned int update_display_count = 0;
+unsigned char mock_lcd_is_big_mid = 0;
 
 void Init_LCD(void)
 {
-    // Mock LCD initialization
+    mock_lcd_is_big_mid = 0;
 }
 
 void Display_Update(char p_L1, char p_L2, char p_L3, char p_L4)
@@ -24,6 +25,16 @@ void Display_Update(char p_L1, char p_L2, char p_L3, char p_L4)
     (void)p_L2;
     (void)p_L3;
     (void)p_L4;
+}
+
+void lcd_BIG_mid(void)
+{
+    mock_lcd_is_big_mid = 1;
+}
+
+void lcd_4line(void)
+{
+    mock_lcd_is_big_mid = 0;
 }
 
 void ClrDisplay(void)

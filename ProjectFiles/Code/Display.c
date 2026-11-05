@@ -1,12 +1,11 @@
 //==============================================================================
 // File Name: Display.c
 // Description: LCD display buffer management, 200ms refresh coordination,
-//              Project 8 Thumbwheel multi-mode telemetry (IMU smooth circle,
-//              straight-line multi-speed, safe voltage calibrator), Project 7
-//              navigation telemetry, and 0.2s run clock.
+//              Project 09 ESP32-WROOM telemetry, Homework 09 scrolling menus,
+//              and I2C sensor diagnostic screens.
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -17,6 +16,7 @@
 #include "Include/test_modes.h"
 #include "Include/bno055.h"
 #include "Include/serial.h"
+#include "Include/menus.h"
 #include <string.h>
 
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
@@ -27,33 +27,14 @@ extern volatile unsigned int update_display_count;
 extern volatile unsigned int Time_Sequence;
 extern volatile char one_time;
 
-extern volatile char event;
-extern volatile unsigned char p7_state;
-extern volatile unsigned int p7_time_tenths;
-extern volatile unsigned int circle_lap_ticks;
-
 //------------------------------------------------------------------------------
 // Function: Display_Text
-// Description: Loads default startup text into the LCD buffer.
+// Description: Loads initial startup text into the LCD buffer based on the
+//              selected Thumbwheel mode.
 //------------------------------------------------------------------------------
 void Display_Text(void)
 {
-    unsigned char mode = Get_Selected_Test_Mode();
-    if (mode == TEST_MODE_PROJECT_8)
-    {
-        Project8_Process_Display();
-    }
-    else if (mode == TEST_MODE_HW_8)
-    {
-        Homework8_Process_Display();
-    }
-    else
-    {
-        strcpy(display_line[LINE_1], "PROJECT 08");
-        strcpy(display_line[LINE_2], "THUMB:MODE");
-        strcpy(display_line[LINE_3], "SW1: START");
-        strcpy(display_line[LINE_4], "TIME 000.0");
-    }
+    Test_Modes_Process_Display();
     display_changed = TRUE;
 }
 
@@ -64,10 +45,10 @@ void Display_Text(void)
 void Format_4Digits_At(char *line_buf, unsigned char start_col, unsigned int value)
 {
     HEXtoBCD((int)value);
-    line_buf[start_col]                     = thousands;
-    line_buf[start_col + COL_1]             = hundreds;
-    line_buf[start_col + COL_2]             = tens;
-    line_buf[start_col + COL_3]             = ones;
+    line_buf[start_col]         = thousands;
+    line_buf[start_col + COL_1] = hundreds;
+    line_buf[start_col + COL_2] = tens;
+    line_buf[start_col + COL_3] = ones;
 }
 
 //------------------------------------------------------------------------------
@@ -92,12 +73,10 @@ void Format_Timer_Line(char *line_buf, unsigned int tenths_sec)
 
 //------------------------------------------------------------------------------
 // Function: Update_Sensor_Display
-// Description: Refreshes display lines for active test modes, calibration
-//              wizard, or Project 7 autonomous navigation.
+// Description: Refreshes display lines for the active Thumbwheel mode.
 //------------------------------------------------------------------------------
 void Update_Sensor_Display(void)
 {
-    // All 7 modes (0..6) are managed by Test_Modes_Process_Display
     Test_Modes_Process_Display();
 }
 

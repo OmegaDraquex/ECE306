@@ -2,10 +2,11 @@
 // File Name: optical_flow.c
 // Description: Optical Flow driver polling the Seeed Studio XIAO SAMD21 I2C
 //              bridge (address 0x30). Accumulates real-time ground-plane (X, Y)
-//              displacement and provides origin zeroing.
+//              displacement, provides origin zeroing, and performs automatic
+//              disconnect detection and I2C bus recovery.
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -24,12 +25,14 @@ long flow_accum_y = 0;
 
 //------------------------------------------------------------------------------
 // Function: Init_Flow_Sensor
-// Description: Probes the XIAO SAMD21 I2C slave bridge at address 0x30.
-//              If the bridge answers with ACK, flags flow_sensor_present = TRUE.
+// Description: Configures bit-banged I2C pins and probes the XIAO SAMD21 I2C
+//              slave bridge at address 0x30.
 //------------------------------------------------------------------------------
 unsigned char Init_Flow_Sensor(void)
 {
     unsigned char i;
+
+    Init_I2C_BitBang();
 
     flow_sensor_present = FALSE;
     flow_accum_x = 0;
@@ -37,20 +40,18 @@ unsigned char Init_Flow_Sensor(void)
     flow_delta_x = 0;
     flow_delta_y = 0;
 
-    // Test probe write to address 0x30
     if (!I2C_Start())
     {
         I2C_Stop();
         return FALSE;
     }
 
-    if (!I2C_Write_Byte((FLOW_BRIDGE_I2C_ADDR << 1) | 0x01)) // Read request
+    if (!I2C_Write_Byte((FLOW_BRIDGE_I2C_ADDR << 1) | 0x01))
     {
         I2C_Stop();
         return FALSE;
     }
 
-    // Read initial 4 bytes to flush and verify ACK
     for (i = 0; i < 4; i++)
     {
         (void)I2C_Read_Byte((i == 3) ? FALSE : TRUE);
@@ -74,6 +75,7 @@ unsigned char Flow_Sensor_Is_Connected(void)
 // Function: Flow_Update_Odometry
 // Description: Polls the XIAO bridge for the latest delta (dX, dY) packet
 //              and integrates into cumulative (flow_accum_x, flow_accum_y).
+//              Marks disconnected and recovers bus if NACKed.
 //------------------------------------------------------------------------------
 unsigned char Flow_Update_Odometry(void)
 {
@@ -89,12 +91,16 @@ unsigned char Flow_Update_Odometry(void)
     if (!I2C_Start())
     {
         I2C_Stop();
+        flow_sensor_present = FALSE;
+        I2C_Bus_Recover();
         return FALSE;
     }
 
-    if (!I2C_Write_Byte((FLOW_BRIDGE_I2C_ADDR << 1) | 0x01)) // Read address
+    if (!I2C_Write_Byte((FLOW_BRIDGE_I2C_ADDR << 1) | 0x01))
     {
         I2C_Stop();
+        flow_sensor_present = FALSE;
+        I2C_Bus_Recover();
         return FALSE;
     }
 
@@ -104,7 +110,6 @@ unsigned char Flow_Update_Odometry(void)
     }
     I2C_Stop();
 
-    // Assemble signed 16-bit little endian deltas with guaranteed sign-extension
     dx = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
     dy = (int)(short)((unsigned int)buf[2] | ((unsigned int)buf[3] << 8));
 

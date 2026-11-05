@@ -13,9 +13,11 @@ extern "C" {
 
 void Mock_I2C_Reset(void);
 void Mock_I2C_Set_BNO055_Present(unsigned char present, int heading_deg, int yaw_dps);
+void Mock_I2C_Set_BNO055_Address(unsigned char addr_7bit);
+void Mock_I2C_Set_BNO055_Opr_Mode(unsigned char opr_mode);
+unsigned char Mock_I2C_Get_BNO055_Opr_Mode(void);
 void Mock_I2C_Set_VL53L0X_Present(unsigned char present, unsigned int distance_mm);
 void Mock_I2C_Set_Flow_Bridge(unsigned char present, int dx, int dy);
-void Mock_I2C_Queue_Byte(unsigned char byte);
 
 #ifdef __cplusplus
 }

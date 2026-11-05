@@ -4,10 +4,11 @@
 //              STMicroelectronics VL53L0X sensor on the shared I2C bus:
 //              - P2.0: SDA
 //              - P3.4: SCL
-//              Features probe auto-detection and non-blocking single-ranging.
+//              Features stop_variable preservation, disconnect detection, and
+//              automatic I2C bus recovery.
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -55,6 +56,7 @@ unsigned char VL53L0X_Read_Multi(unsigned char reg, unsigned char *buf, unsigned
 
 // Public state variables
 extern unsigned char vl53l0x_present;
+extern unsigned char vl53l0x_model_id;
 extern unsigned int vl53l0x_last_distance_mm;
 extern unsigned char vl53l0x_range_status;
 

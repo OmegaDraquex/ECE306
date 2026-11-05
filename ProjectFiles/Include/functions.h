@@ -1,10 +1,11 @@
 //==============================================================================
 // File Name: functions.h
 // Description: Central function prototype definitions and module interface
-//              declarations for the ECE 306 robot car codebase (Project 8).
+//              declarations for the ECE 306 robot car codebase (Project 09 &
+//              Homework 09).
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -18,6 +19,7 @@
 #include "Include/optical_flow.h"
 #include "Include/test_modes.h"
 #include "Include/serial.h"
+#include "Include/menus.h"
 
 //------------------------------------------------------------------------------
 // Main Entry Point & System Initialization

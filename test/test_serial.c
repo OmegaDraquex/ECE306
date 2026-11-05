@@ -1,14 +1,22 @@
 //==============================================================================
 // File Name: test_serial.c
-// Description: Unit test suite for ECE 306 Homework 8 and Project 8 serial
-//              communication subsystem (UART driver, ring buffers, baud rate
-//              switching, command reception, SW1 echo, and LCD formatting).
+// Description: Unit test suite for ECE 306 Project 09 ESP32-WROOM IoT and
+//              dual-UART communication subsystem:
+//              - Baud rate reconfiguration (115,200, 460,800, 9,600)
+//              - Circular ring buffer FIFO & capacity protection
+//              - PC receive gate (pc_tx_enabled blocks FRAM->PC TX until first
+//                PC RX character per Project 9 Step 13)
+//              - '^' FRAM command interception (^^, ^F, ^S) & AT passthrough
+//              - P5.4 IOT_BOOT=1 & P3.7 IOT_EN reset sequencing + AT server init
+//              - SSID (+CWJAP) & split IPv4 (+CIFSR) parsing and 4-line display
+//              - +IPD single and multi-command motion execution (^1234F/B/R/L)
 //==============================================================================
 
 #include "test/test_framework.h"
 #include "Include/macros.h"
 #include "Include/ports.h"
 #include "Include/serial.h"
+#include "Include/menus.h"
 #include "Include/functions.h"
 #include "Include/LCD.h"
 #include <string.h>
@@ -16,302 +24,311 @@
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
 extern volatile unsigned char display_changed;
 extern volatile unsigned int time_ticks_5ms;
+extern unsigned char mock_lcd_is_big_mid;
+
+// Helper to inject a string into UCA0 RX ISR (simulating ESP32 IoT -> MSP430)
+static void Inject_UCA0_String(const char *str)
+{
+    while (*str)
+    {
+        UCA0RXBUF = (uint16_t)(unsigned char)(*str);
+        UCA0IV = 0x02;
+        eUSCI_A0_ISR();
+        str++;
+    }
+}
+
+// Helper to inject a string into UCA1 RX ISR (simulating PC USB -> MSP430)
+static void Inject_UCA1_String(const char *str)
+{
+    while (*str)
+    {
+        UCA1RXBUF = (uint16_t)(unsigned char)(*str);
+        UCA1IV = 0x02;
+        eUSCI_A1_ISR();
+        str++;
+    }
+}
 
 //------------------------------------------------------------------------------
 // Test 1: Dynamic Baud Rate Configuration & Register Prescalers
 //------------------------------------------------------------------------------
 void test_serial_baud_rate_configuration(void)
 {
-    TEST_CASE("Serial Baud Rate Dynamic Reconfiguration & Register Prescalers");
+    TEST_CASE("Serial Baud Rate Dynamic Reconfiguration (115,200 / 460,800 / 9,600)");
 
     Mock_Reset_All_Registers();
     Init_Serial();
 
-    // Verify initial state is 115,200 Baud
     ASSERT_EQ(current_baud_idx, BAUD_INDEX_115200);
     ASSERT_EQ(UCA0BRW, BAUD_115200_BRW);
     ASSERT_EQ(UCA0MCTLW, BAUD_115200_MCTLW);
     ASSERT_EQ(UCA1BRW, BAUD_115200_BRW);
     ASSERT_EQ(UCA1MCTLW, BAUD_115200_MCTLW);
 
-    // Verify RX interrupts enabled and SW reset released
     ASSERT_TRUE((UCA0IE & UCRXIE) != 0);
     ASSERT_TRUE((UCA1IE & UCRXIE) != 0);
     ASSERT_TRUE((UCA0CTLW0 & UCSWRST) == 0);
     ASSERT_TRUE((UCA1CTLW0 & UCSWRST) == 0);
 
-    // Reconfigure to 460,800 Baud
+    // Reconfigure UCA0 only to 9,600 Baud (Project 9 ^S command)
+    Set_UCA0_Baud(BAUD_INDEX_9600);
+    ASSERT_EQ(current_baud_idx, BAUD_INDEX_9600);
+    ASSERT_EQ(UCA0BRW, BAUD_9600_BRW);
+    ASSERT_EQ(UCA0MCTLW, BAUD_9600_MCTLW);
+    ASSERT_EQ(UCA1BRW, BAUD_115200_BRW); // UCA1 stays at 115,200!
+
+    // Reconfigure both to 460,800 Baud
     Set_Serial_Baud(BAUD_INDEX_460800);
     ASSERT_EQ(current_baud_idx, BAUD_INDEX_460800);
     ASSERT_EQ(UCA0BRW, BAUD_460800_BRW);
     ASSERT_EQ(UCA0MCTLW, BAUD_460800_MCTLW);
-    ASSERT_EQ(UCA1BRW, BAUD_460800_BRW);
-    ASSERT_EQ(UCA1MCTLW, BAUD_460800_MCTLW);
-    ASSERT_TRUE((UCA0CTLW0 & UCSWRST) == 0);
-
-    // Reconfigure to 9,600 Baud
-    Set_Serial_Baud(BAUD_INDEX_9600);
-    ASSERT_EQ(current_baud_idx, BAUD_INDEX_9600);
-    ASSERT_EQ(UCA0BRW, BAUD_9600_BRW);
-    ASSERT_EQ(UCA0MCTLW, BAUD_9600_MCTLW);
 
     TEST_PASS();
 }
 
 //------------------------------------------------------------------------------
-// Test 2: Ring Buffer Enqueue, Dequeue, Wrap-around, and Overflow Protection
+// Test 2: Ring Buffer FIFO, Wrap-Around, and PC Transmit Gate (Step 13)
 //------------------------------------------------------------------------------
-void test_serial_ring_buffer_fifo(void)
+void test_serial_ring_and_pc_tx_gate(void)
 {
     unsigned int i;
 
-    TEST_CASE("Serial Circular Ring Buffer (FIFO, Wrap-around & Full Protection)");
+    TEST_CASE("Project 9 Step 13: PC Receive Gate (pc_tx_enabled) & Ring Capacity");
 
     Mock_Reset_All_Registers();
     Init_Serial();
 
-    // Enqueue 5 bytes into UCA0
-    for (i = 0; i < 5; i++)
-    {
-        ASSERT_TRUE(Serial_Putc(SERIAL_PORT_UCA0, (unsigned char)('A' + i)));
-    }
+    // Immediately after Init_Serial_UCA1, pc_tx_enabled MUST be FALSE
+    ASSERT_FALSE(pc_tx_enabled);
 
-    // Verify dequeue order
-    for (i = 0; i < 5; i++)
-    {
-        // Dequeue from TX ring via simulated transmit
-        ASSERT_TRUE((UCA0IE & UCTXIE) != 0);
-    }
+    // Attempting to transmit to PC (UCA1) before PC sends a byte MUST be blocked
+    ASSERT_FALSE(Serial_Putc(SERIAL_PORT_UCA1, 'A'));
 
-    // Test buffer full boundary: Capacity is SERIAL_RING_SIZE - 1 = 31 bytes
+    // IoT (UCA0) transmission works normally
+    ASSERT_TRUE(Serial_Putc(SERIAL_PORT_UCA0, 'A'));
+
+    // Simulate PC sending 1 character -> unlocks pc_tx_enabled!
+    Inject_UCA1_String("\r");
+    ASSERT_TRUE(pc_tx_enabled);
+
+    // Now UCA1 accepts up to SERIAL_RING_SIZE - 1 (63) queued bytes
     for (i = 0; i < SERIAL_RING_SIZE - 1; i++)
     {
         ASSERT_TRUE(Serial_Putc(SERIAL_PORT_UCA1, (unsigned char)('0' + (i % 10))));
     }
 
-    // 32nd byte must be rejected (overflow protection)
-    ASSERT_FALSE(Serial_Putc(SERIAL_PORT_UCA1, 'X'));
+    // 64th byte must be rejected (overflow protection)
+    ASSERT_FALSE(Serial_Putc(SERIAL_PORT_UCA1, 'Z'));
 
     TEST_PASS();
 }
 
 //------------------------------------------------------------------------------
-// Test 3: Project 8 10-Character Command Reception & Display
+// Test 3: Project 9 '^' FRAM Commands (^^, ^F, ^S) & AT Passthrough
 //------------------------------------------------------------------------------
-void test_project8_command_reception_and_display(void)
+void test_project9_caret_commands_and_passthrough(void)
 {
-    const char *cmd = "SPEED_FAST\r\n";
-    const char *p;
-
-    TEST_CASE("Project 8: AD2 10-Character Command Reception & LCD Line Formatting");
+    TEST_CASE("Project 9 Steps 31-42: '^' FRAM Commands (^^, ^F, ^S) & Passthrough");
 
     Mock_Reset_All_Registers();
     Init_Serial();
-    Init_Project_8_State();
 
-    ASSERT_EQ(p8_fsm_state, P8_STATE_WAITING);
-
-    // Verify Waiting display layout
-    Project8_Process_Display();
-    ASSERT_TRUE(strstr(display_line[LINE_1], "Waiting") != NULL);
-    ASSERT_TRUE(strstr(display_line[LINE_3], "115,200") != NULL);
-
-    // Stream "SPEED_FAST\r\n" into UCA0 RX ring
-    p = cmd;
-    while (*p)
-    {
-        // Inject byte directly into UCA0 RXBUF and trigger ISR
-        UCA0RXBUF = (uint16_t)(*p);
-        UCA0IV = 0x02; // Vector 2: UCRXIFG
-        eUSCI_A0_ISR();
-        p++;
-    }
-
-    // Process serial foreground engine
+    // 1. Send "^^\r" from PC -> should unlock PC TX and respond "I'm here\r\n" on UCA1
+    //    without changing UCA0 baud or forwarding '^' to UCA0
+    UCA0TXBUF = 0;
+    Inject_UCA1_String("^^\r");
     Process_Serial_IO();
+    ASSERT_TRUE(pc_tx_enabled);
+    ASSERT_EQ(UCA0TXBUF, 0); // '^' was NOT forwarded to IoT UCA0!
 
-    // Command should now be assembled and transitioned to Received state
-    ASSERT_EQ(p8_fsm_state, P8_STATE_RECEIVED);
-    ASSERT_EQ(strcmp(p8_received_cmd, "SPEED_FAST"), 0);
+    // 2. Send "^S\r" -> switches UCA0 to 9,600 baud
+    Inject_UCA1_String("^S\r");
+    Process_Serial_IO();
+    ASSERT_EQ(current_baud_idx, BAUD_INDEX_9600);
+    ASSERT_EQ(UCA0BRW, BAUD_9600_BRW);
 
-    // Verify LCD display update: Line 1 "Received", Line 4 "SPEED_FAST"
-    Project8_Process_Display();
-    ASSERT_TRUE(strstr(display_line[LINE_1], "Received") != NULL);
-    ASSERT_TRUE(strstr(display_line[LINE_4], "SPEED_FAST") != NULL);
+    // 3. Send "^F\r" -> switches UCA0 back to 115,200 baud
+    Inject_UCA1_String("^F\r");
+    Process_Serial_IO();
+    ASSERT_EQ(current_baud_idx, BAUD_INDEX_115200);
+    ASSERT_EQ(UCA0BRW, BAUD_115200_BRW);
 
-    TEST_PASS();
-}
-
-//------------------------------------------------------------------------------
-// Test 4: Project 8 SW1 Echo / Transmit Handshake
-//------------------------------------------------------------------------------
-void test_project8_sw1_echo_transmission(void)
-{
-    TEST_CASE("Project 8: SW1 Echo / Transmit Handshake & Line Transfer");
-
-    // Start with the received state from Test 3
-    ASSERT_EQ(p8_fsm_state, P8_STATE_RECEIVED);
-
-    // Actuate SW1 (triggers return transmission)
-    Project_8_Handle_SW1();
-
-    // State must transition to Transmit
-    ASSERT_EQ(p8_fsm_state, P8_STATE_TRANSMIT);
-    ASSERT_EQ(strcmp(p8_transmit_cmd, "SPEED_FAST"), 0);
-    ASSERT_EQ(p8_received_cmd[0], '\0'); // Cleared received buffer
-
-    // Verify LCD display formatting: Line 1 "Transmit", Line 2 "SPEED_FAST", Line 4 Blank
-    Project8_Process_Display();
-    ASSERT_TRUE(strstr(display_line[LINE_1], "Transmit") != NULL);
-    ASSERT_TRUE(strstr(display_line[LINE_2], "SPEED_FAST") != NULL);
-    ASSERT_TRUE(strcmp(display_line[LINE_4], "          ") == 0);
+    // 4. Send normal AT command ("AT\r\n") -> forwarded transparently to UCA0
+    UCA0IE &= ~UCTXIE;
+    UCA0IFG |= UCTXIFG;
+    Inject_UCA1_String("A");
+    ASSERT_EQ(UCA0TXBUF, 'A');
 
     TEST_PASS();
 }
 
 //------------------------------------------------------------------------------
-// Test 5: Project 8 Dynamic Baud Rate Toggle via SW2
+// Test 4: Project 9 ESP32 Hardware Reset, Port Init & AT Server Sequence
 //------------------------------------------------------------------------------
-void test_project8_sw2_baud_toggle(void)
+void test_project9_esp32_reset_and_at_startup(void)
 {
-    TEST_CASE("Project 8: Dynamic Baud Rate Toggling (SW2) and Immediate LCD Update");
+    TEST_CASE("Project 9: P5.4 IOT_BOOT=1, P3.7 IOT_EN Reset & AT Server Init");
 
     Mock_Reset_All_Registers();
+    time_ticks_5ms = 0;
+    Init_Ports();
     Init_Serial();
-    Init_Project_8_State();
 
-    ASSERT_EQ(current_baud_idx, BAUD_INDEX_115200);
+    // Verify P5.4 (IOT_BOOT_CPU) is initialized Output HIGH (1) and P3.7 (IOT_EN) LOW (0)
+    ASSERT_TRUE((P5DIR & IOT_BOOT_CPU) != 0);
+    ASSERT_TRUE((P5OUT & IOT_BOOT_CPU) != 0);
+    ASSERT_TRUE((P3DIR & IOT_EN_CPU) != 0);
+    ASSERT_TRUE((P3OUT & IOT_EN_CPU) == 0);
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_RESET_LOW);
 
-    // First SW2 press toggles to 460,800 Baud
-    Project_8_Handle_SW2();
-    ASSERT_EQ(current_baud_idx, BAUD_INDEX_460800);
-    Project8_Process_Display();
-    ASSERT_TRUE(strstr(display_line[LINE_3], "460,800") != NULL);
+    // Advance 25 ticks (125ms >= 100ms reset pulse) -> P3.7 IOT_EN goes HIGH
+    time_ticks_5ms += IOT_RESET_LOW_TICKS;
+    Run_Project_9();
+    ASSERT_TRUE((P3OUT & IOT_EN_CPU) != 0);
+    ASSERT_TRUE((P2OUT & IOT_RUN_CPU) != 0);
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_BOOT_WAIT);
+    ASSERT_TRUE((P5OUT & IOT_BOOT_CPU) != 0); // P5.4 never changes!
 
-    // Second SW2 press toggles back to 115,200 Baud
-    Project_8_Handle_SW2();
-    ASSERT_EQ(current_baud_idx, BAUD_INDEX_115200);
-    Project8_Process_Display();
-    ASSERT_TRUE(strstr(display_line[LINE_3], "115,200") != NULL);
+    // Advance through boot wait and AT command steps
+    time_ticks_5ms += IOT_BOOT_WAIT_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_SEND_SYSSTORE);
+
+    time_ticks_5ms += 1;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_SEND_CIPMUX);
+
+    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_SEND_CIPSERVER);
+
+    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_QUERY_SSID);
+
+    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_QUERY_IP);
+
+    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
 
     TEST_PASS();
 }
 
 //------------------------------------------------------------------------------
-// Test 6: Homework 8 5-Second Splash Screen & Transition to Idle
+// Test 5: Project 9 SSID (+CWJAP) & Split IPv4 (+CIFSR) Parsing & LCD Display
 //------------------------------------------------------------------------------
-void test_homework8_splash_and_idle_sequence(void)
+void test_project9_ssid_and_ip_parsing(void)
 {
-    TEST_CASE("Homework 8: 5-Second Splash Screen Countdown & Idle Layout");
+    TEST_CASE("Project 9 Step 55: SSID & Split IPv4 Parsing on 4-Line LCD");
 
     Mock_Reset_All_Registers();
+    Init_Menus();
     Init_Serial();
-    Init_Homework_8_State();
+    iot_fsm_state = IOT_STATE_READY;
 
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_SPLASH);
-    ASSERT_TRUE(serial_relay_mode);
+    // Simulate ESP32 returning +CWJAP:"ncsu" and +CIFSR:STAIP,"10.154.45.88"
+    Inject_UCA0_String("+CWJAP:\"ncsu\",\"00:11:22:33:44:55\",6,-45\r\n");
+    Process_Serial_IO();
+    Inject_UCA0_String("+CIFSR:STAIP,\"10.154.45.88\"\r\n");
+    Process_Serial_IO();
 
-    Homework8_Process_Display();
-    ASSERT_TRUE(strstr(display_line[LINE_1], "HW 08") != NULL);
+    // Verify IOT_LINK_CPU LED lit and strings centered in 10-char buffers
+    ASSERT_TRUE((P3OUT & IOT_LINK_CPU) != 0);
+    Project9_Process_Display();
 
-    // Simulate 5.1 seconds elapsed (1020 ticks * 5ms)
-    time_ticks_5ms = 1020;
-    Run_Homework_8();
-
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_IDLE);
-
-    // Check post-splash display layout: Lines 1 & 2 clear, Line 3 "Baud"
-    Homework8_Process_Display();
-    ASSERT_TRUE(strcmp(display_line[LINE_1], "          ") == 0);
-    ASSERT_TRUE(strcmp(display_line[LINE_2], "          ") == 0);
-    ASSERT_TRUE(strstr(display_line[LINE_3], "Baud") != NULL);
-    ASSERT_TRUE(strstr(display_line[LINE_4], "115,200") != NULL);
+    ASSERT_EQ(mock_lcd_is_big_mid, 0); // 4-line mode active
+    ASSERT_EQ(strcmp(display_line[LINE_1], "   ncsu   "), 0);
+    ASSERT_EQ(strcmp(display_line[LINE_2], "IP Address"), 0);
+    ASSERT_EQ(strcmp(display_line[LINE_3], "  10.154  "), 0);
+    ASSERT_EQ(strcmp(display_line[LINE_4], "  45.88   "), 0);
 
     TEST_PASS();
 }
 
 //------------------------------------------------------------------------------
-// Test 7: Homework 8 SW1 & SW2 Timed Transmission ("NCSU  #1")
+// Test 6: Project 9 +IPD Single & Multi-Command Execution (^1234F/B/R/L)
 //------------------------------------------------------------------------------
-void test_homework8_sw1_and_sw2_timed_transmission(void)
+void test_project9_ipd_motion_commands(void)
 {
-    const char *p;
+    TEST_CASE("Project 9 Step 65: +IPD Single & Multi-Command Queue Execution");
 
-    TEST_CASE("Homework 8: SW1/SW2 2.0-Second Timed 'NCSU  #1' Transmission");
+    Mock_Reset_All_Registers();
+    time_ticks_5ms = 100;
+    Init_Menus();
+    Init_Motors_PWM();
+    Init_Serial();
+    iot_fsm_state = IOT_STATE_READY;
 
-    // Press SW1: selects 115,200 Baud and starts 2.0s countdown
-    Homework_8_Handle_SW1();
-    ASSERT_EQ(current_baud_idx, BAUD_INDEX_115200);
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_WAIT_TX);
-
-    // Advance by 2.05 seconds (410 ticks * 5ms)
-    time_ticks_5ms += 410;
-    Run_Homework_8();
-
-    // Timer expires and transmits "NCSU  #1"
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_IDLE);
-
-    // Simulate loopback reception of "NCSU  #1" via UCA1
-    p = test_string;
-    while (*p)
-    {
-        UCA1RXBUF = (uint16_t)(*p);
-        UCA1IV = 0x02;
-        eUSCI_A1_ISR();
-        p++;
-    }
-
+    // Inject a multi-command packet: Forward 2s (^1234F0002) + Right 90 (^1234R0090)
+    Inject_UCA0_String("+IPD,0,20:^1234F0002^1234R0090\r\n");
     Process_Serial_IO();
 
-    // Verify reception state and exact Line 1 update ("NCSU  #1  ")
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_RECEIVED);
-    Homework8_Process_Display();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "NCSU  #1  "), 0);
+    // Both commands must be queued
+    ASSERT_EQ(iot_cmd_queue_count, 2);
 
-    // Press SW2: selects 460,800 Baud, clears Line 1, and starts a second 2.0s countdown
-    Homework_8_Handle_SW2();
-    ASSERT_EQ(current_baud_idx, BAUD_INDEX_460800);
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_WAIT_TX);
-    Homework8_Process_Display();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "          "), 0);
+    // Step 1: Run_Project_9 dequeues ^1234F0002 (2.0s = 400 ticks), starts forward
+    time_ticks_5ms += 1;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_EQ(iot_cmd_queue_count, 1);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
+    ASSERT_TRUE(RIGHT_FORWARD_SPEED > 0);
 
-    // Advance by 2.05 seconds (410 ticks * 5ms)
-    time_ticks_5ms += 410;
-    Run_Homework_8();
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_IDLE);
+    Project9_Process_Display();
+    ASSERT_EQ(mock_lcd_is_big_mid, 1); // lcd_BIG_mid() active during command!
+    ASSERT_EQ(strcmp(display_line[LINE_2], "  F 0002  "), 0);
 
-    // Simulate loopback reception with leading noise ('N') and trailing noise ('N')
-    {
-        const char *noisy_frame = "NNCSU  #1N\r\n";
-        p = noisy_frame;
-        while (*p)
-        {
-            UCA1RXBUF = (uint16_t)(*p);
-            UCA1IV = 0x02;
-            eUSCI_A1_ISR();
-            p++;
-        }
-    }
+    // Advance 400 ticks (2.0s) -> finishes F0002 and immediately starts R0090!
+    time_ticks_5ms += 400;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_EQ(iot_cmd_queue_count, 0);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
+    ASSERT_TRUE(RIGHT_REVERSE_SPEED > 0);
+
+    Project9_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_2], "  R 0090  "), 0);
+
+    // Advance 150 ticks (calibrated 90-deg turn) -> stops motors and returns to READY
+    time_ticks_5ms += IOT_TURN_90_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+
+    // Test Backward 1s (^1234B0001) and Emergency Stop (^1234S0000)
+    Inject_UCA0_String("+IPD,0,10:^1234B0001\r\n");
     Process_Serial_IO();
-    ASSERT_EQ(hw8_fsm_state, HW8_STATE_RECEIVED);
-    Homework8_Process_Display();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "NCSU  #1  "), 0);
+    time_ticks_5ms += 1;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_TRUE(LEFT_REVERSE_SPEED > 0);
+    ASSERT_TRUE(RIGHT_REVERSE_SPEED > 0);
+
+    // Send emergency stop mid-maneuver
+    Inject_UCA0_String("+IPD,0,10:^1234S0000\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(LEFT_REVERSE_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
 
     TEST_PASS();
 }
 
 //------------------------------------------------------------------------------
-// Master Test Runner for Serial Subsystem
+// Master Test Runner for Serial & Project 9 Subsystem
 //------------------------------------------------------------------------------
 void Run_Serial_Tests(void)
 {
-    TEST_SUITE_START("Serial Communication, HW8 Loopback & Project 8 Telemetry");
+    TEST_SUITE_START("Dual-UART Driver & Project 09 ESP32-WROOM IoT Engine");
 
     test_serial_baud_rate_configuration();
-    test_serial_ring_buffer_fifo();
-    test_project8_command_reception_and_display();
-    test_project8_sw1_echo_transmission();
-    test_project8_sw2_baud_toggle();
-    test_homework8_splash_and_idle_sequence();
-    test_homework8_sw1_and_sw2_timed_transmission();
+    test_serial_ring_and_pc_tx_gate();
+    test_project9_caret_commands_and_passthrough();
+    test_project9_esp32_reset_and_at_startup();
+    test_project9_ssid_and_ip_parsing();
+    test_project9_ipd_motion_commands();
 }

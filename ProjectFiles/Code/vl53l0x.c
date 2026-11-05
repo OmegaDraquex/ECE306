@@ -5,10 +5,11 @@
 //              bit-banged I2C on:
 //              - P2.0: SDA
 //              - P3.4: SCL
-//              Features graceful detection fallback if sensor is unattached.
+//              Reads and preserves factory stop_variable (0x91) per ST API, and
+//              recovers the bus if a transaction fails.
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -19,9 +20,11 @@
 #include "Include/bno055.h"
 #include "Include/vl53l0x.h"
 
-unsigned char vl53l0x_present = FALSE;
-unsigned int vl53l0x_last_distance_mm = 0;
-unsigned char vl53l0x_range_status = VL53L0X_RANGE_VALID;
+unsigned char vl53l0x_present          = FALSE;
+unsigned char vl53l0x_model_id         = 0x00;
+unsigned int vl53l0x_last_distance_mm  = 0;
+unsigned char vl53l0x_range_status     = VL53L0X_RANGE_VALID;
+static unsigned char vl53l0x_stop_var  = 0x3C;
 
 //------------------------------------------------------------------------------
 // Function: VL53L0X_Write_Register
@@ -108,28 +111,31 @@ unsigned char VL53L0X_Read_Multi(unsigned char reg, unsigned char *buf, unsigned
 
 //------------------------------------------------------------------------------
 // Function: Init_VL53L0X
-// Description: Probes for the VL53L0X sensor. If present, sets up standard
-//              ranging mode. Safe fallback if unattached.
+// Description: Probes for the VL53L0X sensor at 0x29, reads factory stop_variable
+//              from register 0x91, and configures single-shot ranging.
 //------------------------------------------------------------------------------
 unsigned char Init_VL53L0X(void)
 {
     unsigned char model_id = 0x00;
     unsigned char retry;
 
+    Init_I2C_BitBang();
+
     vl53l0x_present = FALSE;
+    vl53l0x_model_id = 0x00;
     vl53l0x_last_distance_mm = 0;
 
-    // Retry probe up to 3 times
     for (retry = 0; retry < 3; retry++)
     {
         if (VL53L0X_Read_Register(VL53L0X_REG_IDENTIFICATION_MODEL_ID, &model_id))
         {
+            vl53l0x_model_id = model_id;
             if (model_id == VL53L0X_EXPECTED_DEVICE_ID)
             {
                 break;
             }
         }
-        __delay_cycles(40000); // 5ms delay between retries
+        __delay_cycles(40000);
     }
 
     if (model_id != VL53L0X_EXPECTED_DEVICE_ID)
@@ -141,12 +147,15 @@ unsigned char Init_VL53L0X(void)
     // Configure 2V8 power mode pad
     VL53L0X_Write_Register(VL53L0X_REG_VHV_CONFIG_PAD_SCL_SDA__EXTSUP_HV, 0x01);
 
-    // Standard high-speed / default configuration sequence
+    // ST DataInit & StaticInit sequence: read stop_variable from 0x91
     VL53L0X_Write_Register(0x88, 0x00);
     VL53L0X_Write_Register(0x80, 0x01);
     VL53L0X_Write_Register(0xFF, 0x01);
     VL53L0X_Write_Register(0x00, 0x00);
-    VL53L0X_Write_Register(0x91, 0x3C);
+    if (!VL53L0X_Read_Register(0x91, &vl53l0x_stop_var))
+    {
+        vl53l0x_stop_var = 0x3C;
+    }
     VL53L0X_Write_Register(0x00, 0x01);
     VL53L0X_Write_Register(0xFF, 0x00);
     VL53L0X_Write_Register(0x80, 0x00);
@@ -165,7 +174,7 @@ unsigned char Init_VL53L0X(void)
 
 //------------------------------------------------------------------------------
 // Function: VL53L0X_Is_Connected
-// Description: Returns TRUE if the VL53L0X was successfully detected at boot.
+// Description: Returns TRUE if the VL53L0X is currently connected and responding.
 //------------------------------------------------------------------------------
 unsigned char VL53L0X_Is_Connected(void)
 {
@@ -175,13 +184,13 @@ unsigned char VL53L0X_Is_Connected(void)
 //------------------------------------------------------------------------------
 // Function: VL53L0X_Read_Distance_mm
 // Description: Triggers a single measurement cycle and reads back distance in mm.
-//              Returns 0 if sensor absent or out-of-range (>2000 mm).
+//              Marks sensor disconnected and recovers bus on I2C failure.
 //------------------------------------------------------------------------------
 unsigned int VL53L0X_Read_Distance_mm(void)
 {
     unsigned char buf[2];
     unsigned int raw_dist;
-    unsigned int timeout = 120; // 120 * ~300us = ~36ms max (ST standard timing budget)
+    unsigned int timeout = 120;
     unsigned char stat = 0;
 
     if (!vl53l0x_present)
@@ -189,17 +198,22 @@ unsigned int VL53L0X_Read_Distance_mm(void)
         return 0;
     }
 
-    // Start single-shot measurement: Write 0x01 to SYS_RANGE_START
-    VL53L0X_Write_Register(0x80, 0x01);
-    VL53L0X_Write_Register(0xFF, 0x01);
-    VL53L0X_Write_Register(0x00, 0x00);
-    VL53L0X_Write_Register(0x91, 0x3C);
-    VL53L0X_Write_Register(0x00, 0x01);
-    VL53L0X_Write_Register(0xFF, 0x00);
-    VL53L0X_Write_Register(0x80, 0x00);
-    VL53L0X_Write_Register(VL53L0X_REG_SYS_RANGE_START, 0x01);
+    // Start single-shot measurement using preserved stop_variable
+    if (!VL53L0X_Write_Register(0x80, 0x01) ||
+        !VL53L0X_Write_Register(0xFF, 0x01) ||
+        !VL53L0X_Write_Register(0x00, 0x00) ||
+        !VL53L0X_Write_Register(0x91, vl53l0x_stop_var) ||
+        !VL53L0X_Write_Register(0x00, 0x01) ||
+        !VL53L0X_Write_Register(0xFF, 0x00) ||
+        !VL53L0X_Write_Register(0x80, 0x00) ||
+        !VL53L0X_Write_Register(VL53L0X_REG_SYS_RANGE_START, 0x01))
+    {
+        vl53l0x_present = FALSE;
+        vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
+        I2C_Bus_Recover();
+        return 0;
+    }
 
-    // Wait until start bit clears or measurement ready
     while (timeout > 0)
     {
         if (VL53L0X_Read_Register(VL53L0X_REG_SYS_RANGE_START, &stat))
@@ -209,19 +223,28 @@ unsigned int VL53L0X_Read_Distance_mm(void)
                 break;
             }
         }
-        __delay_cycles(800); // 100 us
+        else
+        {
+            vl53l0x_present = FALSE;
+            vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
+            I2C_Bus_Recover();
+            return 0;
+        }
+        __delay_cycles(800);
         timeout--;
     }
 
-    // Read range result bytes: Reg 0x14 + 10 (0x1E) and (0x1F)
+    if (timeout == 0)
+    {
+        vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
+        return 0;
+    }
+
     if (VL53L0X_Read_Multi(0x1E, buf, 2))
     {
         raw_dist = ((unsigned int)buf[0] << 8) | buf[1];
-
-        // Clear interrupt
         VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR, 0x01);
 
-        // Sanity limit check (valid range 20 mm - 2000 mm)
         if (raw_dist > 2000 || raw_dist < 20)
         {
             vl53l0x_range_status = VL53L0X_RANGE_OUT_OF_BOUNDS;
@@ -234,6 +257,8 @@ unsigned int VL53L0X_Read_Distance_mm(void)
         return vl53l0x_last_distance_mm;
     }
 
+    vl53l0x_present = FALSE;
     vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
+    I2C_Bus_Recover();
     return 0;
 }

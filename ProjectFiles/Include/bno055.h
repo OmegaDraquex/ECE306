@@ -1,11 +1,11 @@
 //==============================================================================
 // File Name: bno055.h
 // Description: Header file for Adafruit 9-DOF BNO055 Intelligent 9-Axis
-//              Absolute Orientation Sensor using software bit-banged I2C on
-//              P2.0 (SDA) and P3.4 / J16 SMCLK pin (SCL).
+//              Absolute Orientation Sensor and shared bit-banged I2C bus
+//              diagnostics on P2.0 (SDA) and P3.4 / J16 SMCLK pin (SCL).
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -22,6 +22,10 @@
 #define BNO055_I2C_ADDR_LO          (0x28)
 #define BNO055_I2C_ADDR_HI          (0x29)
 #define BNO055_I2C_ADDR             (BNO055_I2C_ADDR_LO)
+
+// I2C Scanner 7-bit Address Bounds
+#define I2C_SCAN_ADDR_MIN           (0x08)
+#define I2C_SCAN_ADDR_MAX           (0x77)
 
 // BNO055 Register Map (Page 0)
 #define BNO055_CHIP_ID_ADDR         (0x00)
@@ -106,13 +110,18 @@
 // Expected Device ID
 #define BNO055_CHIP_ID_VAL          (0xA0)
 
-// Function prototypes
+// Low-level I2C & Hardware Diagnostic Prototypes
 void Init_I2C_BitBang(void);
+void I2C_Bus_Recover(void);
+void I2C_Get_Pin_States(unsigned char *sda_high, unsigned char *scl_high);
+unsigned char I2C_Probe_Address(unsigned char addr_7bit);
+unsigned char I2C_Scan_Bus(unsigned char *found_addrs, unsigned char max_addrs);
 unsigned char I2C_Start(void);
 void I2C_Stop(void);
 unsigned char I2C_Write_Byte(unsigned char data);
 unsigned char I2C_Read_Byte(unsigned char ack);
 
+// BNO055 Driver Prototypes
 unsigned char BNO055_Write_Register(unsigned char reg, unsigned char value);
 unsigned char BNO055_Read_Register(unsigned char reg, unsigned char *value);
 unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsigned char length);
@@ -144,6 +153,8 @@ int PID_Compute(PID_Controller_t *pid, int error);
 
 extern unsigned char bno055_present;
 extern unsigned char bno055_chip_id;
+extern unsigned char bno055_active_addr;
+extern unsigned char bno055_opr_mode;
 extern int bno055_current_heading;
 extern int bno055_current_yaw_rate;
 
