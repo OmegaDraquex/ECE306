@@ -207,6 +207,11 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
 | **Robot whipped back & forth in align** | Sign inversion: `PID_Compute_Heading_Error(current, target)` instead of `(target, current)`. | Reversed argument order, added $\pm 3^\circ$ deadband, and DAC creep. |
 | **Car drove forward into wall on `^C`** | Parser advanced 6 chars instead of 10 on `^1234C0000`, executing trailing `0000` as forward drive. | Fixed pointer advance (`p += 6 + IOT_CMD_PIN_LEN = 10`) and purged queue. |
 | **Speed governed by Timer B3 PWM** | `5000` / `16000` passed to `Spin_Clockwise`, violating Timer B3 `PWM_PERIOD = 1000`. | Strictly enforced: PWM is steering trim only (`1000 - trim`). Speed is 100% controlled by SAC3 DAC. |
+| **Instant calibration abort & split-second screen** | `CAL_STATE_TRIM_DONE` immediately resets `cal_state = CAL_STATE_IDLE` with 0 hold time; `TRIM_EVALUATE` treats initial `trim_heading_error == 0` as converged on iteration 1 if forward drive was skipped or aborted. | Require actual motion completed (`trim_iteration >= 1 && fwd_ticks_accum >= min`) before declaring convergence; hold `TRIM_DONE` screen for 3.0s before idling. |
+| **Pre-drive obstacle lock at brake DAC** | In `TRIM_INIT`, if ToF reads `< 80mm`, it jumped to `TRIM_PAUSE_REV` before setting DAC target, leaving rail at `DAC_BRAKE_VALUE` (2725). | Set DAC to cruise speed before evaluating drive, and do not trigger false aborts on uncalibrated ToF noise. |
+| **Mode 6 SW1 inactive** | `switch.c` switch-case lacked `TEST_MODE_CAL`, defaulting SW1 to optical flow reset instead of calibration start. | Explicitly added `case TEST_MODE_CAL` to route SW1 to `Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0)` and SW2 to `Stop_Calibration()`. |
+| **Sensors dead on Mode 6 idle** | Background I2C polling only ran in diagnostic screens; idle Mode 6 didn't poll BNO055 or VL53L0X. | Added active `BNO055_Read_Motion_Telemetry` and `VL53L0X_Read_Distance_mm` inside `Run_Test_Mode_Cal()`. |
+| **Calibration lost on power cycle** | Discovered trims lived only in volatile RAM `car_cal`. | Implemented non-volatile FRAM persistence (`#pragma PERSISTENT(fram_cal)`, `0xA55A` magic tag) in `calibration.c`. |
 
 ---
 
@@ -214,20 +219,29 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
 
 ### 8.1 Current Status
 - **Firmware:** Cleanly building with TI `gmake` and committed on Git `main`.
-- **Wi-Fi:** ESP32 reliably connects to `groovy wifi` (`10.0.0.191:8181`).
-- **Sensors:** All 3 sensors (BNO055, VL53L0X, PMW3901) verified reading.
-- **Speed Control:** Refactored to strict DAC voltage regulation.
+- **Thumbwheel Mode 6 (`TEST_MODE_CAL`):** Dedicated calibration menu on ADC band `877..1023` (fully clockwise).
+  - Screen displays Line 1: `CAL MODE  `, Line 2: `Lxxxx Ryyyy` (live/FRAM trims), Line 3: `SW1: START`, Line 4: `I:Y T:Y FY`.
+  - Pushbutton SW1 triggers Master Autonomous Calibration (`^1234C0000`). Pushbutton SW2 halts calibration (`^1234S0000`).
+  - Active background polling ensures IMU and ToF read live values while idling in Mode 6.
+- **LCD Feedback During Calibration:** `Cal_Process_Display()` renders all 4 lines with live state, heading, best corridor angle, drift error, and sensor health flags across all phases.
+- **FRAM Persistence:** `#pragma PERSISTENT(fram_cal)` saves `pwm_trim_left` and `pwm_trim_right` across power cycles, verified with `0xA55A` magic tag.
+- **Sensors & Speed Architecture:** BNO055, VL53L0X, and PMW3901 are active on shared bit-bang I2C bus (`P2.0`/`P3.4`). Timer B3 PWM is strictly 100% minus trim. Speed is strictly governed by SAC3 DAC motor rail voltage.
 
-### 8.2 Immediate Tasks for Next Agent
-1. **Flash Newly Built Firmware:**
-   - Plug in USB and run the DSLite load command (Section 1.2).
-2. **Physical Verification of 360° Clearance Sweep:**
-   - Send `^1234C0000\r\n` over Wi-Fi (`10.0.0.191:8181`).
-   - Confirm robot slowly spins 360° at gentle $V_{min}$ / 2450 DAC voltage (~2.9V - 3.2V) without fast spinning.
-   - Confirm it selects the corridor with the highest valid ToF reading ($120\text{ mm} \le d \le 2500\text{ mm}$) and smoothly aligns into the open space.
-   - Confirm the straight-line trim forward drive refuses drive if $< 200\text{ mm}$, or halts safely if $< 150\text{ mm}$.
-3. **LCD Status Feedback:**
-   - Add status strings during calibration (e.g. `SCAN 360`, `ALIGNING`, `BEST: 180°`) to display line buffers so the user can see state transitions directly on the car's LCD screen.
+### 8.2 Immediate Tasks for Next Agent (The Fix for Calibration Abort)
+1. **Fix the Instant Abort & Premature Convergence Bug in `ProjectFiles/Code/calibration.c`:**
+   - **Hold Timer on Completion:** In `CAL_STATE_TRIM_DONE`, do NOT set `cal_state = CAL_STATE_IDLE` immediately. Add a 3.0-second hold timer (600 ticks of 5ms) so the user can inspect the final `TRIM DONE` screen and values before returning to idle.
+   - **Enforce Motion Requirement in `CAL_STATE_TRIM_EVALUATE`:** A zero heading error (`trim_heading_error == 0`) must NEVER declare convergence if the robot did not actually drive forward (e.g. if pre-drive ToF check aborted or if `trim_fwd_ticks_accum < 100`).
+   - **DAC Setup in `CAL_STATE_TRIM_INIT`:** Ensure `Set_DAC_Target(DAC_CRUISE_VALUE)` is executed BEFORE any motion or obstacle branch, preventing the robot from getting trapped at `DAC_BRAKE_VALUE` (2725).
+   - **ToF Obstacle Re-verification:** The VL53L0X can return spurious low readings or noise (< 80mm). Require at least 2 consecutive low readings before aborting forward motion, or make the obstacle check non-fatal (pause, re-align, or skip to next iteration rather than zero-error convergence).
+2. **Wi-Fi TCP Back-Channel Telemetry (ESP32):**
+   - In `Cal_Puts()`, when `cal_output_port == SERIAL_PORT_UCA0`, raw UART bytes are received by the ESP32 AT parser. To relay output back across the open TCP socket (port 8181) to the connected client, packets should be wrapped using `AT+CIPSEND=<id>,<len>`.
+3. **Build and Flash:**
+   ```bash
+   /Applications/ti/ccs1281/ccs/utils/bin/gmake -C ProjectFiles/Release all
+   /Applications/ti/ccs1281/ccs/ccs_base/DebugServer/bin/DSLite load \
+     --config="/Users/ajbianchi/Documents/ECE306/ESP32/IOT_Program_compiled/IOT Program Compiled/targetConfigs/MSP430FR2355.ccxml" \
+     "/Users/ajbianchi/Documents/ECE306/ProjectFiles/Release/ProjectFiles.out"
+   ```
 
 ---
 
