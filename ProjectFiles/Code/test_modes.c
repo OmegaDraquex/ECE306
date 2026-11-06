@@ -1028,8 +1028,14 @@ void Test_Modes_Process_Display(void)
             // above has already returned — this branch is only reached when idle.
             Ensure_LCD_4Line();
             strcpy(display_line[LINE_1], "CAL MODE  ");
-            // Line 2: SW1 action prompt
-            if (bno055_present)
+            // Line 2: show saved trim if present, otherwise SW1:START
+            if (car_cal.pwm_trim_left > 0 || car_cal.pwm_trim_right > 0)
+            {
+                strcpy(display_line[LINE_2], "L0000 R0000");
+                Format_4Digits_At(display_line[LINE_2], 1, car_cal.pwm_trim_left);
+                Format_4Digits_At(display_line[LINE_2], 7, car_cal.pwm_trim_right);
+            }
+            else if (bno055_present)
             {
                 strcpy(display_line[LINE_2], "SW1:START ");
             }

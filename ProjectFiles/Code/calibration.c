@@ -19,7 +19,23 @@
 #include "Include/optical_flow.h"
 #include <string.h>
 
-// Global calibration profiles
+#define CAL_MAGIC_VALID   (0xA55A)
+
+// Persistent calibration stored directly in non-volatile FRAM
+#pragma PERSISTENT(fram_cal)
+Vehicle_Calibration_t fram_cal = {
+    DEFAULT_DAC_VMIN_LEFT,
+    DEFAULT_DAC_VMIN_RIGHT,
+    DEFAULT_PWM_TRIM_LEFT,
+    DEFAULT_PWM_TRIM_RIGHT,
+    100,
+    0
+};
+
+#pragma PERSISTENT(fram_cal_magic)
+unsigned int fram_cal_magic = 0x0000;
+
+// Global calibration profile in RAM (mirrored to/from fram_cal)
 Vehicle_Calibration_t car_cal;
 volatile Cal_State_t cal_state = CAL_STATE_IDLE;
 
@@ -109,18 +125,36 @@ static void Apply_Trimmed_Spin_CCW(void)
 }
 
 //------------------------------------------------------------------------------
-// Function: Init_Calibration
-// Description: Sets up default calibration values.
+// Function: Init_Vehicle_Calibration
+// Description: Loads persistent calibration from FRAM if valid magic exists;
+//              otherwise defaults to factory presets.
 //------------------------------------------------------------------------------
 void Init_Vehicle_Calibration(void)
 {
-    car_cal.dac_vmin_left       = DEFAULT_DAC_VMIN_LEFT;
-    car_cal.dac_vmin_right      = DEFAULT_DAC_VMIN_RIGHT;
-    car_cal.pwm_trim_left       = DEFAULT_PWM_TRIM_LEFT;
-    car_cal.pwm_trim_right      = DEFAULT_PWM_TRIM_RIGHT;
-    car_cal.flow_counts_per_cm  = 100;
-    car_cal.tof_offset_mm       = 0;
-    cal_state                   = CAL_STATE_IDLE;
+    if (fram_cal_magic == CAL_MAGIC_VALID)
+    {
+        car_cal = fram_cal;
+    }
+    else
+    {
+        car_cal.dac_vmin_left       = DEFAULT_DAC_VMIN_LEFT;
+        car_cal.dac_vmin_right      = DEFAULT_DAC_VMIN_RIGHT;
+        car_cal.pwm_trim_left       = DEFAULT_PWM_TRIM_LEFT;
+        car_cal.pwm_trim_right      = DEFAULT_PWM_TRIM_RIGHT;
+        car_cal.flow_counts_per_cm  = 100;
+        car_cal.tof_offset_mm       = 0;
+    }
+    cal_state = CAL_STATE_IDLE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Save_Vehicle_Calibration_To_FRAM
+// Description: Commits current car_cal settings directly to non-volatile FRAM.
+//------------------------------------------------------------------------------
+void Save_Vehicle_Calibration_To_FRAM(void)
+{
+    fram_cal = car_cal;
+    fram_cal_magic = CAL_MAGIC_VALID;
 }
 
 //------------------------------------------------------------------------------
@@ -634,6 +668,9 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_TRIM_DONE:
+            // Persist newly discovered steering trim directly to non-volatile FRAM
+            Save_Vehicle_Calibration_To_FRAM();
+
             Cal_Puts("\r\n========================================\r\n");
             Cal_Puts("  STRAIGHT-LINE TRIM OPTIMIZATION COMPLETE\r\n");
             Cal_Puts("========================================\r\n");
@@ -641,13 +678,14 @@ void Run_Calibration_Tick(void)
             Serial_Print_Hex_Word(car_cal.pwm_trim_left);
             Cal_Puts(" R:");
             Serial_Print_Hex_Word(car_cal.pwm_trim_right);
-            Cal_Puts("\r\n\r\nRecommended defines for macros.h / calibration.h:\r\n");
-            Cal_Puts("#define DEFAULT_PWM_TRIM_LEFT   (");
-            Serial_Print_Hex_Word(car_cal.pwm_trim_left);
-            Cal_Puts(")\r\n#define DEFAULT_PWM_TRIM_RIGHT  (");
-            Serial_Print_Hex_Word(car_cal.pwm_trim_right);
-            Cal_Puts(")\r\n");
-            Stop_Calibration();
+            Cal_Puts(" [SAVED TO FRAM]\r\n");
+
+            All_Motors_Off();
+            Set_DAC_Target(DAC_BRAKE_VALUE);
+            // Settle on completion screen so operator can inspect values
+            cal_sub_timer = 0;
+            display_changed = TRUE;
+            cal_state = CAL_STATE_IDLE;
             break;
 
         //----------------------------------------------------------------------

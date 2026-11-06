@@ -118,6 +118,7 @@ void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out);
 // Calibration Function Prototypes
 //------------------------------------------------------------------------------
 void Init_Vehicle_Calibration(void);
+void Save_Vehicle_Calibration_To_FRAM(void);
 void Start_Vmin_Discovery(unsigned char target_serial_port);
 void Start_Scan360_Clear_Path(unsigned char target_serial_port);
 void Start_Straight_Trim(unsigned char target_serial_port, unsigned int speed_pct);
