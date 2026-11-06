@@ -19,6 +19,7 @@
 #include "Include/sensor.h"
 #include "Include/bno055.h"
 #include "Include/test_modes.h"
+#include "Include/calibration.h"
 #include "Include/serial.h"
 #include "Include/menus.h"
 
@@ -65,6 +66,9 @@ void main(void)
 
     // Initialize eUSCI_A0 (J9 IoT) and eUSCI_A1 (J14 USB Backchannel) dual UARTs
     Init_Serial();
+
+    // Initialize Calibration parameters
+    Init_Vehicle_Calibration();
 
     // Keep IR Emitter OFF at startup to conserve battery
     Emitter_Off();

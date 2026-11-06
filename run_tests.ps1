@@ -30,12 +30,14 @@ $srcs = @(
     "ProjectFiles/Code/vl53l0x.c",
     "ProjectFiles/Code/optical_flow.c",
     "ProjectFiles/Code/serial.c",
+    "ProjectFiles/Code/calibration.c",
     "test/test_pid.c",
     "test/test_sensor.c",
     "test/test_motors.c",
     "test/test_sensors_i2c.c",
     "test/test_fsm.c",
     "test/test_serial.c",
+    "test/test_calibration.c",
     "test/main_test.c"
 )
 

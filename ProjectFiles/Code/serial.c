@@ -27,6 +27,7 @@
 #include "Include/functions.h"
 #include "Include/serial.h"
 #include "Include/menus.h"
+#include "Include/calibration.h"
 #include "Include/sensor.h"
 #include "Include/bno055.h"
 #include "Include/vl53l0x.h"
@@ -822,10 +823,26 @@ static void Process_UCA0_Line(const char *line)
         }
     }
 
-    // Parse any ^1234<Dir><4digits> commands in the line (from +IPD or direct)
+    // Parse any ^1234<Dir><4digits> or calibration commands in the line
     if (strchr(line, IOT_CMD_PREFIX) != NULL)
     {
-        IoT_Parse_And_Enqueue_Commands(line);
+        const char *c = strchr(line, IOT_CMD_PREFIX);
+        if (c[1] == 'V' || c[1] == 'v')
+        {
+            Start_Vmin_Discovery(SERIAL_PORT_UCA0);
+        }
+        else if (c[1] == 'T' || c[1] == 't')
+        {
+            Start_Straight_Trim(SERIAL_PORT_UCA0, 80);
+        }
+        else if (c[1] == 'L' || c[1] == 'l')
+        {
+            Start_ToF_Obstacle_Test(SERIAL_PORT_UCA0);
+        }
+        else
+        {
+            IoT_Parse_And_Enqueue_Commands(line);
+        }
     }
 }
 
@@ -1246,6 +1263,51 @@ static void Process_UCA1_Command(const char *cmd)
         Serial_Puts(SERIAL_PORT_UCA1, display_line[3]);
         Serial_Puts(SERIAL_PORT_UCA1, "]\r\n");
     }
+    else if (cmd[1] == 'V' || cmd[1] == 'v')
+    {
+        Start_Vmin_Discovery(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'T' || cmd[1] == 't')
+    {
+        unsigned int spd = 80;
+        if (cmd[2] >= '0' && cmd[2] <= '9')
+        {
+            spd = (unsigned int)(cmd[2] - '0') * 10;
+            if (cmd[3] >= '0' && cmd[3] <= '9') spd += (unsigned int)(cmd[3] - '0');
+        }
+        Start_Straight_Trim(SERIAL_PORT_UCA1, spd);
+    }
+    else if (cmd[1] == 'K' || cmd[1] == 'k')
+    {
+        if (cmd[2] == 'T' || cmd[2] == 't')
+        {
+            int turn_deg = 0;
+            int sign = 1;
+            int idx = 3;
+            if (cmd[idx] == '-') { sign = -1; idx++; }
+            while (cmd[idx] >= '0' && cmd[idx] <= '9')
+            {
+                turn_deg = (turn_deg * 10) + (cmd[idx] - '0');
+                idx++;
+            }
+            Start_Precision_Turn(SERIAL_PORT_UCA1, turn_deg * sign);
+        }
+        else if (cmd[2] == 'D' || cmd[2] == 'd')
+        {
+            unsigned int dist_cm = 0;
+            int idx = 3;
+            while (cmd[idx] >= '0' && cmd[idx] <= '9')
+            {
+                dist_cm = (dist_cm * 10) + (unsigned int)(cmd[idx] - '0');
+                idx++;
+            }
+            Start_Precision_Distance(SERIAL_PORT_UCA1, (dist_cm > 0) ? dist_cm : 50, 80);
+        }
+    }
+    else if (cmd[1] == 'L' || cmd[1] == 'l')
+    {
+        Start_ToF_Obstacle_Test(SERIAL_PORT_UCA1);
+    }
     else if (strncmp(cmd + 1, IOT_CMD_PIN, IOT_CMD_PIN_LEN) == 0)
     {
         IoT_Parse_And_Enqueue_Commands(cmd);
@@ -1537,7 +1599,55 @@ void Run_Project_9(void)
         case IOT_STATE_SEND_SYSSTORE:
             Serial_Puts(SERIAL_PORT_UCA0, "AT+SYSSTORE=0\r\n");
             iot_state_ticks = 0;
-            iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            iot_fsm_state = IOT_STATE_QUERY_WIFI;
+            break;
+
+        case IOT_STATE_QUERY_WIFI:
+            if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            {
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP?\r\n");
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_JOIN_HOME;
+            }
+            break;
+
+        case IOT_STATE_JOIN_HOME:
+            if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            {
+                // Attempt Home Wi-Fi (groovy wifi)
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP=\"" IOT_HOME_SSID "\",\"" IOT_HOME_PASS "\"\r\n");
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_WAIT_HOME;
+            }
+            break;
+
+        case IOT_STATE_WAIT_HOME:
+            // If connected or got IP, jump straight to CIPMUX
+            if (strstr(iot_ssid, "groovy") != NULL || (P3OUT & IOT_LINK_CPU))
+            {
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            }
+            else if (iot_state_ticks >= IOT_WIFI_JOIN_TIMEOUT_TICKS)
+            {
+                // Timed out: fallback to School (ncsu)
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_JOIN_SCHOOL;
+            }
+            break;
+
+        case IOT_STATE_JOIN_SCHOOL:
+            Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP=\"" IOT_SCHOOL_SSID "\",\"\"\r\n");
+            iot_state_ticks = 0;
+            iot_fsm_state = IOT_STATE_WAIT_SCHOOL;
+            break;
+
+        case IOT_STATE_WAIT_SCHOOL:
+            if (iot_state_ticks >= (IOT_AT_STEP_TICKS * 4) || (P3OUT & IOT_LINK_CPU))
+            {
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            }
             break;
 
         case IOT_STATE_SEND_CIPMUX:

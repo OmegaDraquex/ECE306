@@ -1,0 +1,113 @@
+//==============================================================================
+// File Name: calibration.h
+// Description: Header file for vehicle motor minimum voltage (Vmin) discovery,
+//              straight-line PWM trim optimization, precision heading turns,
+//              and obstacle ToF accuracy calibration for MSP430FR2355.
+//
+// Author: Anthony Bianchi
+// Date: November 2026
+// Built with: Code Composer Studio v12+ / TI CGT MSP430 v21.6+
+//==============================================================================
+
+#ifndef CALIBRATION_H_
+#define CALIBRATION_H_
+
+#include "msp430.h"
+
+//------------------------------------------------------------------------------
+// Factory Calibration Defaults (macros.h fallback values)
+// Higher DAC count = Lower motor rail voltage (2725 is ~2.0V, 1200 is ~6.2V)
+//------------------------------------------------------------------------------
+#ifndef DEFAULT_DAC_VMIN_LEFT
+#define DEFAULT_DAC_VMIN_LEFT        (2550)  // Default left motor breakaway DAC count
+#endif
+
+#ifndef DEFAULT_DAC_VMIN_RIGHT
+#define DEFAULT_DAC_VMIN_RIGHT       (2550)  // Default right motor breakaway DAC count
+#endif
+
+#ifndef DEFAULT_PWM_TRIM_LEFT
+#define DEFAULT_PWM_TRIM_LEFT        (1000)  // Left motor trim multiplier (base 1000 = 100.0%)
+#endif
+
+#ifndef DEFAULT_PWM_TRIM_RIGHT
+#define DEFAULT_PWM_TRIM_RIGHT       (1000)  // Right motor trim multiplier (base 1000 = 100.0%)
+#endif
+
+// Base PWM duty values (Timer B3 CCR registers, period = 20000 counts)
+#define CAL_PWM_PERIOD               (20000)
+#define CAL_PWM_BASE_80              (16000) // 80% duty cycle
+#define CAL_PWM_BASE_50              (10000) // 50% duty cycle
+
+// Breakaway detection threshold for BNO055 Z-axis gyro
+#define VMIN_BREAKAWAY_DPS_THRESH    (2)     // 2 deg/sec yaw rate triggers breakaway
+#define VMIN_SAMPLE_HOLD_TICKS       (30)    // 150ms post-breakaway drive before full stop (30 * 5ms)
+#define VMIN_RAMP_STEP_TICKS         (20)    // 100ms per DAC voltage ramp step (20 * 5ms)
+#define VMIN_RAMP_DAC_DELTA          (25)    // Decrease DAC count by 25 (~0.05V step increase)
+
+// Straight-Line Trim Convergence Limits
+#define TRIM_MAX_ITERATIONS          (5)     // Max forward/reverse cycles before termination
+#define TRIM_CONVERGED_DEG_TOL       (1)     // Converged if |heading_drift| <= 1.0 deg
+#define TRIM_FORWARD_TICKS           (600)   // 3.0 seconds forward (600 * 5ms)
+#define TRIM_REVERSE_TICKS           (600)   // 3.0 seconds reverse (600 * 5ms)
+#define TRIM_DEADTIME_TICKS          (10)    // 50ms stop between forward and reverse
+
+// Precision Turn Parameters
+#define TURN_MAX_CRUISE_PWM          (14000) // 70% PWM during in-place turn cruise
+#define TURN_CREEP_PWM               (8000)  // 40% PWM approach speed
+#define TURN_DECEL_ANGLE_DEG         (25)    // Begin deceleration when within 25 degrees
+#define TURN_DEADBAND_DEG            (1)     // Stop within +/- 1 degree
+
+// Calibration State Machine Identifiers
+typedef enum {
+    CAL_STATE_IDLE = 0,
+    CAL_STATE_VMIN_INIT,
+    CAL_STATE_VMIN_RAMP_LEFT,
+    CAL_STATE_VMIN_HOLD_LEFT,
+    CAL_STATE_VMIN_RAMP_RIGHT,
+    CAL_STATE_VMIN_HOLD_RIGHT,
+    CAL_STATE_VMIN_DONE,
+    CAL_STATE_TRIM_INIT,
+    CAL_STATE_TRIM_DRIVE_FWD,
+    CAL_STATE_TRIM_PAUSE_REV,
+    CAL_STATE_TRIM_DRIVE_REV,
+    CAL_STATE_TRIM_EVALUATE,
+    CAL_STATE_TRIM_DONE,
+    CAL_STATE_TURN_INIT,
+    CAL_STATE_TURN_RUNNING,
+    CAL_STATE_TURN_DONE,
+    CAL_STATE_DIST_INIT,
+    CAL_STATE_DIST_RUNNING,
+    CAL_STATE_DIST_DONE,
+    CAL_STATE_TOF_TEST_INIT,
+    CAL_STATE_TOF_TEST_APPROACH,
+    CAL_STATE_TOF_TEST_DONE
+} Cal_State_t;
+
+// Vehicle Active Calibration Structure
+typedef struct {
+    unsigned int dac_vmin_left;
+    unsigned int dac_vmin_right;
+    unsigned int pwm_trim_left;
+    unsigned int pwm_trim_right;
+    unsigned int flow_counts_per_cm;
+    int          tof_offset_mm;
+} Vehicle_Calibration_t;
+
+extern Vehicle_Calibration_t car_cal;
+extern volatile Cal_State_t cal_state;
+
+//------------------------------------------------------------------------------
+// Calibration Function Prototypes
+//------------------------------------------------------------------------------
+void Init_Vehicle_Calibration(void);
+void Start_Vmin_Discovery(unsigned char target_serial_port);
+void Start_Straight_Trim(unsigned char target_serial_port, unsigned int speed_pct);
+void Start_Precision_Turn(unsigned char target_serial_port, int target_delta_deg);
+void Start_Precision_Distance(unsigned char target_serial_port, unsigned int distance_cm, unsigned int speed_pct);
+void Start_ToF_Obstacle_Test(unsigned char target_serial_port);
+void Run_Calibration_Tick(void);
+unsigned char Is_Calibration_Active(void);
+void Stop_Calibration(void);
+
+#endif /* CALIBRATION_H_ */

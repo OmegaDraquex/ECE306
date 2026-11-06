@@ -201,6 +201,21 @@ void test_project9_esp32_reset_and_at_startup(void)
 
     time_ticks_5ms += 1;
     Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_QUERY_WIFI);
+
+    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_JOIN_HOME);
+
+    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_WAIT_HOME);
+
+    // Simulate active connection to bypass home join wait
+    iot_ssid[0] = 'g'; iot_ssid[1] = 'r'; iot_ssid[2] = 'o'; iot_ssid[3] = 'o';
+    iot_ssid[4] = 'v'; iot_ssid[5] = 'y'; iot_ssid[6] = '\0';
+    time_ticks_5ms += 1;
+    Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_SEND_CIPMUX);
 
     time_ticks_5ms += IOT_AT_STEP_TICKS;

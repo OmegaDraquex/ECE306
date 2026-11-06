@@ -29,6 +29,7 @@
 #include "Include/test_modes.h"
 #include "Include/serial.h"
 #include "Include/menus.h"
+#include "Include/calibration.h"
 
 //------------------------------------------------------------------------------
 // Global Mode & Diagnostic State Variables
@@ -167,6 +168,12 @@ void Start_Selected_Test_Mode(void)
 void Run_Selected_Test_Mode(void)
 {
     unsigned char mode = Get_Selected_Test_Mode();
+
+    if (Is_Calibration_Active())
+    {
+        Run_Calibration_Tick();
+        return;
+    }
 
     if (mode != current_test_mode)
     {
