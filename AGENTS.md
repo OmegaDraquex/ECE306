@@ -1,13 +1,14 @@
-# ECE 306 Robot Car Project - Agent Operational Guide
+# ECE 306 Robot Car Project - Comprehensive Agent Operational Guide
 
-This document teaches any AI agent working on this codebase the exact CLI commands, hardware wiring reality, power sequencing rules, debugging history, and current status of the MSP430FR2355 robot car project.
+This document is the authoritative handover reference for any AI agent working on this codebase. It documents the target hardware architecture, low-level peripheral wiring, motor speed regulation physics, toolchain commands, state machines, communication protocols, debugging history, and current active task backlog.
 
 ---
 
 ## 1. Toolchain & Command Quick Reference (macOS)
 
 ### 1.1 Building Firmware
-> **NEVER** run `/usr/bin/make` on macOS (Make 3.81 fails with `invalid option -- O` on CCS makefiles). Always use TI's bundled `gmake`:
+> [!CAUTION]
+> **NEVER** run `/usr/bin/make` on macOS (GNU Make 3.81 fails with `invalid option -- O` on CCS makefiles). Always use TI's bundled `gmake`:
 ```bash
 /Applications/ti/ccs1281/ccs/utils/bin/gmake -C ProjectFiles/Release all
 ```
@@ -19,30 +20,34 @@ Flash the compiled binary to the MSP430FR2355 LaunchPad:
   --config="/Users/ajbianchi/Documents/ECE306/ESP32/IOT_Program_compiled/IOT Program Compiled/targetConfigs/MSP430FR2355.ccxml" \
   "/Users/ajbianchi/Documents/ECE306/ProjectFiles/Release/ProjectFiles.out"
 ```
-*Note:* Always let DSLite exit completely before opening the serial port. Accessing the serial port while DSLite is running can cause port lockups.
+> [!IMPORTANT]
+> Always let DSLite exit completely before opening the serial port (`/dev/cu.usbmodem1103`). Opening the serial port while DSLite is running locks the macOS CDC driver and freezes the USB port.
 
 ### 1.3 Flashing Seeed Studio XIAO SAMD21 (Arduino CLI)
+The Seeed XIAO SAMD21 acts as an SPI-to-I2C bridge for the PMW3901 optical flow odometry sensor:
 ```bash
 /Applications/Arduino\ IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli upload \
   -p /dev/cu.usbmodem101 \
   --fqbn Seeeduino:samd:seeed_XIAO_m0 \
   Arduino_Bridge/XIAO_PMW3901_I2C_Bridge
 ```
-*(If the port does not appear, enter bootloader mode by briefly shorting/double-tapping the RST pads on the underside of the XIAO).*
+*(If the port does not appear, enter bootloader mode by double-tapping/shorting the RST pads on the underside of the XIAO).*
 
-### 1.4 Serial Telemetry & Diagnostics (115200 Baud)
-MSP430 backchannel UART port: `/dev/cu.usbmodem1103` (or check `ls /dev/cu.usbmodem*`).
-XIAO Optical Flow USB port: `/dev/cu.usbmodem101` or `/dev/cu.usbmodem1101`.
+### 1.4 Backchannel Serial Telemetry & Diagnostics (115200 Baud)
+- **MSP430 Backchannel UART Port:** `/dev/cu.usbmodem1103` (or check `ls /dev/cu.usbmodem*`).
+- **XIAO PMW3901 USB Port:** `/dev/cu.usbmodem101` or `/dev/cu.usbmodem1101`.
 
 Diagnostic commands implemented in `ProjectFiles/Code/serial.c` (`Process_UCA1_Command`):
-- `^P\r\n` : Power telemetry (`VBAT`, `V33`, `V50`, `A1`, `A4`, `THM` thumbwheel).
-- `^D\r\n` : I2C bus pin states (`SDA:xx SCL:xx`), sensor query results, LCD 4-line text dump.
-- `^G\r\n` : SCL bus recovery clocking routine and unstick probe.
+- `^P\r\n` : Power telemetry (`VBAT`, `V33`, `V50`, `VDAC`, `A1`, `A4`, `THM` thumbwheel).
+- `^D\r\n` : Pin status (`SDA:xx SCL:xx`), sensor query results (IMU/TOF/FLOW), and LCD 4-line text dump.
+- `^G\r\n` : I2C bus clock recovery (clocks SCL 9 times to unstick hung slave holding SDA low).
 - `^X\r\n` : Isolated transaction test to XIAO SAMD21 (`0x30`).
 - `^M\r\n` : Multi-pair I2C pin diagnostic scan across port combinations.
 - `^R\r\n` : Reinitialize all sensors (`Init_I2C_BitBang()`, `Init_BNO055()`, `Init_VL53L0X()`, `Init_Flow_Sensor()`).
+- `^1234<Dir><4digits>\r\n` : Local motion test command over backchannel UART.
+- `^C\r\n` : Master Autonomous Calibration trigger over backchannel UART.
 
-**One-liner to inspect live status:**
+**Python One-Liner to Inspect Live Status:**
 ```bash
 python3 -c '
 import serial, time
@@ -50,7 +55,7 @@ s = serial.Serial("/dev/cu.usbmodem1103", 115200, timeout=1.0)
 time.sleep(0.1)
 s.reset_input_buffer()
 s.write(b"^D\r\n")
-time.sleep(0.5)
+time.sleep(0.4)
 print(s.read_all().decode("ascii", errors="replace"))
 s.close()
 '
@@ -58,121 +63,160 @@ s.close()
 
 ---
 
-## 2. Hardware Environment & Verified Wiring Reality
+## 2. Target Hardware Environment & Physical Wiring
 
-### 2.1 Power Sequencing
-1. **The User's Power Sequence:** The user plugs in USB first, and then turns the car battery switch ON.
-2. **Consequence:** At initial USB insertion, the 5V rail is `0V` and sensors are unpowered.
-3. **Firmware Guard:** Sensor transactions are gated by `sensors_power_ready()` (requiring `bat_voltage_hundredths >= 500` for >1.0s) to prevent bus lockups during boot.
-4. **Physical Constraint:** All sensors are soldered to headers. The user stated: *"everything is soldered so the less cutting I have to do, the better"*. Avoid requesting hardware rewiring/cutting unless physically impossible otherwise.
+### 2.1 Power Architecture & Sequencing Rules
+1. **Physical Power Sequencing:** The user plugs in USB first, then turns the car battery switch **ON**.
+2. **5V Rail Dependency:** At initial USB insertion, the 5V booster rail is `0V`. The I2C sensors (BNO055, VL53L0X, Seeed XIAO) are completely unpowered.
+3. **Firmware Guard (`sensors_power_ready`):** All sensor I2C transactions are gated by `sensors_power_ready()`, requiring `bat_voltage_hundredths >= 500` (5.00V) for $> 1.0\text{ s}$ before asserting bus transactions. This prevents bus clamping and lockup during early boot.
+4. **Physical Soldering Constraint:** All sensors and headers are soldered. Avoid requesting hardware rewiring/cutting unless physically impossible to solve in software.
 
-### 2.2 Actual I2C Pinout on MSP430FR2355
+### 2.2 I2C Bus Pinout & Driver Implementation
 - **SDA (Data):** `P2.0` (`SLOW_CLK`, J1 Pin 10). (Do NOT use `P2.2`, which is `IR_LED`).
 - **SCL (Clock):** `P3.4` (`SMCLK`, J16 Pin 1). (Do NOT use `P3.0`, which is `TEST_PROBE`).
-- Driver is bit-banged open-drain in `bno055.c`:
+- **Driver Model:** Bit-banged open-drain in `bno055.c` with atomic interrupt masking (`__bic_SR_register(GIE)`):
   - LOW = `P2DIR |= SLOW_CLK; P2OUT &= ~SLOW_CLK;`
   - HIGH (float) = `P2DIR &= ~SLOW_CLK;` (relies on pull-up resistors).
 
-### 2.3 Connected Sensors, Addresses & Verified Status
-All 3 optional sensors are verified fully working simultaneously on the single shared I2C bus:
-- **BNO055 9-DOF IMU:** `0x28` (Write `0x50`, Read `0x51`). Chip ID: `0xA0`. Operating Mode: `0x08` (NDOF).
-- **VL53L0X ToF Distance:** `0x29` (Write `0x52`, Read `0x53`). Model ID: `0xEE`.
-- **Seeed XIAO SAMD21 (PMW3901 Bridge):** `0x30` (Write `0x60`, Read `0x61`).
+### 2.3 Connected Sensors & Verified Status
+All 3 sensors operate simultaneously on the single shared I2C bus:
+- **BNO055 9-DOF IMU:** Address `0x28` (Write `0x50`, Read `0x51`). Chip ID: `0xA0`. Operating Mode: `0x08` (NDOF).
+- **VL53L0X Time-of-Flight (ToF):** Address `0x29` (Write `0x52`, Read `0x53`). Model ID: `0xEE`. Valid range: 50mm - 2000mm.
+- **Seeed Studio XIAO SAMD21 (PMW3901 Optical Flow Bridge):** Address `0x30` (Write `0x60`, Read `0x61`).
   - *Firmware:* `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge/XIAO_PMW3901_I2C_Bridge.ino`.
-  - Sends 4 bytes: `[dX_L, dX_H, dY_L, dY_H]` (signed 16-bit little-endian) and resets accumulators.
-  - Implements both `Wire.onRequest(requestEvent)` AND `Wire.onReceive(receiveEvent)` to drain write/probe bytes.
-
-### 2.4 XIAO SAMD21 Pinout & Wiring to MSP430 & PMW3901
-- **XIAO Pin 4 (`D4` / `PA08`):** Hardware **SDA** $\rightarrow$ Connected to MSP430 `P2.0` & BNO055 SDA.
-- **XIAO Pin 5 (`D5` / `PA09`):** Hardware **SCL** $\rightarrow$ Connected to MSP430 `P3.4` & BNO055 SCL.
-- **XIAO Pin 0 (`D0`):** Software virtual ground for PMW3901 optical flow breakout (`pinMode(0, OUTPUT); digitalWrite(0, LOW)`).
-- **XIAO 5V (`VIN` pin):** Solder-jumpered to `+5V` (`J5` Pin 2).
-- **XIAO SPI to PMW3901:** `D8` = SCLK, `D10` = MOSI, `D9` = MISO, `D7` = CS, `D2` = RST.
+  - Implements both `Wire.onRequest(requestEvent)` (sends signed 16-bit little-endian `[dX_L, dX_H, dY_L, dY_H]`) and `Wire.onReceive(receiveEvent)` (flushes stray probe bytes).
+  - Pin 0 (`D0`) is driven LOW in software as a virtual ground for the PMW3901 board.
+  - Pin 4 (`D4`) = SDA $\rightarrow$ connected to MSP430 `P2.0`.
+  - Pin 5 (`D5`) = SCL $\rightarrow$ connected to MSP430 `P3.4`.
 
 ---
 
-## 3. History of Bugs Found & Final Fixes Applied
+## 3. Fundamental Motor Control Architecture & Physical Speed Law
 
-### 3.1 XIAO Undervoltage & ESD Clamping
-- **Problem:** XIAO VIN (`5V` pin) was originally connected to `3.3V` from J5 header. Reverse polarity protection diode (`~0.4V`) + internal 3.3V LDO (`~0.25V`) dropped core voltage to `< 2.7V`, causing SAMD21 brownout and locking `SDA` permanently at 0V.
-- **Fix:** User cut VCC wire from 3.3V and soldered it to `+5V` (`J5` Pin 2).
-- **Trap Learned:** If XIAO VCC is unpowered while GND/SDA/SCL are connected, internal ESD protection diodes clamp BOTH `SDA` and `SCL` to ~0.5V.
+> [!CAUTION]
+> ### THE CARDINAL RULE: PWM IS NEVER USED FOR SPEED CONTROL!
+> In this car, **Timer B3 PWM is strictly 100% duty cycle minus a small steering trim**.
+> **Speed is governed 100% by the Smart Analog Combo (SAC-L3) 12-bit DAC regulating the LT1935 booster supply rail!**
 
-### 3.2 Premature Single-Master "Arbitration" Bug
-- **Problem:** `I2C_Write_Byte()` had an arbitration check `if (bit_one && !SDA_Read()) return FALSE;`. In single-master mode, bus rise time caused premature abort after 2 bits, leaving slave holding SDA low waiting for remaining clock pulses.
-- **Fix:** Removed the abort; master always clocks all 9 bits.
+### 3.1 Timer B3 PWM Parameters (Steering Trim Only)
+- **Period:** `PWM_PERIOD = 1000` (Timer B3 configured with SMCLK 8 MHz / 1000 = 8 kHz).
+- **Full Drive:** `PWM_FULL = 1000` (100% duty cycle).
+- **Steering Trim:** Calibrated subtraction on the faster wheel to equalize motor RPM:
+  - `PWM_DRIVE_LEFT = PWM_FULL - LEFT_STRAIGHT_TRIM` (Default: `1000 - 0 = 1000`)
+  - `PWM_DRIVE_RIGHT = PWM_FULL - RIGHT_STRAIGHT_TRIM` (Default: `1000 - 49 = 951`)
+- **Safety Trap:** NEVER pass arbitrary duty cycles (e.g. `5000`, `16000`, `8000`) to `Move_Forward()`, `Spin_Clockwise()`, etc. Values $> 1000$ violate Timer B3 CCR limits and saturate the H-bridge at 100%.
 
-### 3.3 Interrupt Preemption
-- **Problem:** Timer/ADC ISRs preempted I2C bit-bang routines, causing erratic clock stretching.
-- **Fix:** Atomic transactions using `__bic_SR_register(GIE)` / `__bis_SR_register(GIE)`.
+### 3.2 12-Bit DAC Speed Regulation (SAC3 / LT1935 Rail)
+Motor supply voltage is inversely related to DAC counts:
+- `2725` (`DAC_INIT_VALUE` / `DAC_BRAKE_VALUE`): ~2.0V (minimum rail voltage, brake / low current arrest).
+- `2550` (`Vmin` nominal): ~2.8V - 3.2V (gentle static breakaway crawl).
+- `2400` (`DAC_CREEP_VALUE`): ~3.6V (slow approach and final deadband align).
+- `1800` (`DAC_CRUISE_VALUE`): ~4.9V (nominal straight-line drive).
+- `1200` (`DAC_TARGET_6V`): ~6.2V (fast speed limit).
 
-### 3.4 Soft-Start DAC Ramp Disabling DAC_ENB
-- **Problem:** In `interrupts_timers.c`, the 5ms timer interrupt DAC soft-start sequence cleared `DAC_ENB` (`P2.5`) on completion, turning off the DAC and sensor reference rail.
-- **Fix:** Corrected the mask so `P2OUT |= DAC_ENB;` remains asserted after the soft-start ramp completes.
+Use `Set_DAC_Target(val)` to dynamically change physical vehicle speed.
 
-### 3.5 SAMD21 SERCOM Slave Freeze on Bus Probes (`Wire.onReceive`)
-- **Problem:** When the MSP430 probed the I2C bus or addressed `0x30` with a Write bit (`0x60`), the SAMD21 SERCOM slave peripheral fired a write interrupt. Because the Arduino sketch only had `Wire.onRequest()`, the write condition was never cleared, locking the SERCOM hardware and clamping `SDA` permanently LOW.
-- **Fix:** Implemented `Wire.onReceive(receiveEvent)` in `XIAO_PMW3901_I2C_Bridge.ino` which reads and flushes all incoming bytes (`while (Wire.available()) Wire.read();`), keeping the SERCOM peripheral clean.
-
-### 3.6 Inverted Pin Continuity (SDA/SCL Swap on XIAO)
-- **Problem:** The MSP430 multi-pair pin scan (`^M`) revealed BNO055 & VL53L0X responded on `[P2.0=SDA, P3.4=SCL]`, but the XIAO only responded when the bus was flipped to `[P3.4=SDA, P2.0=SCL]`.
-- **Root Cause:** Multimeter continuity testing verified BNO055 SDA was wired to XIAO Pin 5 (`D5` / SCL) and BNO055 SCL was wired to XIAO Pin 4 (`D4` / SDA).
-- **Fix:** Physically swapped the two wires. All 3 devices now share `P2.0` (SDA) and `P3.4` (SCL).
-
-### 3.7 Optical Flow Sensor Virtual Ground Dependency
-- **Problem:** PMW3901 red LED went out when XIAO was unprogrammed or in bootloader mode.
-- **Root Cause:** Ground for the PMW3901 board is wired to XIAO Pin 0 (`D0`), which is driven LOW by software as a "virtual ground". When the SAMD21 is unpowered or in bootloader mode, Pin 0 floats, causing the sensor to lose ground.
-- **Resolution:** Once firmware boots, Pin 0 is driven LOW immediately in `setup()`, powering the sensor.
-
----
-
-## 4. Fundamental Motor Control Architecture & Rules
-
-### 4.1 Strict Motor Speed & Steering Control Law
-> **CARDINAL RULE:** PWM is strictly for steering trim only. Speed is governed 100% by the 12-bit Smart Analog Combo DAC (SAC3 / LT1935 rail voltage booster).
-- **PWM Parameters (Timer B3):**
-  - Frequency: 8 kHz (`PWM_PERIOD = 1000`).
-  - Nominal Drive: 100% duty (`PWM_FULL = 1000`).
-  - Steering Trim: Small subtraction on the faster wheel (`PWM_DRIVE_LEFT = PWM_FULL - LEFT_STRAIGHT_TRIM`, `PWM_DRIVE_RIGHT = PWM_FULL - RIGHT_STRAIGHT_TRIM`).
-  - **NEVER** pass arbitrary duty cycles (e.g. `5000`, `16000`, `8000`) to `Move_Forward()`, `Spin_Clockwise()`, etc. Values $> 1000$ violate Timer B3 CCR limits and cause 100% PWM saturation.
-- **Speed Control (SAC3 12-Bit DAC):**
-  - Voltage is inversely related to DAC counts:
-    - `2725` (`DAC_INIT_VALUE` / `DAC_BRAKE_VALUE`): ~2.0V (minimum rail voltage, brake / arrest).
-    - `2550` (`Vmin` default): ~2.8V - 3.2V (gentle breakaway crawl speed).
-    - `2400` (`DAC_CREEP_VALUE`): ~3.6V (slow approach).
-    - `1800` (`DAC_CRUISE_VALUE`): ~4.9V (medium cruise).
-    - `1200` (`DAC_TARGET_6V`): ~6.2V (fast speed limit).
-  - Use `Set_DAC_Target(val)` to regulate physical car speed.
-
-### 4.2 Minimum Breakaway Voltage ($V_{min}$)
-- Because motors have static friction / stiction, discovering the exact DAC value where the motor breaks away from a dead stop is foundational.
-- Ramp DAC count down from `2725` while monitoring BNO055 Z-axis gyro yaw rate. Breakaway is declared when $|\omega_z| \ge 2^\circ/\text{s}$.
-- The discovered $V_{min}$ is then used directly as the analog rail voltage for slow 360° panoramic clearance scans and precision angle alignments.
+### 3.3 Minimum Breakaway Voltage ($V_{min}$)
+- DC gearmotors have physical stiction and will stall below a specific rail voltage.
+- Discovering the exact DAC value where the motor breaks away from a dead stop is foundational.
+- We ramp DAC counts down from `2725` in steps of 25 (~0.05V) while monitoring the BNO055 Z-axis gyro yaw rate.
+- Breakaway is declared when $|\omega_z| \ge 2^\circ/\text{s}$.
+- The discovered $V_{min}$ is then used directly as the analog supply voltage for 360° panoramic clearance sweeps and precision angle turns.
 
 ---
 
-## 5. Wireless IoT Operation & Autonomous Calibration Engine
+## 4. Wireless IoT Architecture & Network Protocols
 
-### 5.1 ESP32-WROOM Wi-Fi & Station Mode
-- ESP32 boots in pure Station Mode (`AT+CWMODE=1`). SoftAP `192.168.4.1` is disabled.
-- Automatically joins home Wi-Fi (`groovy wifi` / `e235485511`) with a 15-second timeout, falling back to `ncsu` if unavailable.
-- Once connected, ESP32 binds a TCP server on port `8181` (listening at `10.0.0.191:8181`).
-- Background executive `Run_Project_9()` is invoked continuously across **all** thumbwheel modes (Mode 0 through Mode 5) so wireless commands and telemetry remain live regardless of which diagnostic screen is displayed on the LCD.
+### 4.1 ESP32-WROOM Configuration
+- **UART Port:** MSP430 eUSCI_A0 (`P1.6` UCA0RXD, `P1.7` UCA0TXD) connected to ESP32 AT command interface.
+- **Baud Rate:** 115200 baud.
+- **Operating Mode:** Pure Station Mode (`AT+CWMODE=1`). SoftAP `192.168.4.1` is explicitly disabled.
+- **Wi-Fi Provisioning:**
+  1. Primary: Home Wi-Fi (`groovy wifi` / `e235485511`) with a 15-second timeout (`IOT_WIFI_JOIN_TIMEOUT_TICKS = 3000`).
+  2. Secondary: Fallback to `ncsu` if home Wi-Fi is unreachable.
+- **TCP Server:** Automatically starts a multi-connection TCP server on port `8181` (`AT+CIPMUX=1`, `AT+CIPSERVER=1,8181`).
+- **Assigned IP:** Typically `10.0.0.191` on the home network.
+- **Background Executive:** `Run_Project_9()` runs in the cooperative foreground loop across **all** thumbwheel modes (Mode 0 through Mode 5) so wireless commands and telemetry remain live regardless of which screen is displayed on the LCD.
 
-### 5.2 Command Format & Parsing Traps
-- **Standard motion command:** `^1234<Dir><4digits>` (e.g. `^1234F0002` = Forward 2.0s).
-- **Emergency Stop:** `^1234S0000` (instantly stops all motors, sets DAC to 2725 brake, and purges queues).
+### 4.2 Command Protocol & Parser Rules
+- **Standard Motion Command:** `^1234<Dir><4digits>` (e.g., `^1234F0002` = Forward 2.0s, `^1234R0090` = Turn Right 90°).
+- **Emergency Stop:** `^1234S0000` (instantly cuts PWM to 0, sets DAC to 2725 brake, and purges all queues).
 - **Master Autonomous Calibration:** `^1234C0000` (or `^C` on backchannel UART):
-  - Purges any queued motion commands.
-  - Executes table-safe $V_{min}$ discovery or smooth 360° panoramic clearance sweep.
-  - Reads VL53L0X Time-of-Flight rangefinder (filtering valid readings between 120mm and 2500mm).
-  - Aligns vehicle to the maximum clearance corridor using closed-loop BNO055 heading control ($\pm 3^\circ$ deadband with DAC creep deceleration).
-  - Active safety: Refuses forward drive if obstacle $< 200\text{ mm}$ ahead; aborts immediately if distance drops below $150\text{ mm}$ during travel.
-- **Trap Learned:** Pointer advancement on `^1234C0000` must consume the full 10 characters (`p += 6 + IOT_CMD_PIN_LEN`), not 6 characters, otherwise leftover trailing zeros corrupt the parser and accidentally trigger subsequent motion.
+  - Purges all queued motion commands.
+  - Initiates the autonomous clearance sweep and alignment sequence.
+- **Parser Traps:**
+  - Pointer advancement on 10-char commands must consume the full length (`p += 6 + IOT_CMD_PIN_LEN = 10`), not 6 characters. Advancing by only 6 characters leaves trailing `0000` in the buffer, which corrupts subsequent commands.
+  - In `Process_Serial_IO`, incoming bytes must be checked immediately for `^1234C` and `^1234S` so emergency stops and calibration triggers execute even if no trailing newline was sent.
 
-### 5.3 Optical Flow (PMW3901) Stabilization
-- XIAO SAMD21 I2C bridge at address `0x30`.
-- Stationary gating in `ProjectFiles/Code/optical_flow.c`: counts are only accumulated while motors are actively driven (`DAC_data < 2650` and H-bridge active).
-- When motors halt, the final distance reading is frozen on the LCD for 3.0 seconds (600 ticks of 5ms), then auto-zeroes.
-- If $>3$ counts arrive while the car is stationary, `flow_drift_error = TRUE` is flagged and `DRIFT ERR` is displayed on the screen.
+---
 
+## 5. Autonomous Master Calibration & Spatial Clearance Engine
+
+Implemented in `ProjectFiles/Code/calibration.c` and header `calibration.h`.
+
+### 5.1 The Master Autonomous Sequence (`^1234C0000` / `^C`)
+1. **Queue Purge:** Instantly aborts any driving motion, flushes the motion FIFO queue, and sets DAC to 2725.
+2. **360° Panoramic Clearance Scan (`CAL_STATE_SCAN360_INIT` & `RUN`):**
+   - Regulates DAC motor rail voltage at gentle breakaway speed ($V_{min}$ / `2450`, ~2.9V - 3.2V) with full trimmed PWM (`PWM_DRIVE_LEFT`, `PWM_DRIVE_RIGHT`).
+   - Slowly spins clockwise in place for 3.75s (750 ticks of 5ms).
+   - Samples VL53L0X ToF rangefinder every 20ms.
+   - Filters out sensor errors: only readings between $120\text{ mm}$ and $2500\text{ mm}$ are accepted.
+   - Tracks `scan360_max_dist_mm` and records the exact BNO055 heading (`scan360_best_heading`) offering the greatest open clearance.
+3. **Closed-Loop Corridor Alignment (`CAL_STATE_SCAN360_ALIGN`):**
+   - Calculates heading error using `cur_err = PID_Compute_Heading_Error(turn_target_heading, heading)`.
+   - Dynamic DAC Deceleration: Sets DAC to `DAC_CREEP_VALUE` (2400) when $|err| > 25^\circ$, and drops to crawl speed (2550) when within $25^\circ$.
+   - Stops within a stable $\pm 3^\circ$ deadband and requires 150ms (30 ticks) in-window settling.
+4. **Straight-Line PWM Trim Optimization (`CAL_STATE_TRIM_INIT` $\to$ `DONE`):**
+   - **Active Safety Guard:** Reads ToF distance directly ahead before moving. If obstacle $< 200\text{ mm}$, **refuses forward drive** and transitions to reverse pause.
+   - **Active Collision Abort:** While moving forward, samples ToF every 50ms. If distance drops below $150\text{ mm}$ (`TOF_COLLISION_ABORT_MM`), immediately kills motors and aborts early.
+   - Runs 2.5s forward, pauses 50ms (H-bridge dead-time), and runs 2.5s reverse.
+   - Evaluates heading drift via BNO055 and adjusts steering trim `pwm_trim_left` / `pwm_trim_right` until drift $\le 1.0^\circ$.
+
+---
+
+## 6. Optical Flow Odometry & Stability Architecture
+
+Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
+
+- **Hardware:** PMW3901 sensor interfaced to Seeed Studio XIAO SAMD21 over SPI; XIAO communicates with MSP430 over I2C at address `0x30`.
+- **Stationary Gating:** Odometry counts are only accumulated while motors are actively driven (`DAC_data < 2650` and H-bridge active).
+- **Post-Halt Freeze & Auto-Zero:** When motors stop, the final reading is frozen on the LCD for 3.0 seconds (600 ticks of 5ms), allowing the user to read distance, then automatically clears to 0.
+- **Drift Error Detection:** If $> 3$ counts arrive while the car is stationary, `flow_drift_error = TRUE` is flagged and `DRIFT ERR` is displayed on the LCD.
+
+---
+
+## 7. Known Debugging History & Traps
+
+| Symptom / Bug | Root Cause | Solution Applied |
+| :--- | :--- | :--- |
+| **SDA permanently clamped at 0V** | XIAO SAMD21 VIN connected to 3.3V instead of 5V, causing brownout + ESD clamping. | Cut wire from 3.3V and soldered to 5V rail (J5 Pin 2). |
+| **I2C premature single-master abort** | Arbitration check `if (bit_one && !SDA_Read()) return FALSE;` triggered on rise time. | Removed abort; single master clocks all 9 bits. |
+| **Erratic I2C clock stretching** | Timer & ADC interrupts preempting bit-bang routines. | Added atomic `__bic_SR_register(GIE)` around transactions. |
+| **DAC rail disabled after 5ms** | Soft-start DAC ramp in `interrupts_timers.c` cleared `DAC_ENB` (`P2.5`) on completion. | Corrected mask so `P2OUT \|= DAC_ENB;` remains high. |
+| **SERCOM freeze on address probes** | SAMD21 lacked `Wire.onReceive()` handler, locking on I2C write probes. | Added `Wire.onReceive(receiveEvent)` to flush probe bytes. |
+| **Reversed pin continuity on XIAO** | XIAO Pin 4 (SDA) was wired to SCL and Pin 5 (SCL) was wired to SDA. | Physical swap of the two wires; verified via `^M`. |
+| **PMW3901 red LED unpowered** | Ground wired to XIAO Pin 0, which floated before software boot. | Driven LOW in `setup()` as virtual ground. |
+| **Robot whipped back & forth in align** | Sign inversion: `PID_Compute_Heading_Error(current, target)` instead of `(target, current)`. | Reversed argument order, added $\pm 3^\circ$ deadband, and DAC creep. |
+| **Car drove forward into wall on `^C`** | Parser advanced 6 chars instead of 10 on `^1234C0000`, executing trailing `0000` as forward drive. | Fixed pointer advance (`p += 6 + IOT_CMD_PIN_LEN = 10`) and purged queue. |
+| **Speed governed by Timer B3 PWM** | `5000` / `16000` passed to `Spin_Clockwise`, violating Timer B3 `PWM_PERIOD = 1000`. | Strictly enforced: PWM is steering trim only (`1000 - trim`). Speed is 100% controlled by SAC3 DAC. |
+
+---
+
+## 8. Current System State & Baton Pass Backlog
+
+### 8.1 Current Status
+- **Firmware:** Cleanly building with TI `gmake` and committed on Git `main`.
+- **Wi-Fi:** ESP32 reliably connects to `groovy wifi` (`10.0.0.191:8181`).
+- **Sensors:** All 3 sensors (BNO055, VL53L0X, PMW3901) verified reading.
+- **Speed Control:** Refactored to strict DAC voltage regulation.
+
+### 8.2 Immediate Tasks for Next Agent
+1. **Flash Newly Built Firmware:**
+   - Plug in USB and run the DSLite load command (Section 1.2).
+2. **Physical Verification of 360° Clearance Sweep:**
+   - Send `^1234C0000\r\n` over Wi-Fi (`10.0.0.191:8181`).
+   - Confirm robot slowly spins 360° at gentle $V_{min}$ / 2450 DAC voltage (~2.9V - 3.2V) without fast spinning.
+   - Confirm it selects the corridor with the highest valid ToF reading ($120\text{ mm} \le d \le 2500\text{ mm}$) and smoothly aligns into the open space.
+   - Confirm the straight-line trim forward drive refuses drive if $< 200\text{ mm}$, or halts safely if $< 150\text{ mm}$.
+3. **LCD Status Feedback:**
+   - Add status strings during calibration (e.g. `SCAN 360`, `ALIGNING`, `BEST: 180°`) to display line buffers so the user can see state transitions directly on the car's LCD screen.
