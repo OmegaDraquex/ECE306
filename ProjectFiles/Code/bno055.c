@@ -26,11 +26,15 @@ unsigned char bno055_opr_mode    = 0x00;
 int bno055_current_heading       = 0;
 int bno055_current_yaw_rate      = 0;
 
-// Internal timing delays for ~60-80kHz bit-banging at 8MHz MCLK
-#define I2C_DELAY()             __delay_cycles(40)
-#define I2C_CLOCK_STRETCH_LIMIT (8000)
+// Internal timing delays for ~40kHz bit-banging at 8MHz MCLK
+// Increased to 80 cycles (10us) so high-capacitance 3-device bus rises cleanly
+// to 3.3V before sampling SDA or SCL!
+#define I2C_DELAY()             __delay_cycles(80)
+#define I2C_CLOCK_STRETCH_LIMIT (40000)
 
 #ifndef HOST_MOCK_I2C
+static unsigned short i2c_saved_sr = 0;
+
 //------------------------------------------------------------------------------
 // Low-Level I2C Pin Control (Open-Drain Simulation)
 //------------------------------------------------------------------------------
@@ -45,6 +49,8 @@ static unsigned char SCL_High_CheckStretch(void)
     unsigned int timeout = I2C_CLOCK_STRETCH_LIMIT;
     P3DIR &= ~SMCLK;
     P3OUT |= SMCLK;
+    // Allow 8 CPU cycles (1us) for SCL RC rise time + slave clock stretch assertion
+    __delay_cycles(8);
 
     while (!(P3IN & SMCLK))
     {
@@ -87,25 +93,53 @@ static unsigned char SDA_Read(void)
 void I2C_Bus_Recover(void)
 {
 #ifndef HOST_MOCK_I2C
-    unsigned char k;
+    unsigned char byte_try;
+    unsigned char bit_clk;
+    unsigned short sr = __get_SR_register();
+    __bic_SR_register(GIE);
+
     SDA_High();
     I2C_DELAY();
 
-    for (k = 0; k < 18; k++)
+    // If bus is already idle HIGH (SDA=1, SCL=1), do NOT clock dummy pulses!
+    if (SDA_Read() && (P3IN & SMCLK))
     {
-        if (k >= 9 && SDA_Read())
-        {
-            break;
-        }
-        SCL_Low();
-        I2C_DELAY();
-        SCL_High_CheckStretch();
-        I2C_DELAY();
+        __bis_SR_register(sr & GIE);
+        return;
     }
 
-    SCL_Low();
-    I2C_DELAY();
-    I2C_Stop();
+    // Standard I2C-bus specification UM10204 Section 3.1.16 Bus Clear:
+    // Clock full 9-bit frames (up to 4 frames) with SDA held HIGH (NACK)
+    // before issuing a STOP condition. Never issue STOP mid-byte on a '1' data bit!
+    for (byte_try = 0; byte_try < 4; byte_try++)
+    {
+        SDA_High();
+        for (bit_clk = 0; bit_clk < 9; bit_clk++)
+        {
+            SCL_Low();
+            __delay_cycles(200);
+            SCL_High_CheckStretch();
+            __delay_cycles(200);
+        }
+
+        // Issue a clean STOP condition at the end of the 9-clock frame
+        SCL_Low();
+        __delay_cycles(200);
+        SDA_Low();
+        __delay_cycles(200);
+        SCL_High_CheckStretch();
+        __delay_cycles(200);
+        SDA_High();
+        __delay_cycles(400);
+
+        if (SDA_Read() && (P3IN & SMCLK))
+        {
+            __bis_SR_register(sr & GIE);
+            return;
+        }
+    }
+
+    __bis_SR_register(sr & GIE);
 #endif
 }
 
@@ -204,7 +238,8 @@ unsigned char I2C_Probe_Address(unsigned char addr_7bit)
 
     if (addr_7bit == 0x30)
     {
-        // XIAO SAMD21 bridge expects a 4-byte Read packet (0x61)
+        // XIAO SAMD21 bridge only registers Wire.onRequest(requestEvent),
+        // so it must be probed with a 4-byte Read packet (0x61)!
         ack = I2C_Write_Byte((unsigned char)((addr_7bit << 1) | 0x01));
         if (ack)
         {
@@ -225,6 +260,7 @@ unsigned char I2C_Probe_Address(unsigned char addr_7bit)
     }
 
     I2C_Stop();
+    __delay_cycles(400);
 
     // Verify SDA returned HIGH after STOP (reject stuck-low false ACKs)
     I2C_Get_Pin_States(&sda_hi, &scl_hi);
@@ -283,15 +319,20 @@ unsigned char I2C_Scan_Bus(unsigned char *found_addrs, unsigned char max_addrs)
 //------------------------------------------------------------------------------
 unsigned char I2C_Start(void)
 {
+    i2c_saved_sr = __get_SR_register();
+    __bic_SR_register(GIE);
+
     SDA_High();
     I2C_DELAY();
     if (!SCL_High_CheckStretch())
     {
+        __bis_SR_register(i2c_saved_sr & GIE);
         return FALSE;
     }
     I2C_DELAY();
     if (!SDA_Read())
     {
+        __bis_SR_register(i2c_saved_sr & GIE);
         return FALSE;
     }
     SDA_Low();
@@ -307,12 +348,16 @@ unsigned char I2C_Start(void)
 //------------------------------------------------------------------------------
 void I2C_Stop(void)
 {
+    SCL_Low();
+    I2C_DELAY();
     SDA_Low();
     I2C_DELAY();
     SCL_High_CheckStretch();
     I2C_DELAY();
     SDA_High();
     I2C_DELAY();
+
+    __bis_SR_register(i2c_saved_sr & GIE);
 }
 
 //------------------------------------------------------------------------------
@@ -341,16 +386,10 @@ unsigned char I2C_Write_Byte(unsigned char data)
 
         if (!SCL_High_CheckStretch())
         {
-            return FALSE;
-        }
-        I2C_DELAY();
-
-        // Bus arbitration check: if master sent '1' but SDA is pulled low, abort
-        if (bit_one && !SDA_Read())
-        {
             SCL_Low();
             return FALSE;
         }
+        I2C_DELAY();
 
         SCL_Low();
         I2C_DELAY();
@@ -362,6 +401,7 @@ unsigned char I2C_Write_Byte(unsigned char data)
 
     if (!SCL_High_CheckStretch())
     {
+        SCL_Low();
         return FALSE;
     }
     I2C_DELAY();
@@ -421,8 +461,9 @@ unsigned char I2C_Read_Byte(unsigned char ack)
     I2C_DELAY();
 
     SCL_Low();
-    I2C_DELAY();
+    __delay_cycles(160); // Hold ACK/NACK 20us after SCL falling edge before releasing SDA!
     SDA_High();
+    I2C_DELAY();
 
     return data;
 }
@@ -454,6 +495,7 @@ unsigned char BNO055_Write_Register(unsigned char reg, unsigned char value)
         return FALSE;
     }
     I2C_Stop();
+    __delay_cycles(400);
     return TRUE;
 }
 
@@ -487,7 +529,7 @@ unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsign
 
     // Issue STOP + setup pause before Read START so BNO055 latches register
     I2C_Stop();
-    I2C_DELAY();
+    __delay_cycles(400); // 50us bus-free time (t_BUF)
 
     if (!I2C_Start())
     {
@@ -507,6 +549,7 @@ unsigned char BNO055_Read_Bytes(unsigned char reg, unsigned char *buffer, unsign
     }
 
     I2C_Stop();
+    __delay_cycles(400); // 50us bus-free time (t_BUF)
 
     // Verify SDA is released HIGH after STOP (detect mid-read bus lock immediately)
     I2C_Get_Pin_States(&sda_hi, &scl_hi);
@@ -535,10 +578,10 @@ unsigned char Init_BNO055(void)
     bno055_chip_id = 0x00;
     bno055_opr_mode = 0x00;
 
-    // Fast 3-attempt probe across primary (0x28) and secondary (0x29) addresses
+    // Fast 3-attempt probe at primary BNO055 address (0x28; 0x29 is VL53L0X)
+    bno055_active_addr = BNO055_I2C_ADDR_LO;
     for (retry = 0; retry < 3; retry++)
     {
-        bno055_active_addr = BNO055_I2C_ADDR_LO;
         if (BNO055_Read_Register(BNO055_CHIP_ID_ADDR, &chip_id))
         {
             bno055_chip_id = chip_id;
@@ -548,17 +591,6 @@ unsigned char Init_BNO055(void)
             }
         }
 
-        bno055_active_addr = BNO055_I2C_ADDR_HI;
-        if (BNO055_Read_Register(BNO055_CHIP_ID_ADDR, &chip_id))
-        {
-            bno055_chip_id = chip_id;
-            if (chip_id == BNO055_CHIP_ID_VAL)
-            {
-                break;
-            }
-        }
-
-        bno055_active_addr = BNO055_I2C_ADDR_LO;
         I2C_Bus_Recover();
         __delay_cycles(40000); // 5ms delay between fast retries
     }
@@ -688,7 +720,6 @@ int BNO055_Get_Yaw_Rate(void)
 unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
 {
     unsigned char buf[4];
-    unsigned char mode_rb = 0;
     unsigned int raw_heading;
     int raw_yaw;
 
@@ -709,41 +740,6 @@ unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
         while (bno055_current_heading >= 360)
         {
             bno055_current_heading -= 360;
-        }
-
-        // Only query OPR_MODE if reading all zeros (e.g. brownout reset to CONFIG 0x00)
-        if (raw_yaw == 0 && raw_heading == 0)
-        {
-            if (!BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb))
-            {
-                bno055_present = FALSE;
-                I2C_Bus_Recover();
-                return FALSE;
-            }
-            bno055_opr_mode = (unsigned char)(mode_rb & 0x0F);
-            if (bno055_opr_mode == BNO055_OPR_MODE_CONFIG)
-            {
-                BNO055_Write_Register(BNO055_PWR_MODE_ADDR, BNO055_PWR_MODE_NORMAL);
-                BNO055_Write_Register(BNO055_PAGE_ID_ADDR, 0x00);
-                BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU);
-                __delay_cycles(160000);
-                if (BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb))
-                {
-                    bno055_opr_mode = (unsigned char)(mode_rb & 0x0F);
-                }
-                if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 4))
-                {
-                    raw_yaw = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
-                    bno055_current_yaw_rate = (raw_yaw >> 4);
-
-                    raw_heading = ((unsigned int)buf[3] << 8) | (unsigned int)buf[2];
-                    bno055_current_heading = (int)(raw_heading >> 4);
-                    while (bno055_current_heading >= 360)
-                    {
-                        bno055_current_heading -= 360;
-                    }
-                }
-            }
         }
 
         if (heading_deg) *heading_deg = bno055_current_heading;

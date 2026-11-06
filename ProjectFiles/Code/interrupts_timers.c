@@ -186,7 +186,6 @@ __interrupt void Timer0_B1_ISR(void)
             {
                 DAC_data = DAC_target;
                 SAC3DAT  = DAC_data;
-                TB0CTL  &= ~TBIE;
             }
             break;
 

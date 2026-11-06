@@ -218,7 +218,7 @@ void Run_Selected_Test_Mode(void)
 void Stop_Active_Test_Mode(void)
 {
     All_Motors_Off();
-    Set_DAC_Target(DAC_BRAKE_VALUE);
+    Set_DAC_Target(DAC_CRUISE_VALUE);
     Emitter_Off();
     test_mode_running = FALSE;
     Ensure_LCD_4Line();
@@ -228,6 +228,25 @@ void Stop_Active_Test_Mode(void)
 //==============================================================================
 // MODE 2: Live I2C Bus & Electrical Pin Health Scanner
 //==============================================================================
+static unsigned char sensors_power_ready(void)
+{
+    static unsigned int power_good_ticks = 0;
+    if ((Get_Battery_Voltage_Atomic() >= BAT_MIN_ENABLE_HUNDREDTHS) && (P2OUT & DAC_ENB))
+    {
+        if (power_good_ticks < 200)
+        {
+            power_good_ticks++;
+            return FALSE;
+        }
+        return TRUE;
+    }
+    else
+    {
+        power_good_ticks = 0;
+        return FALSE;
+    }
+}
+
 void Start_Test_Mode_I2C_Scan(void)
 {
     All_Motors_Off();
@@ -237,12 +256,10 @@ void Start_Test_Mode_I2C_Scan(void)
     I2C_Bus_Recover();
     Init_BNO055();
     Init_VL53L0X();
-    Init_Flow_Sensor();
 
     I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
-    i2c_scan_found_count = I2C_Scan_Bus(i2c_scan_addrs, I2C_SCAN_MAX_FOUND);
 
-    test_timer = 0;
+    test_timer = DIAG_SCAN_POLL_TICKS;
     mode_last_ticks = time_ticks_5ms;
     display_changed = TRUE;
 }
@@ -259,23 +276,26 @@ void Run_Test_Mode_I2C_Scan(void)
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
 
+    if (!sensors_power_ready())
+    {
+        I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
+        display_changed = TRUE;
+        return;
+    }
+
     if (test_timer >= DIAG_SCAN_POLL_TICKS)
     {
+        unsigned char count = 0;
         test_timer = 0;
-        i2c_scan_found_count = I2C_Scan_Bus(i2c_scan_addrs, I2C_SCAN_MAX_FOUND);
+
+        Init_I2C_BitBang();
         I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
 
-        if (i2c_scan_found_count == 0)
+        if (i2c_sda_pin_high && i2c_scl_pin_high)
         {
-            bno055_present = FALSE;
-            vl53l0x_present = FALSE;
-            flow_sensor_present = FALSE;
-        }
-        else
-        {
-            // Keep sensor presence flags synchronized with live bus scan
-            if (I2C_Probe_Address(BNO055_I2C_ADDR_LO) || I2C_Probe_Address(BNO055_I2C_ADDR_HI))
+            if (I2C_Probe_Address(BNO055_I2C_ADDR_LO))
             {
+                if (count < I2C_SCAN_MAX_FOUND) i2c_scan_addrs[count++] = BNO055_I2C_ADDR_LO;
                 if (!bno055_present) Init_BNO055();
             }
             else
@@ -285,6 +305,7 @@ void Run_Test_Mode_I2C_Scan(void)
 
             if (I2C_Probe_Address(VL53L0X_I2C_ADDR))
             {
+                if (count < I2C_SCAN_MAX_FOUND) i2c_scan_addrs[count++] = VL53L0X_I2C_ADDR;
                 if (!vl53l0x_present) Init_VL53L0X();
             }
             else
@@ -294,13 +315,23 @@ void Run_Test_Mode_I2C_Scan(void)
 
             if (I2C_Probe_Address(FLOW_BRIDGE_I2C_ADDR))
             {
-                if (!flow_sensor_present) Init_Flow_Sensor();
+                if (count < I2C_SCAN_MAX_FOUND) i2c_scan_addrs[count++] = FLOW_BRIDGE_I2C_ADDR;
+                flow_sensor_present = TRUE;
             }
             else
             {
                 flow_sensor_present = FALSE;
             }
         }
+        else
+        {
+            bno055_present = FALSE;
+            vl53l0x_present = FALSE;
+            flow_sensor_present = FALSE;
+        }
+
+        i2c_scan_found_count = count;
+        I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
         display_changed = TRUE;
     }
 }
@@ -338,6 +369,12 @@ void Run_Test_Mode_0_Diag(void)
     mode_last_ticks = current_ticks;
     test_timer += elapsed;
     reprobe_timer += elapsed;
+
+    if (!sensors_power_ready())
+    {
+        display_changed = TRUE;
+        return;
+    }
 
     if (bno055_present)
     {
@@ -394,6 +431,12 @@ void Run_Test_Mode_7_TOF(void)
     test_timer += elapsed;
     reprobe_timer += elapsed;
 
+    if (!sensors_power_ready())
+    {
+        display_changed = TRUE;
+        return;
+    }
+
     if (vl53l0x_present)
     {
         if (test_timer >= DIAG_TOF_POLL_TICKS)
@@ -444,9 +487,15 @@ void Run_Test_Mode_8_Flow(void)
     test_timer += elapsed;
     reprobe_timer += elapsed;
 
+    if (!sensors_power_ready())
+    {
+        display_changed = TRUE;
+        return;
+    }
+
     if (flow_sensor_present)
     {
-        if (test_timer >= DIAG_FAST_POLL_TICKS)
+        if (test_timer >= DIAG_TOF_POLL_TICKS)
         {
             test_timer = 0;
             Flow_Update_Odometry();
@@ -455,7 +504,7 @@ void Run_Test_Mode_8_Flow(void)
     }
     else
     {
-        if (reprobe_timer >= DIAG_REPROBE_TICKS)
+        if (reprobe_timer >= 200)
         {
             reprobe_timer = 0;
             Init_Flow_Sensor();

@@ -60,10 +60,8 @@ void main(void)
     // Initialize Homework 09 menu state machine
     Init_Menus();
 
-    // Probe and initialize BNO055 IMU, VL53L0X ToF, and XIAO Flow sensors
-    Init_BNO055();
-    Init_VL53L0X();
-    Init_Flow_Sensor();
+    // Initialize I2C pins idle HIGH (sensors are probed lazily once V_BAT >= 5.00V!)
+    Init_I2C_BitBang();
 
     // Initialize eUSCI_A0 (J9 IoT) and eUSCI_A1 (J14 USB Backchannel) dual UARTs
     Init_Serial();

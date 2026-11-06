@@ -53,6 +53,7 @@ unsigned char VL53L0X_Write_Register(unsigned char reg, unsigned char val)
         return FALSE;
     }
     I2C_Stop();
+    __delay_cycles(400);
     return TRUE;
 }
 
@@ -93,7 +94,7 @@ unsigned char VL53L0X_Read_Multi(unsigned char reg, unsigned char *buf, unsigned
     }
 
     I2C_Stop();
-    __delay_cycles(40);
+    __delay_cycles(400);
 
     if (!I2C_Start())
     {
@@ -112,6 +113,7 @@ unsigned char VL53L0X_Read_Multi(unsigned char reg, unsigned char *buf, unsigned
         buf[i] = I2C_Read_Byte((i == (count - 1)) ? FALSE : TRUE);
     }
     I2C_Stop();
+    __delay_cycles(400);
 
     I2C_Get_Pin_States(&sda_hi, &scl_hi);
     if (!sda_hi)

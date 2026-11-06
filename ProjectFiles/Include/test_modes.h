@@ -38,10 +38,10 @@
                                           // 855..1023 -> Mode 5: Optical Flow Diag
 
 // Diagnostic Polling Intervals (in 5ms TB0CCR0 ticks)
-#define DIAG_FAST_POLL_TICKS        (4)   // 4 * 5ms = 20ms (50 Hz IMU / Flow poll)
-#define DIAG_TOF_POLL_TICKS         (10)  // 10 * 5ms = 50ms (20 Hz ToF poll)
-#define DIAG_REPROBE_TICKS          (20)  // 20 * 5ms = 100ms auto-reconnect probe
-#define DIAG_SCAN_POLL_TICKS        (50)  // 50 * 5ms = 250ms I2C bus sweep interval
+#define DIAG_FAST_POLL_TICKS        (20)  // 20 * 5ms = 100ms (10 Hz IMU / Flow poll - prevents BNO055 M0 overload)
+#define DIAG_TOF_POLL_TICKS         (20)  // 20 * 5ms = 100ms (10 Hz ToF poll)
+#define DIAG_REPROBE_TICKS          (40)  // 40 * 5ms = 200ms auto-reconnect probe
+#define DIAG_SCAN_POLL_TICKS        (60)  // 60 * 5ms = 300ms I2C bus sweep interval
 
 #define I2C_SCAN_MAX_FOUND          (3)   // Up to 3 hex addresses displayed on Line 3
 

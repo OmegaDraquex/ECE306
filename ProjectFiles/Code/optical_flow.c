@@ -54,6 +54,7 @@ unsigned char Init_Flow_Sensor(void)
         return FALSE;
     }
 
+    // XIAO SAMD21 bridge (Wire.onRequest) expects a 4-byte Read packet (0x61)
     if (!I2C_Write_Byte((FLOW_BRIDGE_I2C_ADDR << 1) | 0x01))
     {
         I2C_Stop();
@@ -65,6 +66,7 @@ unsigned char Init_Flow_Sensor(void)
         (void)I2C_Read_Byte((i == 3) ? FALSE : TRUE);
     }
     I2C_Stop();
+    __delay_cycles(400);
 
     I2C_Get_Pin_States(&sda_hi, &scl_hi);
     if (!sda_hi)
@@ -96,6 +98,8 @@ unsigned char Flow_Update_Odometry(void)
 {
     unsigned char buf[4];
     unsigned char i;
+    unsigned char sda_hi = 1;
+    unsigned char scl_hi = 1;
     int dx, dy;
 
     if (!flow_sensor_present)
@@ -124,6 +128,15 @@ unsigned char Flow_Update_Odometry(void)
         buf[i] = I2C_Read_Byte((i == 3) ? FALSE : TRUE);
     }
     I2C_Stop();
+    __delay_cycles(400);
+
+    I2C_Get_Pin_States(&sda_hi, &scl_hi);
+    if (!sda_hi)
+    {
+        flow_sensor_present = FALSE;
+        I2C_Bus_Recover();
+        return FALSE;
+    }
 
     dx = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
     dy = (int)(short)((unsigned int)buf[2] | ((unsigned int)buf[3] << 8));

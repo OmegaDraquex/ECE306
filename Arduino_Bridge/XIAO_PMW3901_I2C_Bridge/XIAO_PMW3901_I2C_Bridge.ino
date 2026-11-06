@@ -88,8 +88,11 @@ void initPMW3901() {
 
   // Verify Product ID (should be 0x49)
   uint8_t pid = readReg(REG_PRODUCT_ID);
+  Serial.print("PMW3901 Raw PID: 0x");
+  Serial.println(pid, HEX);
   if (pid == 0x49) {
     sensor_ok = true;
+    digitalWrite(LED_BUILTIN, LOW); // LED ON
   }
 
   // Recommended PMW3901 startup power sequence
@@ -120,21 +123,54 @@ void requestEvent() {
   Wire.write(payload, 4);
 }
 
+// I2C Receive Handler: catches and discards any write bytes or bus probes sent to 0x30
+// CRITICAL: Without this handler, SAMD21's SERCOM slave freezes and clamps SDA low!
+void receiveEvent(int howMany) {
+  while (Wire.available()) {
+    Wire.read();
+  }
+}
+
 void setup() {
+  Serial.begin(115200);
+  pinMode(LED_BUILTIN, OUTPUT);
+  digitalWrite(LED_BUILTIN, HIGH); // LED off initially
+
   // Guarantee Pin 0 is driven LOW immediately upon boot
   pinMode(PIN_GND_VIRTUAL, OUTPUT);
   digitalWrite(PIN_GND_VIRTUAL, LOW);
 
   initPMW3901();
 
-  // Initialize I2C Slave at address 0x30
+  // Initialize I2C Slave at address 0x30 with both Request AND Receive callbacks
   Wire.begin(I2C_SLAVE_ADDRESS);
   Wire.onRequest(requestEvent);
+  Wire.onReceive(receiveEvent);
+
+  Serial.println("XIAO PMW3901 I2C Slave Ready at 0x30");
+  Serial.print("Sensor status: ");
+  Serial.println(sensor_ok ? "OK (0x49)" : "FAILED");
 }
 
 void loop() {
+  static unsigned long last_print = 0;
+  if (millis() - last_print >= 1000) {
+    last_print = millis();
+    Serial.print("PMW3901 status: ");
+    Serial.print(sensor_ok ? "OK " : "FAIL ");
+    Serial.print("PID: 0x");
+    Serial.print(readReg(REG_PRODUCT_ID), HEX);
+    Serial.print(" dX: ");
+    Serial.print(accumulated_dx);
+    Serial.print(" dY: ");
+    Serial.println(accumulated_dy);
+    digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN)); // toggle LED every second
+  }
+
   if (!sensor_ok) {
-    delay(100);
+    // Retry initialization every second if sensor not detected
+    initPMW3901();
+    delay(10);
     return;
   }
 
