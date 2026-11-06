@@ -555,13 +555,13 @@ void Run_Calibration_Tick(void)
             trim_start_heading = heading;
             cal_sub_timer = 0;
 
-            // Pre-Drive Obstacle Check: Refuse forward motion if obstacle < 200mm!
+            // Pre-Drive Obstacle Check: Refuse forward motion only if bumper is right at wall (< 80mm)
             if (vl53l0x_present)
             {
                 unsigned int init_d = VL53L0X_Read_Distance_mm();
-                if (init_d > 0 && init_d < 200)
+                if (init_d > 0 && init_d < 80)
                 {
-                    Cal_Puts("[WARN] Obstacle < 200mm directly ahead! Aborting forward drive.\r\n");
+                    Cal_Puts("[WARN] Obstacle < 80mm directly ahead! Aborting forward drive.\r\n");
                     cal_state = CAL_STATE_TRIM_PAUSE_REV;
                     break;
                 }
@@ -575,14 +575,14 @@ void Run_Calibration_Tick(void)
         case CAL_STATE_TRIM_DRIVE_FWD:
             Apply_Trimmed_Drive(TRUE);
 
-            // Active ToF Obstacle Guard
+            // Active ToF Obstacle Guard (safety stop only if imminent bumper collision < 70mm)
             if (vl53l0x_present && (cal_sub_timer % 10 == 0))
             {
                 unsigned int dist = VL53L0X_Read_Distance_mm();
-                if (dist > 0 && dist < TOF_COLLISION_ABORT_MM)
+                if (dist > 0 && dist < 70)
                 {
                     All_Motors_Off();
-                    Cal_Puts("[WARN] Wall/Obstacle within 150mm! Halting forward drive early.\r\n");
+                    Cal_Puts("[WARN] Obstacle within 70mm! Halting forward drive early.\r\n");
                     trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_TRIM_PAUSE_REV;
