@@ -398,7 +398,8 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_VMIN_RAMP_LEFT:
             Move_Forward(PWM_DRIVE_LEFT, WHEEL_OFF);
-            if (yaw_rate >= VMIN_BREAKAWAY_DPS_THRESH || yaw_rate <= -VMIN_BREAKAWAY_DPS_THRESH)
+            // Require motor to actually ramp (>= 20 ticks / 100ms) and yaw_rate >= 4 deg/s to reject resting sensor noise
+            if (cal_sub_timer >= 20 && (yaw_rate >= 4 || yaw_rate <= -4))
             {
                 // Breakaway detected!
                 car_cal.dac_vmin_left = current_dac;
@@ -429,7 +430,7 @@ void Run_Calibration_Tick(void)
                 Set_DAC_Target(DAC_INIT_VALUE);
                 current_dac = DAC_INIT_VALUE;
                 cal_sub_timer = 0;
-                // Transition to Right Wheel
+                // Transition to Right Wheel after motors are off
                 Move_Forward(WHEEL_OFF, PWM_DRIVE_RIGHT);
                 cal_state = CAL_STATE_VMIN_RAMP_RIGHT;
             }
@@ -440,7 +441,8 @@ void Run_Calibration_Tick(void)
         //----------------------------------------------------------------------
         case CAL_STATE_VMIN_RAMP_RIGHT:
             Move_Forward(WHEEL_OFF, PWM_DRIVE_RIGHT);
-            if (yaw_rate >= VMIN_BREAKAWAY_DPS_THRESH || yaw_rate <= -VMIN_BREAKAWAY_DPS_THRESH)
+            // Require motor to actually ramp (>= 20 ticks / 100ms) and yaw_rate >= 4 deg/s to reject residual stop bounce
+            if (cal_sub_timer >= 20 && (yaw_rate >= 4 || yaw_rate <= -4))
             {
                 car_cal.dac_vmin_right = current_dac;
                 cal_sub_timer = 0;
@@ -515,8 +517,8 @@ void Run_Calibration_Tick(void)
                 {
                     slow_dac -= 100; // Boost over single-wheel breakaway so 2 wheels pivot
                 }
-                if (slow_dac > 2300) slow_dac = 2300; // Minimum ~3.8V to ensure pivot
-                if (slow_dac < 1900) slow_dac = 1900; // Maximum ~4.6V to prevent wild spin
+                if (slow_dac > 2200) slow_dac = 2200; // Minimum ~4.1V to guarantee smooth floor pivot
+                if (slow_dac < 1850) slow_dac = 1850; // Maximum ~4.8V to prevent wild spin
                 Set_DAC_Target(slow_dac);
             }
             cal_sub_timer = 0;
