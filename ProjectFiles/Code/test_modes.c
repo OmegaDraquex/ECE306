@@ -212,6 +212,13 @@ void Run_Selected_Test_Mode(void)
         {
             Ensure_LCD_4Line();
         }
+
+        // Initialize mode resources on switch
+        if (mode == TEST_MODE_CAL)
+        {
+            Start_Test_Mode_Cal();
+        }
+
         display_changed = TRUE;
     }
 
@@ -563,6 +570,8 @@ void Run_Test_Mode_8_Flow(void)
 //------------------------------------------------------------------------------
 // Function: Start_Test_Mode_Cal
 // Description: Enters CAL mode idle screen. Does NOT start motors.
+//              Recovers I2C bus and probes all sensors so the readiness summary
+//              and live ToF clearance are active immediately on dial turn.
 //              SW1 press (dispatched via Start_Selected_Test_Mode) is what
 //              fires Start_Master_Autonomous_Calibration().
 //------------------------------------------------------------------------------
@@ -572,18 +581,79 @@ void Start_Test_Mode_Cal(void)
     Set_DAC_Target(DAC_BRAKE_VALUE);
     Emitter_Off();
     Ensure_LCD_4Line();
+    I2C_Bus_Recover();
+
+    if (!bno055_present) Init_BNO055();
+    if (!vl53l0x_present) Init_VL53L0X();
+    if (!flow_sensor_present) Init_Flow_Sensor();
+
+    test_timer = 0;
+    reprobe_timer = 0;
+    mode_last_ticks = time_ticks_5ms;
     display_changed = TRUE;
 }
 
 //------------------------------------------------------------------------------
 // Function: Run_Test_Mode_Cal
-// Description: Keeps the CAL idle screen fresh while waiting for SW1.
-//              When calibration is active this function is never reached —
-//              Run_Selected_Test_Mode() short-circuits to Run_Calibration_Tick().
+// Description: Keeps sensors active and polls them while in CAL idle mode so
+//              the operator can see live ToF obstacle distance, sensor health,
+//              and IMU readiness before triggering SW1.
 //------------------------------------------------------------------------------
 void Run_Test_Mode_Cal(void)
 {
-    display_changed = TRUE;
+    unsigned int current_ticks = time_ticks_5ms;
+    unsigned int elapsed = current_ticks - mode_last_ticks;
+
+    if (elapsed == 0)
+    {
+        return;
+    }
+    mode_last_ticks = current_ticks;
+    test_timer += elapsed;
+    reprobe_timer += elapsed;
+
+    if (!sensors_power_ready())
+    {
+        display_changed = TRUE;
+        return;
+    }
+
+    // Poll live sensors every 100ms (20 ticks of 5ms)
+    if (test_timer >= DIAG_TOF_POLL_TICKS)
+    {
+        test_timer = 0;
+
+        if (vl53l0x_present)
+        {
+            VL53L0X_Read_Distance_mm();
+        }
+        if (bno055_present)
+        {
+            BNO055_Read_Motion_Telemetry(0, 0);
+        }
+        display_changed = TRUE;
+    }
+
+    // Reprobe any missing sensors every 1.0s (200 ticks of 5ms)
+    if (reprobe_timer >= 200)
+    {
+        reprobe_timer = 0;
+        if (!bno055_present)
+        {
+            Init_BNO055();
+            display_changed = TRUE;
+        }
+        if (!vl53l0x_present)
+        {
+            Init_VL53L0X();
+            display_changed = TRUE;
+        }
+        if (!flow_sensor_present)
+        {
+            Init_Flow_Sensor();
+            display_changed = TRUE;
+        }
+    }
 }
 
 //==============================================================================
