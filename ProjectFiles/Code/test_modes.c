@@ -81,10 +81,19 @@ static void Format_Pin_State_Line(char *line_buf)
 
 //------------------------------------------------------------------------------
 // Function: Get_Selected_Test_Mode
-// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 6
+// Description: Decodes Thumbwheel potentiometer ADC value (0..1023) into 1 of 7
 //              modes. When Homework 9 menu is locked (inside Main Menu or a
 //              sub-menu), keeps TEST_MODE_HW_9 active so the thumbwheel scrolls
 //              the menu items without switching modes.
+//
+// Thumbwheel ADC bands (0..1023, 7 equal regions of ~146 counts):
+//   Mode 0 (IoT)      :   0..146
+//   Mode 1 (HW9)      : 147..292
+//   Mode 2 (I2C Scan) : 293..438
+//   Mode 3 (IMU Diag) : 439..584
+//   Mode 4 (ToF Diag) : 585..730
+//   Mode 5 (Flow Diag): 731..876
+//   Mode 6 (CAL)      : 877..1023
 //------------------------------------------------------------------------------
 unsigned char Get_Selected_Test_Mode(void)
 {
@@ -113,9 +122,13 @@ unsigned char Get_Selected_Test_Mode(void)
     {
         return TEST_MODE_TOF_DIAG;
     }
-    else
+    else if (ADC_Thumb <= THUMB_MODE_5_MAX)
     {
         return TEST_MODE_FLOW_DIAG;
+    }
+    else
+    {
+        return TEST_MODE_CAL;
     }
 }
 
@@ -157,6 +170,19 @@ void Start_Selected_Test_Mode(void)
         case TEST_MODE_FLOW_DIAG:
         default:
             Start_Test_Mode_8_Flow();
+            break;
+
+        case TEST_MODE_CAL:
+            // SW1 in CAL mode launches the full autonomous calibration sequence.
+            // If calibration is already running, SW1 is an emergency stop.
+            if (Is_Calibration_Active())
+            {
+                Stop_Calibration();
+            }
+            else
+            {
+                Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA1);
+            }
             break;
     }
 }
@@ -220,6 +246,10 @@ void Run_Selected_Test_Mode(void)
         case TEST_MODE_FLOW_DIAG:
         default:
             Run_Test_Mode_8_Flow();
+            break;
+
+        case TEST_MODE_CAL:
+            Run_Test_Mode_Cal();
             break;
     }
 }
@@ -524,6 +554,36 @@ void Run_Test_Mode_8_Flow(void)
             display_changed = TRUE;
         }
     }
+}
+
+//==============================================================================
+// MODE 6: Master Autonomous Calibration Launcher
+//==============================================================================
+
+//------------------------------------------------------------------------------
+// Function: Start_Test_Mode_Cal
+// Description: Enters CAL mode idle screen. Does NOT start motors.
+//              SW1 press (dispatched via Start_Selected_Test_Mode) is what
+//              fires Start_Master_Autonomous_Calibration().
+//------------------------------------------------------------------------------
+void Start_Test_Mode_Cal(void)
+{
+    All_Motors_Off();
+    Set_DAC_Target(DAC_BRAKE_VALUE);
+    Emitter_Off();
+    Ensure_LCD_4Line();
+    display_changed = TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Run_Test_Mode_Cal
+// Description: Keeps the CAL idle screen fresh while waiting for SW1.
+//              When calibration is active this function is never reached —
+//              Run_Selected_Test_Mode() short-circuits to Run_Calibration_Tick().
+//------------------------------------------------------------------------------
+void Run_Test_Mode_Cal(void)
+{
+    display_changed = TRUE;
 }
 
 //==============================================================================
@@ -891,6 +951,36 @@ void Test_Modes_Process_Display(void)
                     strcpy(display_line[LINE_4], "SW1: ZERO ");
                 }
             }
+            break;
+
+        case TEST_MODE_CAL:
+            // Idle ready screen. When calibration is active, Cal_Process_Display()
+            // above has already returned — this branch is only reached when idle.
+            Ensure_LCD_4Line();
+            strcpy(display_line[LINE_1], "CAL MODE  ");
+            // Line 2: SW1 action prompt
+            if (bno055_present)
+            {
+                strcpy(display_line[LINE_2], "SW1:START ");
+            }
+            else
+            {
+                strcpy(display_line[LINE_2], "NO IMU!   ");
+            }
+            // Line 3: sensor readiness summary
+            strcpy(display_line[LINE_3], "I:N T:N FN");
+            display_line[LINE_3][2] = bno055_present      ? 'Y' : 'N';
+            display_line[LINE_3][6] = vl53l0x_present     ? 'Y' : 'N';
+            display_line[LINE_3][9] = flow_sensor_present ? 'Y' : 'N';
+            // Line 4: live ToF reading so user can check clearance before firing
+            display_line[LINE_4][0] = 'T';
+            display_line[LINE_4][1] = 'O';
+            display_line[LINE_4][2] = 'F';
+            display_line[LINE_4][3] = ':';
+            display_line[LINE_4][4] = ' ';
+            Format_4Digits_At(display_line[LINE_4], 5, vl53l0x_last_distance_mm);
+            display_line[LINE_4][9] = 'm';
+            display_line[LINE_4][10] = '\0';
             break;
     }
     display_changed = TRUE;

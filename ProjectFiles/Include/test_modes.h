@@ -1,6 +1,6 @@
 //==============================================================================
 // File Name: test_modes.h
-// Description: Function prototypes and state enumerations for the 6-mode
+// Description: Function prototypes and state enumerations for the 7-mode
 //              Thumbwheel-selectable menu layout:
 //              Mode 0 (TEST_MODE_PROJECT_9): Project 9 ESP32-WROOM IoT Mode
 //              Mode 1 (TEST_MODE_HW_9):      Homework 9 Scrolling Menus (menus.c)
@@ -8,6 +8,7 @@
 //              Mode 3 (TEST_MODE_IMU_DIAG):  Self-Healing BNO055 IMU Diagnostics
 //              Mode 4 (TEST_MODE_TOF_DIAG):  Self-Healing VL53L0X ToF Diagnostics
 //              Mode 5 (TEST_MODE_FLOW_DIAG): Self-Healing PMW3901 Flow Diagnostics
+//              Mode 6 (TEST_MODE_CAL):       Master Autonomous Calibration Launcher
 //
 // Author: Anthony Bianchi
 // Date: November 2026
@@ -20,7 +21,7 @@
 #include "msp430.h"
 
 //------------------------------------------------------------------------------
-// 6-Mode Thumbwheel Selection Enumerations
+// 7-Mode Thumbwheel Selection Enumerations
 //------------------------------------------------------------------------------
 #define TEST_MODE_PROJECT_9         (0) // Mode 0: Project 9 ESP32-WROOM IoT Mode
 #define TEST_MODE_HW_9              (1) // Mode 1: Homework 9 Scrolling Menus
@@ -28,14 +29,16 @@
 #define TEST_MODE_IMU_DIAG          (3) // Mode 3: BNO055 9-DOF IMU Live Diagnostics
 #define TEST_MODE_TOF_DIAG          (4) // Mode 4: VL53L0X Time-of-Flight Live Diagnostics
 #define TEST_MODE_FLOW_DIAG         (5) // Mode 5: PMW3901 / XIAO Optical Flow Live Diagnostics
+#define TEST_MODE_CAL               (6) // Mode 6: Master Autonomous Calibration Launcher
 
-// Thumbwheel ADC threshold boundaries (0..1023 divided into 6 equal regions ~171 counts)
-#define THUMB_MODE_0_MAX            (170) // 0..170   -> Mode 0: Project 9 IoT
-#define THUMB_MODE_1_MAX            (341) // 171..341 -> Mode 1: Homework 9 Menus
-#define THUMB_MODE_2_MAX            (512) // 342..512 -> Mode 2: I2C Bus Scanner
-#define THUMB_MODE_3_MAX            (683) // 513..683 -> Mode 3: BNO055 IMU Diag
-#define THUMB_MODE_4_MAX            (854) // 684..854 -> Mode 4: VL53L0X ToF Diag
-                                          // 855..1023 -> Mode 5: Optical Flow Diag
+// Thumbwheel ADC threshold boundaries (0..1023 divided into 7 equal bands ~146 counts)
+#define THUMB_MODE_0_MAX            (146) // 0..146   -> Mode 0: Project 9 IoT
+#define THUMB_MODE_1_MAX            (292) // 147..292 -> Mode 1: Homework 9 Menus
+#define THUMB_MODE_2_MAX            (438) // 293..438 -> Mode 2: I2C Bus Scanner
+#define THUMB_MODE_3_MAX            (584) // 439..584 -> Mode 3: BNO055 IMU Diag
+#define THUMB_MODE_4_MAX            (730) // 585..730 -> Mode 4: VL53L0X ToF Diag
+#define THUMB_MODE_5_MAX            (876) // 731..876 -> Mode 5: Optical Flow Diag
+                                          // 877..1023 -> Mode 6: CAL Launcher
 
 // Diagnostic Polling Intervals (in 5ms TB0CCR0 ticks)
 #define DIAG_FAST_POLL_TICKS        (20)  // 20 * 5ms = 100ms (10 Hz IMU / Flow poll - prevents BNO055 M0 overload)
@@ -74,6 +77,9 @@ void Run_Test_Mode_7_TOF(void);
 
 void Start_Test_Mode_8_Flow(void);
 void Run_Test_Mode_8_Flow(void);
+
+void Start_Test_Mode_Cal(void);
+void Run_Test_Mode_Cal(void);
 
 void Test_Modes_Process_Display(void);
 
