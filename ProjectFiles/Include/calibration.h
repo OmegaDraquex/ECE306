@@ -100,6 +100,21 @@ extern Vehicle_Calibration_t car_cal;
 extern volatile Cal_State_t cal_state;
 
 //------------------------------------------------------------------------------
+// Cal_Display_Snapshot_t: Read-only view of calibration internals for the
+// LCD telemetry overlay. Filled by Get_Cal_Display_Snapshot() every display
+// tick. All fields are 16-bit or less so reads are single-instruction atomic
+// on the MSP430 16-bit core.
+//------------------------------------------------------------------------------
+typedef struct {
+    int          scan_best_heading;   // Best open-corridor heading (degrees)
+    unsigned int scan_max_dist_mm;    // Maximum clear-path ToF distance found so far
+    int          turn_target_heading; // Active closed-loop turn target heading
+    int          trim_heading_error;  // Straight-line drift error after last trim run
+} Cal_Display_Snapshot_t;
+
+void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out);
+
+//------------------------------------------------------------------------------
 // Calibration Function Prototypes
 //------------------------------------------------------------------------------
 void Init_Vehicle_Calibration(void);

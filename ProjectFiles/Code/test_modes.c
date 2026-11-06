@@ -527,6 +527,181 @@ void Run_Test_Mode_8_Flow(void)
 }
 
 //==============================================================================
+// Helper: Cal_State_Label
+// Description: Returns a 10-char (padded) ASCII label for each calibration
+//              state so it can be written directly into display_line[LINE_1].
+//              All strings are exactly 10 visible chars + null terminator = 11.
+//==============================================================================
+static const char * Cal_State_Label(Cal_State_t state)
+{
+    switch (state)
+    {
+        case CAL_STATE_VMIN_INIT:
+        case CAL_STATE_VMIN_RAMP_LEFT:
+        case CAL_STATE_VMIN_HOLD_LEFT:   return "VMIN L RMP";
+        case CAL_STATE_VMIN_RAMP_RIGHT:
+        case CAL_STATE_VMIN_HOLD_RIGHT:  return "VMIN R RMP";
+        case CAL_STATE_VMIN_DONE:        return "VMIN DONE ";
+        case CAL_STATE_SCAN360_INIT:
+        case CAL_STATE_SCAN360_RUN:      return "SCAN 360  ";
+        case CAL_STATE_SCAN360_ALIGN:    return "ALIGNING  ";
+        case CAL_STATE_TRIM_INIT:
+        case CAL_STATE_TRIM_DRIVE_FWD:   return "TRIM FWD  ";
+        case CAL_STATE_TRIM_PAUSE_REV:   return "TRIM PAUSE";
+        case CAL_STATE_TRIM_DRIVE_REV:   return "TRIM REV  ";
+        case CAL_STATE_TRIM_EVALUATE:    return "TRIM EVAL ";
+        case CAL_STATE_TRIM_DONE:        return "TRIM DONE ";
+        case CAL_STATE_TURN_INIT:
+        case CAL_STATE_TURN_RUNNING:     return "TURN RUN  ";
+        case CAL_STATE_TURN_DONE:        return "TURN DONE ";
+        case CAL_STATE_DIST_INIT:
+        case CAL_STATE_DIST_RUNNING:     return "DIST DRIVE";
+        case CAL_STATE_DIST_DONE:        return "DIST DONE ";
+        case CAL_STATE_TOF_TEST_INIT:
+        case CAL_STATE_TOF_TEST_APPROACH:return "TOF TEST  ";
+        case CAL_STATE_TOF_TEST_DONE:    return "TOF DONE  ";
+        case CAL_STATE_MASTER_AUTO:      return "AUTO CAL  ";
+        default:                         return "CAL IDLE  ";
+    }
+}
+
+//==============================================================================
+// Function: Cal_Process_Display
+// Description: Overrides normal mode display during any active calibration
+//              phase.  Shows all 4 lines of live telemetry regardless of
+//              thumbwheel position so the operator never loses visibility.
+//
+// LCD Layout (10 chars per line):
+//   Line 1: Phase label          e.g. "SCAN 360  " / "ALIGNING  "
+//   Line 2: Current IMU heading  e.g. "HDG: 0273D"
+//   Line 3: Best open heading or ToF distance or trim error
+//   Line 4: ToF live / DAC rail / sensor presence summary
+//
+// All strings are padded to exactly 10 chars before the null at index [10].
+//==============================================================================
+static void Cal_Process_Display(void)
+{
+    Cal_State_t state = cal_state;
+    Cal_Display_Snapshot_t snap;
+
+    Get_Cal_Display_Snapshot(&snap);
+    Ensure_LCD_4Line();
+
+    // ---- Line 1: Phase label ------------------------------------------------
+    strcpy(display_line[LINE_1], Cal_State_Label(state));
+
+    // ---- Line 2: Current IMU heading ----------------------------------------
+    display_line[LINE_2][0] = 'H';
+    display_line[LINE_2][1] = 'D';
+    display_line[LINE_2][2] = 'G';
+    display_line[LINE_2][3] = ':';
+    display_line[LINE_2][4] = ' ';
+    Format_4Digits_At(display_line[LINE_2], 5, (unsigned int)bno055_current_heading);
+    display_line[LINE_2][9] = 'D';
+    display_line[LINE_2][10] = '\0';
+
+    // ---- Line 3: Phase-specific secondary value -----------------------------
+    // Scan: best open heading so far ("BST: xxxxD")
+    // Align/Turn: heading error ("ERR: sxxxD"  s=+/-)
+    // Trim fwd/rev/eval: drift error ("DRF: sxxxD")
+    // Distance/ToF: live sensor reading ("TOF: xxxxm")
+    switch (state)
+    {
+        case CAL_STATE_SCAN360_INIT:
+        case CAL_STATE_SCAN360_RUN:
+            display_line[LINE_3][0] = 'B';
+            display_line[LINE_3][1] = 'S';
+            display_line[LINE_3][2] = 'T';
+            display_line[LINE_3][3] = ':';
+            display_line[LINE_3][4] = ' ';
+            Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)snap.scan_best_heading);
+            display_line[LINE_3][9] = 'D';
+            display_line[LINE_3][10] = '\0';
+            break;
+
+        case CAL_STATE_SCAN360_ALIGN:
+        case CAL_STATE_TURN_INIT:
+        case CAL_STATE_TURN_RUNNING:
+        {
+            int err = PID_Compute_Heading_Error(snap.turn_target_heading, bno055_current_heading);
+            int abs_err = (err < 0) ? -err : err;
+            display_line[LINE_3][0] = 'E';
+            display_line[LINE_3][1] = 'R';
+            display_line[LINE_3][2] = 'R';
+            display_line[LINE_3][3] = ':';
+            display_line[LINE_3][4] = (err >= 0) ? '+' : '-';
+            Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)abs_err);
+            display_line[LINE_3][9] = 'D';
+            display_line[LINE_3][10] = '\0';
+            break;
+        }
+
+        case CAL_STATE_TRIM_INIT:
+        case CAL_STATE_TRIM_DRIVE_FWD:
+        case CAL_STATE_TRIM_PAUSE_REV:
+        case CAL_STATE_TRIM_DRIVE_REV:
+        case CAL_STATE_TRIM_EVALUATE:
+        case CAL_STATE_TRIM_DONE:
+        {
+            int abs_drift = (snap.trim_heading_error < 0) ? -snap.trim_heading_error : snap.trim_heading_error;
+            display_line[LINE_3][0] = 'D';
+            display_line[LINE_3][1] = 'R';
+            display_line[LINE_3][2] = 'F';
+            display_line[LINE_3][3] = ':';
+            display_line[LINE_3][4] = (snap.trim_heading_error >= 0) ? '+' : '-';
+            Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)abs_drift);
+            display_line[LINE_3][9] = 'D';
+            display_line[LINE_3][10] = '\0';
+            break;
+        }
+
+        case CAL_STATE_DIST_INIT:
+        case CAL_STATE_DIST_RUNNING:
+        case CAL_STATE_DIST_DONE:
+        case CAL_STATE_TOF_TEST_INIT:
+        case CAL_STATE_TOF_TEST_APPROACH:
+        case CAL_STATE_TOF_TEST_DONE:
+            display_line[LINE_3][0] = 'T';
+            display_line[LINE_3][1] = 'O';
+            display_line[LINE_3][2] = 'F';
+            display_line[LINE_3][3] = ':';
+            display_line[LINE_3][4] = ' ';
+            Format_4Digits_At(display_line[LINE_3], 5, vl53l0x_last_distance_mm);
+            display_line[LINE_3][9] = 'm';
+            display_line[LINE_3][10] = '\0';
+            break;
+
+        default:
+            strcpy(display_line[LINE_3], "          ");
+            break;
+    }
+
+    // ---- Line 4: Sensor presence summary + max dist found in scan ----------
+    // During 360 scan: "MX:xxxxmm " (max open corridor distance in mm)
+    // All other phases: "I:Y T:Y FY" (sensor liveness flags)
+    if (state == CAL_STATE_SCAN360_INIT || state == CAL_STATE_SCAN360_RUN)
+    {
+        display_line[LINE_4][0] = 'M';
+        display_line[LINE_4][1] = 'X';
+        display_line[LINE_4][2] = ':';
+        Format_4Digits_At(display_line[LINE_4], 3, snap.scan_max_dist_mm);
+        display_line[LINE_4][7] = 'm';
+        display_line[LINE_4][8] = 'm';
+        display_line[LINE_4][9] = ' ';
+        display_line[LINE_4][10] = '\0';
+    }
+    else
+    {
+        strcpy(display_line[LINE_4], "I:N T:N FN");
+        display_line[LINE_4][2] = bno055_present      ? 'Y' : 'N';
+        display_line[LINE_4][6] = vl53l0x_present     ? 'Y' : 'N';
+        display_line[LINE_4][9] = flow_sensor_present ? 'Y' : 'N';
+    }
+
+    display_changed = TRUE;
+}
+
+//==============================================================================
 // Test Mode Display Telemetry Dispatcher
 //==============================================================================
 void Test_Modes_Process_Display(void)
@@ -534,6 +709,13 @@ void Test_Modes_Process_Display(void)
     unsigned char mode = Get_Selected_Test_Mode();
     int yaw_rate;
     unsigned char i;
+
+    // Calibration active: override all display content with live cal telemetry
+    if (Is_Calibration_Active())
+    {
+        Cal_Process_Display();
+        return;
+    }
 
     switch (mode)
     {

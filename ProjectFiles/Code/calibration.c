@@ -124,6 +124,21 @@ void Init_Vehicle_Calibration(void)
 }
 
 //------------------------------------------------------------------------------
+// Function: Get_Cal_Display_Snapshot
+// Description: Copies the display-relevant internals into a caller-owned struct.
+//              All fields are 16-bit or narrower — single-instruction reads on
+//              the MSP430 core, so no critical section is required.
+//------------------------------------------------------------------------------
+void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out)
+{
+    if (!out) return;
+    out->scan_best_heading   = scan360_best_heading;
+    out->scan_max_dist_mm    = scan360_max_dist_mm;
+    out->turn_target_heading = turn_target_heading;
+    out->trim_heading_error  = trim_heading_error;
+}
+
+//------------------------------------------------------------------------------
 // Function: Is_Calibration_Active
 //------------------------------------------------------------------------------
 unsigned char Is_Calibration_Active(void)
@@ -757,7 +772,12 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_TOF_TEST_DONE:
-            __delay_cycles(400000); // 50ms settle
+            // Wait 50 ms (10 ticks of 5ms) without blocking the cooperative loop.
+            // cal_sub_timer is already incremented each tick by Run_Calibration_Tick.
+            if (cal_sub_timer < 10)
+            {
+                break; // yield — come back next tick
+            }
             VL53L0X_Read_Distance_mm();
             tof_final_dist = vl53l0x_last_distance_mm;
             Cal_Puts("TOF FINAL DIST:");
