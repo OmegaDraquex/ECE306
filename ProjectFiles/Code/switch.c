@@ -113,6 +113,17 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_CAL:
+                if (Is_Calibration_Active())
+                {
+                    Stop_Calibration();
+                }
+                else
+                {
+                    Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA1);
+                }
+                break;
+
+            case TEST_MODE_SHAPES:
             default:
                 if (Is_Calibration_Active())
                 {
@@ -120,7 +131,7 @@ void switch_control(void)
                 }
                 else
                 {
-                    Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0);
+                    Start_Shape_Square(SERIAL_PORT_UCA1);
                 }
                 break;
         }
@@ -159,6 +170,20 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_CAL:
+                Stop_Calibration();
+                break;
+
+            case TEST_MODE_SHAPES:
+                if (Is_Calibration_Active())
+                {
+                    Stop_Calibration();
+                }
+                else
+                {
+                    Start_Shape_Circle(SERIAL_PORT_UCA1);
+                }
+                break;
+
             default:
                 Stop_Calibration();
                 break;

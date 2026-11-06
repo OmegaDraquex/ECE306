@@ -47,8 +47,8 @@
 // Straight-Line Trim Convergence Limits
 #define TRIM_MAX_ITERATIONS          (5)     // Max forward/reverse cycles before termination
 #define TRIM_CONVERGED_DEG_TOL       (1)     // Converged if |heading_drift| <= 1.0 deg
-#define TRIM_FORWARD_TICKS           (500)   // 2.5 seconds forward (500 * 5ms)
-#define TRIM_REVERSE_TICKS           (500)   // 2.5 seconds reverse (500 * 5ms)
+#define TRIM_FORWARD_TICKS           (400)   // 2.0 seconds forward (400 * 5ms) - nominal floor drive
+#define TRIM_REVERSE_TICKS           (400)   // 2.0 seconds reverse (400 * 5ms) - exact debt payback
 #define TRIM_DEADTIME_TICKS          (10)    // 50ms stop between forward and reverse
 #define TOF_COLLISION_ABORT_MM       (150)   // 150mm safety threshold for wall abort
 
@@ -73,6 +73,7 @@ typedef enum {
     CAL_STATE_TRIM_PAUSE_REV,
     CAL_STATE_TRIM_DRIVE_REV,
     CAL_STATE_TRIM_EVALUATE,
+    CAL_STATE_TRIM_SETTLE,
     CAL_STATE_TRIM_DONE,
     CAL_STATE_TURN_INIT,
     CAL_STATE_TURN_RUNNING,
@@ -83,6 +84,14 @@ typedef enum {
     CAL_STATE_TOF_TEST_INIT,
     CAL_STATE_TOF_TEST_APPROACH,
     CAL_STATE_TOF_TEST_DONE,
+    CAL_STATE_SHAPE_SQUARE_LEG_INIT,
+    CAL_STATE_SHAPE_SQUARE_LEG_RUN,
+    CAL_STATE_SHAPE_SQUARE_LEG_HALT,
+    CAL_STATE_SHAPE_SQUARE_TURN_INIT,
+    CAL_STATE_SHAPE_SQUARE_TURN_RUN,
+    CAL_STATE_SHAPE_CIRCLE_INIT,
+    CAL_STATE_SHAPE_CIRCLE_RUN,
+    CAL_STATE_SHAPE_DONE,
     CAL_STATE_MASTER_AUTO
 } Cal_State_t;
 
@@ -110,6 +119,8 @@ typedef struct {
     unsigned int scan_max_dist_mm;    // Maximum clear-path ToF distance found so far
     int          turn_target_heading; // Active closed-loop turn target heading
     int          trim_heading_error;  // Straight-line drift error after last trim run
+    unsigned int shape_leg;           // Current leg (0..3) of Square
+    unsigned int circle_accum_deg;    // Integrated rotation degrees (0..360) of Circle
 } Cal_Display_Snapshot_t;
 
 void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out);
@@ -126,6 +137,8 @@ void Start_Precision_Turn(unsigned char target_serial_port, int target_delta_deg
 void Start_Precision_Distance(unsigned char target_serial_port, unsigned int distance_cm, unsigned int speed_pct);
 void Start_ToF_Obstacle_Test(unsigned char target_serial_port);
 void Start_Master_Autonomous_Calibration(unsigned char target_serial_port);
+void Start_Shape_Square(unsigned char target_serial_port);
+void Start_Shape_Circle(unsigned char target_serial_port);
 void Run_Calibration_Tick(void);
 unsigned char Is_Calibration_Active(void);
 void Stop_Calibration(void);

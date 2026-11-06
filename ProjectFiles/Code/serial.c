@@ -53,7 +53,7 @@ static Serial_Ring_t uca1_tx_ring;
 // Global Serial & Project 09 State Variables
 //------------------------------------------------------------------------------
 volatile unsigned char current_baud_idx = BAUD_INDEX_115200;
-volatile unsigned char pc_tx_enabled    = FALSE;
+volatile unsigned char pc_tx_enabled    = TRUE;
 volatile unsigned char iot_fsm_state    = IOT_STATE_RESET_LOW;
 
 // Formatted 10-character LCD strings (+ null terminator)
@@ -194,7 +194,7 @@ void Init_Serial_UCA0(unsigned char baud_idx)
 //------------------------------------------------------------------------------
 void Init_Serial_UCA1(unsigned char baud_idx)
 {
-    pc_tx_enabled = FALSE;
+    pc_tx_enabled = TRUE;
 
     UCA1CTLW0 = UCSWRST;
     UCA1CTLW0 |= UCSSEL__SMCLK;
@@ -724,6 +724,32 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     continue;
                 }
 
+                if (dir == 'Q' || dir == 'q')
+                {
+                    // ^1234Q0000: Autonomous Square Trajectory
+                    All_Motors_Off();
+                    iot_cmd_head = 0;
+                    iot_cmd_tail = 0;
+                    iot_cmd_queue_count = 0;
+                    iot_cmd_ticks_left = 0;
+                    Start_Shape_Square(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
+                if (dir == 'O' || dir == 'o')
+                {
+                    // ^1234O0000: Autonomous Circle Trajectory
+                    All_Motors_Off();
+                    iot_cmd_head = 0;
+                    iot_cmd_tail = 0;
+                    iot_cmd_queue_count = 0;
+                    iot_cmd_ticks_left = 0;
+                    Start_Shape_Circle(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
                 if ((dir == 'F' || dir == 'B' || dir == 'R' || dir == 'L') &&
                     digits[0] >= '0' && digits[0] <= '9' &&
                     digits[1] >= '0' && digits[1] <= '9' &&
@@ -809,6 +835,9 @@ static void Process_UCA0_Line(const char *line)
     if (strstr(line, "WIFI GOT IP") != NULL)
     {
         P3OUT |= IOT_LINK_CPU;
+        iot_state_ticks = 0;
+        iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+        display_changed = TRUE;
     }
 
     // Parse SSID from +CWJAP:"<ssid>"
@@ -816,7 +845,6 @@ static void Process_UCA0_Line(const char *line)
     if (match != NULL)
     {
         Center_String_10(iot_ssid, match + 8, IOT_SSID_MAX_LEN);
-        P3OUT |= IOT_LINK_CPU;
         display_changed = TRUE;
     }
 
@@ -854,6 +882,24 @@ static void Process_UCA0_Line(const char *line)
         else if (c[1] == 'L' || c[1] == 'l')
         {
             Start_ToF_Obstacle_Test(SERIAL_PORT_UCA0);
+        }
+        else if (c[1] == 'Q' || c[1] == 'q')
+        {
+            All_Motors_Off();
+            iot_cmd_head = 0;
+            iot_cmd_tail = 0;
+            iot_cmd_queue_count = 0;
+            iot_cmd_ticks_left = 0;
+            Start_Shape_Square(SERIAL_PORT_UCA0);
+        }
+        else if (c[1] == 'O' || c[1] == 'o')
+        {
+            All_Motors_Off();
+            iot_cmd_head = 0;
+            iot_cmd_tail = 0;
+            iot_cmd_queue_count = 0;
+            iot_cmd_ticks_left = 0;
+            Start_Shape_Circle(SERIAL_PORT_UCA0);
         }
         else
         {
@@ -1208,12 +1254,36 @@ static void Process_UCA1_Command(const char *cmd)
     }
     else if (cmd[1] == 'R' || cmd[1] == 'r')
     {
+        // Hardware power-cycle the LT1935 booster rail to reset all I2C slave ICs
+        P2OUT &= ~DAC_ENB;
+        __delay_cycles(1600000); // 200ms power-down
+        P2OUT |= DAC_ENB;
+        __delay_cycles(1600000); // 200ms power-stabilize
         Init_I2C_BitBang();
         Init_BNO055();
         Init_VL53L0X();
         Init_Flow_Sensor();
         Serial_Puts(SERIAL_PORT_UCA1, "I2C_REINIT_DONE\r\n");
         display_changed = TRUE;
+    }
+    else if (cmd[1] == 'C' || cmd[1] == 'c')
+    {
+        Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'Q' || cmd[1] == 'q')
+    {
+        Start_Shape_Square(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'O' || cmd[1] == 'o')
+    {
+        Start_Shape_Circle(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'S' || cmd[1] == 's')
+    {
+        Stop_Calibration();
+        All_Motors_Off();
+        Set_DAC_Target(DAC_BRAKE_VALUE);
+        Serial_Puts(SERIAL_PORT_UCA1, "[CAL] Emergency Stop.\r\n");
     }
     else if (cmd[1] == 'D' || cmd[1] == 'd')
     {
@@ -1638,8 +1708,15 @@ void Run_Project_9(void)
             break;
 
         case IOT_STATE_JOIN_HOME:
-            if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            if (P3OUT & IOT_LINK_CPU)
             {
+                // Already connected and assigned IP
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            }
+            else if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            {
+                P3OUT &= ~IOT_LINK_CPU;
                 // Attempt Home Wi-Fi (groovy wifi)
                 Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP=\"" IOT_HOME_SSID "\",\"" IOT_HOME_PASS "\"\r\n");
                 iot_state_ticks = 0;
@@ -1648,8 +1725,8 @@ void Run_Project_9(void)
             break;
 
         case IOT_STATE_WAIT_HOME:
-            // If connected or got IP, jump straight to CIPMUX
-            if (strstr(iot_ssid, "groovy") != NULL || (P3OUT & IOT_LINK_CPU))
+            // Wait strictly until ESP32 receives IP via DHCP
+            if (P3OUT & IOT_LINK_CPU)
             {
                 iot_state_ticks = 0;
                 iot_fsm_state = IOT_STATE_SEND_CIPMUX;

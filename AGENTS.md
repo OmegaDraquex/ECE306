@@ -83,7 +83,10 @@ All 3 sensors operate simultaneously on the single shared I2C bus:
 - **BNO055 9-DOF IMU:** Address `0x28` (Write `0x50`, Read `0x51`). Chip ID: `0xA0`. Operating Mode: `0x08` (NDOF).
   - *Trust Level:* **HIGH / RELIABLE**. Output angles ($0^\circ - 359^\circ$) and gyro yaw rates directly correlate to real-world physical orientation and heading changes.
 - **VL53L0X Time-of-Flight (ToF):** Address `0x29` (Write `0x52`, Read `0x53`). Model ID: `0xEE`.
-  - *Trust Level:* **QUESTIONABLE / UNCALIBRATED**. While readings change dynamically with distance, the raw millimeter value does **not** reliably correspond to exact real-world ground truth distance without a slope/intercept calibration curve. It also suffers from phase wrap and reflectance spikes (e.g. returning ~8190mm or 0mm on close glossy walls).
+  - *Trust Level:* **EMPIRICALLY CHARTERED BEHAVIOR**:
+    - **Close-Obstacle Proximity:** When the front bumper is right in front of an obstacle (< 1-2 cm), the ToF outputs **`20-30mm`** (displayed on LCD as `0020m`..`0030m`). Any reading $\le 35\text{ mm}$ indicates an immediate obstacle directly ahead.
+    - **Open-Corridor Deepest Path:** When looking down an open room or corridor exceeding ~2.0 meters, the sensor returns `raw_dist >= 2000` / `8190mm` and status `VL53L0X_RANGE_OUT_OF_BOUNDS`, rendering **`OUT RANGE`** on the screen. **`OUT RANGE` is the signature of the clearest, deepest open path!**
+  - *Calibration Curve:* Mid-range values (50mm..1500mm) change dynamically with distance but scale non-linearly without empirical point fitting.
 - **Seeed Studio XIAO SAMD21 (PMW3901 Optical Flow Bridge):** Address `0x30` (Write `0x60`, Read `0x61`).
   - *Firmware:* `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge/XIAO_PMW3901_I2C_Bridge.ino`.
   - Implements both `Wire.onRequest(requestEvent)` (sends signed 16-bit little-endian `[dX_L, dX_H, dY_L, dY_H]`) and `Wire.onReceive(receiveEvent)` (flushes stray probe bytes).
@@ -212,36 +215,52 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
 | **Mode 6 SW1 inactive** | `switch.c` switch-case lacked `TEST_MODE_CAL`, defaulting SW1 to optical flow reset instead of calibration start. | Explicitly added `case TEST_MODE_CAL` to route SW1 to `Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0)` and SW2 to `Stop_Calibration()`. |
 | **Sensors dead on Mode 6 idle** | Background I2C polling only ran in diagnostic screens; idle Mode 6 didn't poll BNO055 or VL53L0X. | Added active `BNO055_Read_Motion_Telemetry` and `VL53L0X_Read_Distance_mm` inside `Run_Test_Mode_Cal()`. |
 | **Calibration lost on power cycle** | Discovered trims lived only in volatile RAM `car_cal`. | Implemented non-volatile FRAM persistence (`#pragma PERSISTENT(fram_cal)`, `0xA55A` magic tag) in `calibration.c`. |
+| **Robot stalled after 1 forward/reverse trim** | `TRIM_EVALUATE` routed to `SCAN360_ALIGN` between iterations; DAC 2350 lacked pivot torque on carpet, and deadband check hung without timeout. | Between iterations, car is already at origin; replaced realignment with 500ms settling pause (`CAL_STATE_TRIM_SETTLE`), launching next forward leg directly. Added 3.0s hard timeout to `SCAN360_ALIGN`. |
+| **Out-of-range corridor rejected during 360 scan** | Distance check `< 3500` rejected 8190mm, ignoring clearest open corridors. | Out-of-range (`raw_dist >= 2000` / `8190mm` / `VL53L0X_RANGE_OUT_OF_BOUNDS`) explicitly flagged as maximum clearance corridor; LCD displays `OUT RANGE`. |
 
 ---
 
 ## 8. Current System State & Baton Pass Backlog
 
 ### 8.1 Current Status
-- **Firmware:** Cleanly building with TI `gmake` and committed on Git `main`.
-- **Thumbwheel Mode 6 (`TEST_MODE_CAL`):** Dedicated calibration menu on ADC band `877..1023` (fully clockwise).
-  - Screen displays Line 1: `CAL MODE  `, Line 2: `Lxxxx Ryyyy` (live/FRAM trims), Line 3: `SW1: START`, Line 4: `I:Y T:Y FY`.
-  - Pushbutton SW1 triggers Master Autonomous Calibration (`^1234C0000`). Pushbutton SW2 halts calibration (`^1234S0000`).
-  - Active background polling ensures IMU and ToF read live values while idling in Mode 6.
-- **LCD Feedback During Calibration:** `Cal_Process_Display()` renders all 4 lines with live state, heading, best corridor angle, drift error, and sensor health flags across all phases.
-- **FRAM Persistence:** `#pragma PERSISTENT(fram_cal)` saves `pwm_trim_left` and `pwm_trim_right` across power cycles, verified with `0xA55A` magic tag.
+- **Firmware:** Cleanly building with TI `gmake` and tested.
+- **Thumbwheel Bands (8 Modes across ADC 0..1023, ~128 counts each):**
+  - Mode 0 (`0..127`): Project 9 ESP32 IoT Mode.
+  - Mode 1 (`128..255`): Homework 9 Menus.
+  - Mode 2 (`256..383`): I2C Bus & Pin Health Scanner.
+  - Mode 3 (`384..511`): BNO055 IMU Diagnostics.
+  - Mode 4 (`512..639`): VL53L0X ToF Rangefinder Diagnostics.
+  - Mode 5 (`640..767`): PMW3901 Optical Flow Diagnostics.
+  - Mode 6 (`768..895`): Master Autonomous Calibration (`TEST_MODE_CAL`).
+    - SW1: Start Master Calibration (`^1234C0000` / `^C`) -> Vmin discovery -> 360° clearance scan -> align -> straight trim back-and-forth (2.0s fwd / 2.0s rev = ~5 feet) -> FRAM save.
+    - SW2: Stop Calibration (`^1234S0000` / `^S`).
+  - Mode 7 (`896..1023`, fully clockwise): Closed-Loop Shapes (`TEST_MODE_SHAPES`).
+    - Screen: Line 1 `SHAPE TEST`, Line 2 `SW1:SQUARE`, Line 3 `SW2:CIRCLE`, Line 4 `I:Y T:Y FY`.
+    - SW1 / `^1234Q0000` / `^Q`: Autonomous Closed-Loop Square (4 legs of 1.5s drive + 90° precision pivots, tracked via 9-DOF IMU and PMW3901 Optical Flow).
+    - SW2 / `^1234O0000` / `^O`: Autonomous Continuous Circle (Continuous differential drive, integrated heading rotation until exactly 360°, tracked via Optical Flow).
+- **LCD Feedback During Calibration & Shapes:** `Cal_Process_Display()` renders live telemetry:
+  - Line 1: State name (`VMIN`, `SCAN 360`, `ALIGNING`, `TRIM FWD`, `TRIM REV`, `SQR DRIVE`, `CIRCLE RUN`, `SHAPE DONE`).
+  - Line 2: Live IMU heading `HDG: xxxxD` (or integrated rotation `ROT: xxxxD` during circle).
+  - Line 3: Best angle / drift / live Optical Flow X (`X: +xxxx`).
+  - Line 4: `OUT RANGE ` (during 360 scan when clearest corridor found) or live Optical Flow Y (`Y: +xxxx`) during shapes.
 - **Sensors & Speed Architecture:** BNO055, VL53L0X, and PMW3901 are active on shared bit-bang I2C bus (`P2.0`/`P3.4`). Timer B3 PWM is strictly 100% minus trim. Speed is strictly governed by SAC3 DAC motor rail voltage.
 
-### 8.2 Immediate Tasks for Next Agent (The Fix for Calibration Abort)
-1. **Fix the Instant Abort & Premature Convergence Bug in `ProjectFiles/Code/calibration.c`:**
-   - **Hold Timer on Completion:** In `CAL_STATE_TRIM_DONE`, do NOT set `cal_state = CAL_STATE_IDLE` immediately. Add a 3.0-second hold timer (600 ticks of 5ms) so the user can inspect the final `TRIM DONE` screen and values before returning to idle.
-   - **Enforce Motion Requirement in `CAL_STATE_TRIM_EVALUATE`:** A zero heading error (`trim_heading_error == 0`) must NEVER declare convergence if the robot did not actually drive forward (e.g. if pre-drive ToF check aborted or if `trim_fwd_ticks_accum < 100`).
-   - **DAC Setup in `CAL_STATE_TRIM_INIT`:** Ensure `Set_DAC_Target(DAC_CRUISE_VALUE)` is executed BEFORE any motion or obstacle branch, preventing the robot from getting trapped at `DAC_BRAKE_VALUE` (2725).
-   - **ToF Obstacle Re-verification:** The VL53L0X can return spurious low readings or noise (< 80mm). Require at least 2 consecutive low readings before aborting forward motion, or make the obstacle check non-fatal (pause, re-align, or skip to next iteration rather than zero-error convergence).
-2. **Wi-Fi TCP Back-Channel Telemetry (ESP32):**
-   - In `Cal_Puts()`, when `cal_output_port == SERIAL_PORT_UCA0`, raw UART bytes are received by the ESP32 AT parser. To relay output back across the open TCP socket (port 8181) to the connected client, packets should be wrapped using `AT+CIPSEND=<id>,<len>`.
-3. **Build and Flash:**
+### 8.2 Testing & Flashing Procedure
+1. **Build Firmware:**
    ```bash
    /Applications/ti/ccs1281/ccs/utils/bin/gmake -C ProjectFiles/Release all
+   ```
+2. **Flash Firmware via DSLite:**
+   ```bash
    /Applications/ti/ccs1281/ccs/ccs_base/DebugServer/bin/DSLite load \
      --config="/Users/ajbianchi/Documents/ECE306/ESP32/IOT_Program_compiled/IOT Program Compiled/targetConfigs/MSP430FR2355.ccxml" \
      "/Users/ajbianchi/Documents/ECE306/ProjectFiles/Release/ProjectFiles.out"
    ```
+3. **Power Cycle:**
+   - Turn the car battery switch OFF, wait 2 seconds, turn ON to re-energize the LT1935 5V booster rail and I2C sensors.
+4. **Floor Execution:**
+   - Turn thumbwheel to Mode 6: Press SW1 to run Master Autonomous Calibration (Vmin -> 360 scan -> align -> back-and-forth trim -> FRAM save).
+   - Turn thumbwheel to Mode 7 (fully clockwise): Press SW1 for Square; press SW2 for Circle.
 
 ---
 

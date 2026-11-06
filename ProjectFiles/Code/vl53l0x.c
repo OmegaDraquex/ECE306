@@ -305,9 +305,17 @@ unsigned int VL53L0X_Read_Distance_mm(void)
         raw_dist = ((unsigned int)buf[0] << 8) | buf[1];
         VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR, 0x01);
 
-        if (raw_dist > 2000 || raw_dist < 20)
+        if (raw_dist > 2000)
         {
+            // Open corridor exceeding sensor physical measurement envelope (~2.0m)
             vl53l0x_range_status = VL53L0X_RANGE_OUT_OF_BOUNDS;
+            vl53l0x_last_distance_mm = 8190;
+        }
+        else if (raw_dist < 20)
+        {
+            // Immediate close proximity (< 20mm bumper touch)
+            vl53l0x_range_status = VL53L0X_RANGE_OUT_OF_BOUNDS;
+            vl53l0x_last_distance_mm = raw_dist;
         }
         else
         {

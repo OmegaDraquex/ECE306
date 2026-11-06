@@ -126,9 +126,13 @@ unsigned char Get_Selected_Test_Mode(void)
     {
         return TEST_MODE_FLOW_DIAG;
     }
-    else
+    else if (ADC_Thumb <= THUMB_MODE_6_MAX)
     {
         return TEST_MODE_CAL;
+    }
+    else
+    {
+        return TEST_MODE_SHAPES;
     }
 }
 
@@ -184,6 +188,19 @@ void Start_Selected_Test_Mode(void)
                 Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA1);
             }
             break;
+
+        case TEST_MODE_SHAPES:
+            // SW1 in SHAPES mode launches the autonomous closed-loop Square.
+            // If already running, SW1 is an emergency stop.
+            if (Is_Calibration_Active())
+            {
+                Stop_Calibration();
+            }
+            else
+            {
+                Start_Shape_Square(SERIAL_PORT_UCA1);
+            }
+            break;
     }
 }
 
@@ -214,7 +231,7 @@ void Run_Selected_Test_Mode(void)
         }
 
         // Initialize mode resources on switch
-        if (mode == TEST_MODE_CAL)
+        if (mode == TEST_MODE_CAL || mode == TEST_MODE_SHAPES)
         {
             Start_Test_Mode_Cal();
         }
@@ -256,6 +273,7 @@ void Run_Selected_Test_Mode(void)
             break;
 
         case TEST_MODE_CAL:
+        case TEST_MODE_SHAPES:
             Run_Test_Mode_Cal();
             break;
     }
@@ -680,6 +698,7 @@ static const char * Cal_State_Label(Cal_State_t state)
         case CAL_STATE_TRIM_PAUSE_REV:   return "TRIM PAUSE";
         case CAL_STATE_TRIM_DRIVE_REV:   return "TRIM REV  ";
         case CAL_STATE_TRIM_EVALUATE:    return "TRIM EVAL ";
+        case CAL_STATE_TRIM_SETTLE:      return "TRIM SETTL";
         case CAL_STATE_TRIM_DONE:        return "TRIM DONE ";
         case CAL_STATE_TURN_INIT:
         case CAL_STATE_TURN_RUNNING:     return "TURN RUN  ";
@@ -690,6 +709,14 @@ static const char * Cal_State_Label(Cal_State_t state)
         case CAL_STATE_TOF_TEST_INIT:
         case CAL_STATE_TOF_TEST_APPROACH:return "TOF TEST  ";
         case CAL_STATE_TOF_TEST_DONE:    return "TOF DONE  ";
+        case CAL_STATE_SHAPE_SQUARE_LEG_INIT:
+        case CAL_STATE_SHAPE_SQUARE_LEG_RUN:  return "SQR DRIVE ";
+        case CAL_STATE_SHAPE_SQUARE_LEG_HALT: return "SQR PAUSE ";
+        case CAL_STATE_SHAPE_SQUARE_TURN_INIT:
+        case CAL_STATE_SHAPE_SQUARE_TURN_RUN: return "SQR TURN  ";
+        case CAL_STATE_SHAPE_CIRCLE_INIT:
+        case CAL_STATE_SHAPE_CIRCLE_RUN:      return "CIRCLE RUN";
+        case CAL_STATE_SHAPE_DONE:            return "SHAPE DONE";
         case CAL_STATE_MASTER_AUTO:      return "AUTO CAL  ";
         default:                         return "CAL IDLE  ";
     }
@@ -720,23 +747,54 @@ static void Cal_Process_Display(void)
     // ---- Line 1: Phase label ------------------------------------------------
     strcpy(display_line[LINE_1], Cal_State_Label(state));
 
-    // ---- Line 2: Current IMU heading ----------------------------------------
-    display_line[LINE_2][0] = 'H';
-    display_line[LINE_2][1] = 'D';
-    display_line[LINE_2][2] = 'G';
-    display_line[LINE_2][3] = ':';
-    display_line[LINE_2][4] = ' ';
-    Format_4Digits_At(display_line[LINE_2], 5, (unsigned int)bno055_current_heading);
-    display_line[LINE_2][9] = 'D';
-    display_line[LINE_2][10] = '\0';
+    // ---- Line 2: Current IMU heading or Circle Rotation --------------------
+    if (state == CAL_STATE_SHAPE_CIRCLE_INIT || state == CAL_STATE_SHAPE_CIRCLE_RUN)
+    {
+        display_line[LINE_2][0] = 'R';
+        display_line[LINE_2][1] = 'O';
+        display_line[LINE_2][2] = 'T';
+        display_line[LINE_2][3] = ':';
+        display_line[LINE_2][4] = ' ';
+        Format_4Digits_At(display_line[LINE_2], 5, snap.circle_accum_deg);
+        display_line[LINE_2][9] = 'D';
+        display_line[LINE_2][10] = '\0';
+    }
+    else
+    {
+        display_line[LINE_2][0] = 'H';
+        display_line[LINE_2][1] = 'D';
+        display_line[LINE_2][2] = 'G';
+        display_line[LINE_2][3] = ':';
+        display_line[LINE_2][4] = ' ';
+        Format_4Digits_At(display_line[LINE_2], 5, (unsigned int)bno055_current_heading);
+        display_line[LINE_2][9] = 'D';
+        display_line[LINE_2][10] = '\0';
+    }
 
     // ---- Line 3: Phase-specific secondary value -----------------------------
     // Scan: best open heading so far ("BST: xxxxD")
     // Align/Turn: heading error ("ERR: sxxxD"  s=+/-)
     // Trim fwd/rev/eval: drift error ("DRF: sxxxD")
     // Distance/ToF: live sensor reading ("TOF: xxxxm")
+    // Shapes: Optical Flow displacement ("X: +xxxx  ")
     switch (state)
     {
+        case CAL_STATE_VMIN_INIT:
+        case CAL_STATE_VMIN_RAMP_LEFT:
+        case CAL_STATE_VMIN_HOLD_LEFT:
+        case CAL_STATE_VMIN_RAMP_RIGHT:
+        case CAL_STATE_VMIN_HOLD_RIGHT:
+        case CAL_STATE_VMIN_DONE:
+            display_line[LINE_3][0] = 'Y';
+            display_line[LINE_3][1] = 'A';
+            display_line[LINE_3][2] = 'W';
+            display_line[LINE_3][3] = ':';
+            display_line[LINE_3][4] = (bno055_current_yaw_rate >= 0) ? '+' : '-';
+            Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)((bno055_current_yaw_rate < 0) ? -bno055_current_yaw_rate : bno055_current_yaw_rate));
+            display_line[LINE_3][9] = 'D';
+            display_line[LINE_3][10] = '\0';
+            break;
+
         case CAL_STATE_SCAN360_INIT:
         case CAL_STATE_SCAN360_RUN:
             display_line[LINE_3][0] = 'B';
@@ -785,6 +843,28 @@ static void Cal_Process_Display(void)
             break;
         }
 
+        case CAL_STATE_TRIM_SETTLE:
+            strcpy(display_line[LINE_3], "PAUSE 0.5s");
+            break;
+
+        case CAL_STATE_SHAPE_SQUARE_LEG_INIT:
+        case CAL_STATE_SHAPE_SQUARE_LEG_RUN:
+        case CAL_STATE_SHAPE_SQUARE_LEG_HALT:
+        case CAL_STATE_SHAPE_SQUARE_TURN_INIT:
+        case CAL_STATE_SHAPE_SQUARE_TURN_RUN:
+        case CAL_STATE_SHAPE_CIRCLE_INIT:
+        case CAL_STATE_SHAPE_CIRCLE_RUN:
+        case CAL_STATE_SHAPE_DONE:
+            display_line[LINE_3][0] = 'X';
+            display_line[LINE_3][1] = ':';
+            display_line[LINE_3][2] = (flow_accum_x >= 0) ? '+' : '-';
+            Format_4Digits_At(display_line[LINE_3], 3, (unsigned int)(flow_accum_x >= 0 ? flow_accum_x : -flow_accum_x));
+            display_line[LINE_3][7] = ' ';
+            display_line[LINE_3][8] = ' ';
+            display_line[LINE_3][9] = ' ';
+            display_line[LINE_3][10] = '\0';
+            break;
+
         case CAL_STATE_DIST_INIT:
         case CAL_STATE_DIST_RUNNING:
         case CAL_STATE_DIST_DONE:
@@ -807,16 +887,35 @@ static void Cal_Process_Display(void)
     }
 
     // ---- Line 4: Sensor presence summary + max dist found in scan ----------
-    // During 360 scan: "MX:xxxxmm " (max open corridor distance in mm)
+    // During 360 scan: "MX:xxxxmm " or "OUT RANGE " when clearest path found
+    // During shapes: "Y: +xxxx  " (live optical flow Y)
     // All other phases: "I:Y T:Y FY" (sensor liveness flags)
     if (state == CAL_STATE_SCAN360_INIT || state == CAL_STATE_SCAN360_RUN)
     {
-        display_line[LINE_4][0] = 'M';
-        display_line[LINE_4][1] = 'X';
-        display_line[LINE_4][2] = ':';
-        Format_4Digits_At(display_line[LINE_4], 3, snap.scan_max_dist_mm);
-        display_line[LINE_4][7] = 'm';
-        display_line[LINE_4][8] = 'm';
+        if (snap.scan_max_dist_mm >= 2000)
+        {
+            strcpy(display_line[LINE_4], "OUT RANGE ");
+        }
+        else
+        {
+            display_line[LINE_4][0] = 'M';
+            display_line[LINE_4][1] = 'X';
+            display_line[LINE_4][2] = ':';
+            Format_4Digits_At(display_line[LINE_4], 3, snap.scan_max_dist_mm);
+            display_line[LINE_4][7] = 'm';
+            display_line[LINE_4][8] = 'm';
+            display_line[LINE_4][9] = ' ';
+            display_line[LINE_4][10] = '\0';
+        }
+    }
+    else if (state >= CAL_STATE_SHAPE_SQUARE_LEG_INIT && state <= CAL_STATE_SHAPE_DONE)
+    {
+        display_line[LINE_4][0] = 'Y';
+        display_line[LINE_4][1] = ':';
+        display_line[LINE_4][2] = (flow_accum_y >= 0) ? '+' : '-';
+        Format_4Digits_At(display_line[LINE_4], 3, (unsigned int)(flow_accum_y >= 0 ? flow_accum_y : -flow_accum_y));
+        display_line[LINE_4][7] = ' ';
+        display_line[LINE_4][8] = ' ';
         display_line[LINE_4][9] = ' ';
         display_line[LINE_4][10] = '\0';
     }
@@ -1031,9 +1130,10 @@ void Test_Modes_Process_Display(void)
             // Line 2: show saved trim if present, otherwise SW1:START
             if (car_cal.pwm_trim_left > 0 || car_cal.pwm_trim_right > 0)
             {
-                strcpy(display_line[LINE_2], "L0000 R0000");
+                strcpy(display_line[LINE_2], "L0000R0000");
                 Format_4Digits_At(display_line[LINE_2], 1, car_cal.pwm_trim_left);
-                Format_4Digits_At(display_line[LINE_2], 7, car_cal.pwm_trim_right);
+                Format_4Digits_At(display_line[LINE_2], 6, car_cal.pwm_trim_right);
+                display_line[LINE_2][10] = '\0';
             }
             else if (bno055_present)
             {
@@ -1057,6 +1157,17 @@ void Test_Modes_Process_Display(void)
             Format_4Digits_At(display_line[LINE_4], 5, vl53l0x_last_distance_mm);
             display_line[LINE_4][9] = 'm';
             display_line[LINE_4][10] = '\0';
+            break;
+
+        case TEST_MODE_SHAPES:
+            Ensure_LCD_4Line();
+            strcpy(display_line[LINE_1], "SHAPE TEST");
+            strcpy(display_line[LINE_2], "SW1:SQUARE");
+            strcpy(display_line[LINE_3], "SW2:CIRCLE");
+            strcpy(display_line[LINE_4], "I:N T:N FN");
+            display_line[LINE_4][2] = bno055_present      ? 'Y' : 'N';
+            display_line[LINE_4][6] = vl53l0x_present     ? 'Y' : 'N';
+            display_line[LINE_4][9] = flow_sensor_present ? 'Y' : 'N';
             break;
     }
     display_changed = TRUE;

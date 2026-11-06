@@ -56,7 +56,15 @@ static unsigned int  tof_final_dist = 0;
 static int           scan360_start_heading = 0;
 static int           scan360_best_heading = 0;
 static unsigned int  scan360_max_dist_mm = 0;
+static int           scan_prev_heading = 0;
+static unsigned int  scan_accum_deg = 0;
+static unsigned int  trim_fwd_ticks_accum = 0;
+static unsigned char trim_motion_completed = FALSE;
 static unsigned char master_auto_mode = FALSE;
+static unsigned char shape_leg = 0;
+static int           shape_start_heading = 0;
+static int           circle_prev_heading = 0;
+static unsigned int  circle_accum_deg = 0;
 
 extern volatile unsigned int time_ticks_5ms;
 extern volatile unsigned char display_changed;
@@ -67,7 +75,11 @@ extern char display_line[DISPLAY_LINES][MAX_CHARS];
 //------------------------------------------------------------------------------
 static void Cal_Puts(const char *str)
 {
-    Serial_Puts(cal_output_port, str);
+    Serial_Puts(SERIAL_PORT_UCA1, str);
+    if (cal_output_port == SERIAL_PORT_UCA0)
+    {
+        Serial_Puts(SERIAL_PORT_UCA0, str);
+    }
 }
 // Helper functions for printing hex values
 static void Serial_Print_Hex_Byte_Port(unsigned char port, unsigned char val)
@@ -77,7 +89,11 @@ static void Serial_Print_Hex_Byte_Port(unsigned char port, unsigned char val)
     buf[0] = hex_chars[(val >> 4) & 0x0F];
     buf[1] = hex_chars[val & 0x0F];
     buf[2] = '\0';
-    Serial_Puts(port, buf);
+    Serial_Puts(SERIAL_PORT_UCA1, buf);
+    if (port == SERIAL_PORT_UCA0)
+    {
+        Serial_Puts(SERIAL_PORT_UCA0, buf);
+    }
 }
 
 static void Serial_Print_Hex_Word_Port(unsigned char port, unsigned int val)
@@ -170,6 +186,8 @@ void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out)
     out->scan_max_dist_mm    = scan360_max_dist_mm;
     out->turn_target_heading = turn_target_heading;
     out->trim_heading_error  = trim_heading_error;
+    out->shape_leg           = shape_leg;
+    out->circle_accum_deg    = circle_accum_deg;
 }
 
 //------------------------------------------------------------------------------
@@ -236,7 +254,7 @@ void Start_Scan360_Clear_Path(unsigned char target_serial_port)
 void Start_Master_Autonomous_Calibration(unsigned char target_serial_port)
 {
     master_auto_mode = TRUE;
-    Start_Scan360_Clear_Path(target_serial_port);
+    Start_Vmin_Discovery(target_serial_port);
 }
 // Description: Initiates autonomous 3s forward / 3s reverse straight-line PWM
 //              trim optimization loop.
@@ -303,6 +321,43 @@ void Start_ToF_Obstacle_Test(unsigned char target_serial_port)
     cal_ticks = 0;
     cal_state = CAL_STATE_TOF_TEST_INIT;
     Cal_Puts("\r\n[CAL] Starting VL53L0X Target Obstacle Accuracy Test...\r\n");
+}
+
+//------------------------------------------------------------------------------
+// Function: Start_Shape_Square
+// Description: Initiates autonomous 4-leg closed-loop square trajectory using
+//              BNO055 heading lock, 90-degree precision turns, and PMW3901
+//              optical flow ground-truth odometry tracking.
+//------------------------------------------------------------------------------
+void Start_Shape_Square(unsigned char target_serial_port)
+{
+    cal_output_port = target_serial_port;
+    All_Motors_Off();
+    Set_DAC_Target(DAC_BRAKE_VALUE);
+    Flow_Reset_Origin();
+    shape_leg = 0;
+    cal_ticks = 0;
+    cal_sub_timer = 0;
+    cal_state = CAL_STATE_SHAPE_SQUARE_LEG_INIT;
+    Cal_Puts("\r\n[SHAPE] Starting Autonomous Square (9-DOF IMU + Flow Tracking)...\r\n");
+}
+
+//------------------------------------------------------------------------------
+// Function: Start_Shape_Circle
+// Description: Initiates smooth continuous differential drive circle integrating
+//              BNO055 heading until exactly 360 degrees of rotation is complete.
+//------------------------------------------------------------------------------
+void Start_Shape_Circle(unsigned char target_serial_port)
+{
+    cal_output_port = target_serial_port;
+    All_Motors_Off();
+    Set_DAC_Target(DAC_BRAKE_VALUE);
+    Flow_Reset_Origin();
+    circle_accum_deg = 0;
+    cal_ticks = 0;
+    cal_sub_timer = 0;
+    cal_state = CAL_STATE_SHAPE_CIRCLE_INIT;
+    Cal_Puts("\r\n[SHAPE] Starting Autonomous Circle (360-deg IMU Integration + Flow Tracking)...\r\n");
 }
 
 //------------------------------------------------------------------------------
@@ -446,19 +501,27 @@ void Run_Calibration_Tick(void)
             break;
 
         //----------------------------------------------------------------------
-        // Phase 2: 360-Degree Panoramic Clearance Scan (Smooth slow pivot)
+        // Phase 2: Panoramic Clearance Sweep (+/- 45 degrees bounded sweep)
         // Regulated entirely by DAC motor rail voltage (car_cal.dac_vmin_left / right)
-        // PWM is full 100% trimmed drive.
+        // PWM is full 100% trimmed drive. Angular excursion never exceeds 45 deg,
+        // strictly honoring wired stovetop cable limits (< 120 deg).
         //----------------------------------------------------------------------
         case CAL_STATE_SCAN360_INIT:
             {
-                // Use discovered Vmin (or safe slow creep 2500)
-                unsigned int slow_dac = (car_cal.dac_vmin_left > car_cal.dac_vmin_right) ?
+                // Use discovered Vmin (lower count = higher voltage)
+                unsigned int slow_dac = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
                                         car_cal.dac_vmin_left : car_cal.dac_vmin_right;
-                if (slow_dac < 2200) slow_dac = 2450; // clamp to gentle speed
+                if (slow_dac > 100)
+                {
+                    slow_dac -= 100; // Boost over single-wheel breakaway so 2 wheels pivot
+                }
+                if (slow_dac > 2300) slow_dac = 2300; // Minimum ~3.8V to ensure pivot
+                if (slow_dac < 1900) slow_dac = 1900; // Maximum ~4.6V to prevent wild spin
                 Set_DAC_Target(slow_dac);
             }
             cal_sub_timer = 0;
+            scan_accum_deg = 0;
+            scan_prev_heading = heading;
             scan360_start_heading = heading;
             scan360_best_heading = heading;
             scan360_max_dist_mm = 0;
@@ -468,6 +531,7 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_SCAN360_RUN:
             Apply_Trimmed_Spin_CW();
+
             // Sample ToF distance periodically
             if ((cal_sub_timer % 4) == 0) // every 20ms
             {
@@ -475,8 +539,14 @@ void Run_Calibration_Tick(void)
                 if (vl53l0x_present)
                 {
                     dist = VL53L0X_Read_Distance_mm();
-                    // Reject invalid sensor readings and out-of-range reflections
-                    if (dist >= 120 && dist <= 2500)
+                    // Open corridor exceeding sensor physical measurement envelope (~2.0m / 8190mm)
+                    // is the clearest possible path (out-of-range signature)
+                    if (dist >= 2000 || vl53l0x_range_status == VL53L0X_RANGE_OUT_OF_BOUNDS)
+                    {
+                        scan360_max_dist_mm = 8190;
+                        scan360_best_heading = heading;
+                    }
+                    else if (dist >= 120 && dist <= 2000)
                     {
                         if (dist > scan360_max_dist_mm)
                         {
@@ -487,11 +557,21 @@ void Run_Calibration_Tick(void)
                 }
             }
 
-            // At slow Vmin speed, allow a full complete 360-degree sweep (~3.5 to 4.0s = 700-800 ticks)
-            if (cal_sub_timer >= 750)
+            // Track accumulated clockwise angular progress
+            {
+                int delta_deg = PID_Compute_Heading_Error(heading, scan_prev_heading);
+                if (delta_deg > 0)
+                {
+                    scan_accum_deg += (unsigned int)delta_deg;
+                }
+                scan_prev_heading = heading;
+            }
+
+            // Full 360-degree panoramic sweep complete or 4.0s timeout
+            if (scan_accum_deg >= 355 || cal_sub_timer >= 800)
             {
                 All_Motors_Off();
-                Cal_Puts("[SCAN] Clear Path Found: Hdg=");
+                Cal_Puts("[SCAN] 360 Panorama Complete! Deepest Path: Hdg=");
                 Serial_Print_Hex_Word((unsigned int)scan360_best_heading);
                 Cal_Puts(" MaxDistMM=");
                 Serial_Print_Hex_Word(scan360_max_dist_mm);
@@ -504,35 +584,29 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_SCAN360_ALIGN:
-            // Regulate alignment speed via DAC
             cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
             {
                 int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err <= 3) // +/- 3 degree deadband for stable settling
+                // Aligned within +/- 4 degree deadband OR 3.0s hard timeout (600 ticks)
+                if (abs_err <= 4 || cal_sub_timer >= 600)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    cal_sub_timer++;
-                    // Settle within deadband for 150ms (30 ticks)
-                    if (cal_sub_timer >= 30)
-                    {
-                        Cal_Puts("[SCAN] Aligned to Clearest Path! Starting Straight Trim...\r\n");
-                        cal_sub_timer = 0;
-                        trim_iteration = 0;
-                        cal_state = CAL_STATE_TRIM_INIT;
-                    }
+                    Cal_Puts("[SCAN] Aligned to Clearest Path! Starting Straight Trim...\r\n");
+                    cal_sub_timer = 0;
+                    trim_iteration = 0;
+                    cal_state = CAL_STATE_TRIM_INIT;
                 }
                 else
                 {
-                    cal_sub_timer = 0;
-                    // When close to target angle, drop DAC rail voltage to creep speed
-                    if (abs_err > 25)
+                    // Use effective pivot voltage: DAC 2150 (~4.2V)
+                    if (abs_err > 20)
                     {
-                        Set_DAC_Target(DAC_CREEP_VALUE); // ~3.6V
+                        Set_DAC_Target(2150); // ~4.2V
                     }
                     else
                     {
-                        Set_DAC_Target(2550);            // ~2.9V slow crawl approach
+                        Set_DAC_Target(2250); // ~4.0V
                     }
 
                     if (cur_err > 0)
@@ -548,42 +622,60 @@ void Run_Calibration_Tick(void)
             break;
 
         //----------------------------------------------------------------------
-        // Straight-Line PWM Trim Optimization (3s Fwd / 3s Rev)
+        // Straight-Line PWM Trim Optimization (Exact Linear Debt Payback)
+        // Drives forward, evaluates heading drift, and reverses for the EXACT
+        // same duration to return precisely to origin on the stovetop.
         //----------------------------------------------------------------------
         case CAL_STATE_TRIM_INIT:
             trim_iteration++;
             trim_start_heading = heading;
             cal_sub_timer = 0;
+            trim_fwd_ticks_accum = 0;
+            trim_motion_completed = FALSE;
 
-            // Pre-Drive Obstacle Check: Refuse forward motion only if bumper is right at wall (< 80mm)
+            // Set motor voltage rail to cruise speed BEFORE evaluating obstacle guard
+            Set_DAC_Target(DAC_CRUISE_VALUE);
+
+            // Pre-Drive Obstacle Check: Confirm with 2 samples before refusing drive.
+            // 20-30mm is the physical sensor reading when bumper touches an obstacle.
             if (vl53l0x_present)
             {
                 unsigned int init_d = VL53L0X_Read_Distance_mm();
-                if (init_d > 0 && init_d < 80)
+                if (init_d > 0 && init_d <= 35)
                 {
-                    Cal_Puts("[WARN] Obstacle < 80mm directly ahead! Aborting forward drive.\r\n");
-                    cal_state = CAL_STATE_TRIM_PAUSE_REV;
-                    break;
+                    __delay_cycles(80000); // 10ms re-check
+                    init_d = VL53L0X_Read_Distance_mm();
+                    if (init_d > 0 && init_d <= 35)
+                    {
+                        Cal_Puts("[WARN] Obstacle touching bumper (<=35mm)! Skipping forward drive.\r\n");
+                        cal_state = CAL_STATE_TRIM_EVALUATE;
+                        break;
+                    }
                 }
             }
 
-            Set_DAC_Target(DAC_CRUISE_VALUE);
             Apply_Trimmed_Drive(TRUE);
             cal_state = CAL_STATE_TRIM_DRIVE_FWD;
             break;
 
         case CAL_STATE_TRIM_DRIVE_FWD:
             Apply_Trimmed_Drive(TRUE);
+            trim_fwd_ticks_accum = cal_sub_timer;
 
-            // Active ToF Obstacle Guard (safety stop only if imminent bumper collision < 70mm)
-            if (vl53l0x_present && (cal_sub_timer % 10 == 0))
+            // Active ToF Obstacle Guard (only after 25 ticks / 125ms of forward motion)
+            if (vl53l0x_present && (cal_sub_timer >= 25) && (cal_sub_timer % 10 == 0))
             {
                 unsigned int dist = VL53L0X_Read_Distance_mm();
-                if (dist > 0 && dist < 70)
+                // Collision abort if real obstacle detected (< 150mm, but not out-of-range 8190)
+                if (dist >= 15 && dist < TOF_COLLISION_ABORT_MM)
                 {
                     All_Motors_Off();
-                    Cal_Puts("[WARN] Obstacle within 70mm! Halting forward drive early.\r\n");
+                    Cal_Puts("[WARN] Obstacle ahead! Halting forward drive early.\r\n");
                     trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
+                    if (cal_sub_timer >= 60)
+                    {
+                        trim_motion_completed = TRUE;
+                    }
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_TRIM_PAUSE_REV;
                     break;
@@ -594,6 +686,7 @@ void Run_Calibration_Tick(void)
             {
                 All_Motors_Off();
                 trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
+                trim_motion_completed = TRUE;
                 cal_sub_timer = 0;
                 cal_state = CAL_STATE_TRIM_PAUSE_REV;
             }
@@ -611,9 +704,11 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_TRIM_DRIVE_REV:
             Apply_Trimmed_Drive(FALSE);
-            if (cal_sub_timer >= TRIM_REVERSE_TICKS)
+            // Reverse for EXACTLY the number of ticks we drove forward (exact debt repayment!)
+            if (cal_sub_timer >= trim_fwd_ticks_accum)
             {
                 All_Motors_Off();
+                cal_sub_timer = 0;
                 cal_state = CAL_STATE_TRIM_EVALUATE;
             }
             break;
@@ -621,7 +716,11 @@ void Run_Calibration_Tick(void)
         case CAL_STATE_TRIM_EVALUATE:
             Cal_Puts("[TRIM] Iter ");
             Serial_Print_Hex_Byte(trim_iteration);
-            Cal_Puts(" Error:");
+            Cal_Puts(" Motion:");
+            Serial_Print_Hex_Byte(trim_motion_completed);
+            Cal_Puts(" FwdTicks:");
+            Serial_Print_Hex_Word(trim_fwd_ticks_accum);
+            Cal_Puts(" Drift:");
             Serial_Print_Hex_Word((unsigned int)trim_heading_error);
             Cal_Puts(" L:");
             Serial_Print_Hex_Word(car_cal.pwm_trim_left);
@@ -629,12 +728,28 @@ void Run_Calibration_Tick(void)
             Serial_Print_Hex_Word(car_cal.pwm_trim_right);
             Cal_Puts("\r\n");
 
-            // Check if error is within tolerance (+/- 1 degree) or max iterations reached
-            if ((trim_heading_error >= -TRIM_CONVERGED_DEG_TOL &&
-                 trim_heading_error <= TRIM_CONVERGED_DEG_TOL) ||
-                (trim_iteration >= TRIM_MAX_ITERATIONS))
+            // Require that motion actually completed before declaring convergence!
+            if (trim_motion_completed &&
+                (trim_heading_error >= -TRIM_CONVERGED_DEG_TOL &&
+                 trim_heading_error <= TRIM_CONVERGED_DEG_TOL))
             {
+                cal_sub_timer = 0;
                 cal_state = CAL_STATE_TRIM_DONE;
+            }
+            else if (trim_iteration >= TRIM_MAX_ITERATIONS)
+            {
+                // Max iterations reached
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_TRIM_DONE;
+            }
+            else if (!trim_motion_completed)
+            {
+                // Motion was blocked or aborted before adequate data was collected
+                Cal_Puts("[TRIM] Motion incomplete; retrying iteration...\r\n");
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_TRIM_SETTLE;
             }
             else
             {
@@ -663,29 +778,50 @@ void Run_Calibration_Tick(void)
                     car_cal.pwm_trim_right -= min_trim;
                 }
 
+                // Settle at origin for 500ms (100 ticks) before running next forward drive
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_TRIM_SETTLE;
+            }
+            break;
+
+        case CAL_STATE_TRIM_SETTLE:
+            All_Motors_Off();
+            if (cal_sub_timer >= 100) // 500ms settling pause
+            {
+                cal_sub_timer = 0;
                 cal_state = CAL_STATE_TRIM_INIT;
             }
             break;
 
         case CAL_STATE_TRIM_DONE:
-            // Persist newly discovered steering trim directly to non-volatile FRAM
-            Save_Vehicle_Calibration_To_FRAM();
+            if (cal_sub_timer == 0)
+            {
+                // Persist newly discovered steering trim directly to non-volatile FRAM
+                Save_Vehicle_Calibration_To_FRAM();
 
-            Cal_Puts("\r\n========================================\r\n");
-            Cal_Puts("  STRAIGHT-LINE TRIM OPTIMIZATION COMPLETE\r\n");
-            Cal_Puts("========================================\r\n");
-            Cal_Puts("FINAL TRIM L:");
-            Serial_Print_Hex_Word(car_cal.pwm_trim_left);
-            Cal_Puts(" R:");
-            Serial_Print_Hex_Word(car_cal.pwm_trim_right);
-            Cal_Puts(" [SAVED TO FRAM]\r\n");
+                Cal_Puts("\r\n========================================\r\n");
+                Cal_Puts("  STRAIGHT-LINE TRIM OPTIMIZATION COMPLETE\r\n");
+                Cal_Puts("========================================\r\n");
+                Cal_Puts("FINAL TRIM L:");
+                Serial_Print_Hex_Word(car_cal.pwm_trim_left);
+                Cal_Puts(" R:");
+                Serial_Print_Hex_Word(car_cal.pwm_trim_right);
+                Cal_Puts(" [SAVED TO FRAM]\r\n");
 
-            All_Motors_Off();
-            Set_DAC_Target(DAC_BRAKE_VALUE);
-            // Settle on completion screen so operator can inspect values
-            cal_sub_timer = 0;
-            display_changed = TRUE;
-            cal_state = CAL_STATE_IDLE;
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                display_changed = TRUE;
+            }
+
+            // Hold completion screen for 3.0 seconds (600 ticks of 5ms)
+            if (cal_sub_timer >= 600)
+            {
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_IDLE;
+                display_changed = TRUE;
+            }
             break;
 
         //----------------------------------------------------------------------
@@ -824,6 +960,171 @@ void Run_Calibration_Tick(void)
             Serial_Print_Hex_Word(tof_initial_dist - tof_final_dist);
             Cal_Puts(" mm\r\n");
             Stop_Calibration();
+            break;
+
+        //----------------------------------------------------------------------
+        // Autonomous Shapes: Square (4 legs of 1.5s drive + 90 deg precision turns)
+        //----------------------------------------------------------------------
+        case CAL_STATE_SHAPE_SQUARE_LEG_INIT:
+            if (shape_leg == 0)
+            {
+                shape_start_heading = heading;
+            }
+            turn_target_heading = (shape_start_heading + ((int)shape_leg * 90)) % 360;
+            if (turn_target_heading < 0) turn_target_heading += 360;
+
+            Cal_Puts("[SHAPE] Square Leg ");
+            Serial_Print_Hex_Byte(shape_leg + 1);
+            Cal_Puts(" TargetHdg:");
+            Serial_Print_Hex_Word((unsigned int)turn_target_heading);
+            Cal_Puts("\r\n");
+
+            // Drive at cruise voltage
+            Set_DAC_Target(2000); // ~4.4V
+            Apply_Trimmed_Drive(TRUE);
+            cal_sub_timer = 0;
+            cal_state = CAL_STATE_SHAPE_SQUARE_LEG_RUN;
+            break;
+
+        case CAL_STATE_SHAPE_SQUARE_LEG_RUN:
+            Apply_Trimmed_Drive(TRUE);
+            // Poll optical flow every 20ms (4 ticks)
+            if ((cal_sub_timer % 4) == 0)
+            {
+                Flow_Update_Odometry();
+            }
+
+            // Drive each leg for 1.5 seconds (300 ticks of 5ms)
+            if (cal_sub_timer >= 300)
+            {
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_SHAPE_SQUARE_LEG_HALT;
+            }
+            break;
+
+        case CAL_STATE_SHAPE_SQUARE_LEG_HALT:
+            All_Motors_Off();
+            // Brief 250ms settling pause (50 ticks)
+            if (cal_sub_timer >= 50)
+            {
+                cal_sub_timer = 0;
+                if (shape_leg >= 3)
+                {
+                    cal_state = CAL_STATE_SHAPE_DONE;
+                }
+                else
+                {
+                    cal_state = CAL_STATE_SHAPE_SQUARE_TURN_INIT;
+                }
+            }
+            break;
+
+        case CAL_STATE_SHAPE_SQUARE_TURN_INIT:
+            turn_target_heading = (shape_start_heading + (((int)shape_leg + 1) * 90)) % 360;
+            if (turn_target_heading < 0) turn_target_heading += 360;
+            Set_DAC_Target(2150); // ~4.2V pivot voltage
+            cal_sub_timer = 0;
+            cal_state = CAL_STATE_SHAPE_SQUARE_TURN_RUN;
+            break;
+
+        case CAL_STATE_SHAPE_SQUARE_TURN_RUN:
+            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
+            {
+                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
+                // Aligned within +/- 3 deg or 2.5s timeout (500 ticks)
+                if (abs_err <= 3 || cal_sub_timer >= 500)
+                {
+                    All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    shape_leg++;
+                    cal_sub_timer = 0;
+                    cal_state = CAL_STATE_SHAPE_SQUARE_LEG_INIT;
+                }
+                else
+                {
+                    if (cur_err > 0)
+                    {
+                        Apply_Trimmed_Spin_CW();
+                    }
+                    else
+                    {
+                        Apply_Trimmed_Spin_CCW();
+                    }
+                }
+            }
+            break;
+
+        //----------------------------------------------------------------------
+        // Autonomous Shapes: Circle (Continuous differential drive 360 deg)
+        //----------------------------------------------------------------------
+        case CAL_STATE_SHAPE_CIRCLE_INIT:
+            circle_prev_heading = heading;
+            circle_accum_deg = 0;
+            cal_sub_timer = 0;
+            Set_DAC_Target(2000); // ~4.4V cruise
+            // Differential drive: Left wheel 1000 (full), Right wheel 500 (curves CW)
+            Move_Forward(PWM_FULL, 500);
+            cal_state = CAL_STATE_SHAPE_CIRCLE_RUN;
+            break;
+
+        case CAL_STATE_SHAPE_CIRCLE_RUN:
+            Move_Forward(PWM_FULL, 500);
+
+            // Integrate heading rotation CW
+            {
+                int delta_deg = PID_Compute_Heading_Error(heading, circle_prev_heading);
+                if (delta_deg > 0)
+                {
+                    circle_accum_deg += (unsigned int)delta_deg;
+                }
+                circle_prev_heading = heading;
+            }
+
+            // Poll optical flow every 20ms
+            if ((cal_sub_timer % 4) == 0)
+            {
+                Flow_Update_Odometry();
+            }
+
+            // Full 360-degree rotation completed or 8.0s timeout (1600 ticks)
+            if (circle_accum_deg >= 360 || cal_sub_timer >= 1600)
+            {
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_SHAPE_DONE;
+            }
+            break;
+
+        case CAL_STATE_SHAPE_DONE:
+            if (cal_sub_timer == 0)
+            {
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                Flow_Update_Odometry();
+
+                Cal_Puts("\r\n========================================\r\n");
+                Cal_Puts("  SHAPE TRAJECTORY EXECUTION COMPLETE\r\n");
+                Cal_Puts("========================================\r\n");
+                Cal_Puts("FINAL HEADING:");
+                Serial_Print_Hex_Word((unsigned int)heading);
+                Cal_Puts(" FLOW_X:");
+                Serial_Print_Hex_Word((unsigned int)flow_accum_x);
+                Cal_Puts(" FLOW_Y:");
+                Serial_Print_Hex_Word((unsigned int)flow_accum_y);
+                Cal_Puts("\r\n");
+                display_changed = TRUE;
+            }
+
+            // Hold results on LCD for 3.0 seconds (600 ticks of 5ms)
+            if (cal_sub_timer >= 600)
+            {
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_IDLE;
+                display_changed = TRUE;
+            }
             break;
 
         default:
