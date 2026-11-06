@@ -81,13 +81,21 @@ s.close()
 ### 2.3 Connected Sensors & Verified Status
 All 3 sensors operate simultaneously on the single shared I2C bus:
 - **BNO055 9-DOF IMU:** Address `0x28` (Write `0x50`, Read `0x51`). Chip ID: `0xA0`. Operating Mode: `0x08` (NDOF).
-- **VL53L0X Time-of-Flight (ToF):** Address `0x29` (Write `0x52`, Read `0x53`). Model ID: `0xEE`. Valid range: 50mm - 2000mm.
+  - *Trust Level:* **HIGH / RELIABLE**. Output angles ($0^\circ - 359^\circ$) and gyro yaw rates directly correlate to real-world physical orientation and heading changes.
+- **VL53L0X Time-of-Flight (ToF):** Address `0x29` (Write `0x52`, Read `0x53`). Model ID: `0xEE`.
+  - *Trust Level:* **QUESTIONABLE / UNCALIBRATED**. While readings change dynamically with distance, the raw millimeter value does **not** reliably correspond to exact real-world ground truth distance without a slope/intercept calibration curve. It also suffers from phase wrap and reflectance spikes (e.g. returning ~8190mm or 0mm on close glossy walls).
 - **Seeed Studio XIAO SAMD21 (PMW3901 Optical Flow Bridge):** Address `0x30` (Write `0x60`, Read `0x61`).
   - *Firmware:* `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge/XIAO_PMW3901_I2C_Bridge.ino`.
   - Implements both `Wire.onRequest(requestEvent)` (sends signed 16-bit little-endian `[dX_L, dX_H, dY_L, dY_H]`) and `Wire.onReceive(receiveEvent)` (flushes stray probe bytes).
   - Pin 0 (`D0`) is driven LOW in software as a virtual ground for the PMW3901 board.
   - Pin 4 (`D4`) = SDA $\rightarrow$ connected to MSP430 `P2.0`.
   - Pin 5 (`D5`) = SCL $\rightarrow$ connected to MSP430 `P3.4`.
+  - *Trust Level:* **QUESTIONABLE / RAW INTEGRATION ONLY**. The optical flow sensor accumulates relative delta counts, but raw counts have **no calibrated relationship** to centimeters/inches on the current surface (carpet vs. tile vs. wood changes scale factor drastically). Height above ground also heavily shifts the optical magnification ratio.
+
+> [!WARNING]
+> **CRITICAL SENSOR REALITY:**
+> **Only the BNO055 9-DOF IMU provides trustworthy, physically meaningful numbers right out of the box.**
+> The ToF distance and Optical Flow counts are uncalibrated raw values. Never write navigation logic that assumes `tof_distance == real_distance_mm` or `accum_y == real_distance_cm` without empirical scalar scaling or relative thresholding!
 
 ---
 
@@ -220,3 +228,23 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
    - Confirm the straight-line trim forward drive refuses drive if $< 200\text{ mm}$, or halts safely if $< 150\text{ mm}$.
 3. **LCD Status Feedback:**
    - Add status strings during calibration (e.g. `SCAN 360`, `ALIGNING`, `BEST: 180°`) to display line buffers so the user can see state transitions directly on the car's LCD screen.
+
+---
+
+## 9. Key Areas for Future Improvement & Investigation
+
+Any incoming agent should look toward these targeted domains for architectural improvement:
+
+### 9.1 Sensor Calibration & Trust Harmonization
+- **ToF Rangefinder Empirical Curve:** Currently, the VL53L0X millimeter value is uncalibrated. A 2-point physical calibration (e.g. at 10cm and 50cm using a tape measure) should be added to generate an integer linear scalar (`real_mm = (raw_mm * scale) + offset`).
+- **ToF Reflection & Outlier Filtering:** Optical reflections off glossy walls or dark floor mats generate false extremes (e.g. 0mm or 8190mm). Introduce an exponential moving average (EMA) or median filter of 3 samples across sweep angles.
+- **Optical Flow Surface Scaling:** The PMW3901 counts per centimeter depend heavily on the carpet pile and focal height. Implement an automated calibration routine where the robot drives forward a fixed heading for a known duration/kinematic distance and calculates `counts_per_cm = accum_y / physical_cm`.
+
+### 9.2 Kinematic & Speed Profile Tuning
+- **Dynamic Vmin Storage in FRAM:** Currently, $V_{min}$ is discovered in RAM. Storing the left and right breakaway DAC counts into non-volatile FRAM (`#pragma PERSISTENT`) would allow instant breakaway starts without recalibrating every boot.
+- **Closed-Loop Speed Maintenance:** Because battery voltage sags over time, low-speed DAC voltage drops. Use the battery ADC (`V_BAT`) and BNO055 accelerometer/gyro readings to adjust the DAC target dynamically to maintain constant linear velocity.
+
+### 9.3 Command Parser Robustness
+- **Payload Framing:** Current parser in `serial.c` handles raw byte streams. Migrating toward explicit delimiter-framed packets with length checks will prevent any edge-case command desynchronization.
+- **Bidirectional Telemetry Feedback:** After executing `^1234C` or motion pulses, stream completion and obstacle event JSON back over TCP socket `8181` so the client UI has instant status feedback.
+
