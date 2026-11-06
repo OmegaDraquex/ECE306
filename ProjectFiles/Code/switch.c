@@ -21,6 +21,7 @@
 #include "Include/test_modes.h"
 #include "Include/serial.h"
 #include "Include/menus.h"
+#include "Include/calibration.h"
 
 extern volatile char state;
 extern volatile char event;
@@ -101,7 +102,6 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_FLOW_DIAG:
-            default:
                 if (flow_sensor_present)
                 {
                     Flow_Reset_Origin();
@@ -109,6 +109,18 @@ void switch_control(void)
                 else
                 {
                     Start_Test_Mode_8_Flow();
+                }
+                break;
+
+            case TEST_MODE_CAL:
+            default:
+                if (Is_Calibration_Active())
+                {
+                    Stop_Calibration();
+                }
+                else
+                {
+                    Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0);
                 }
                 break;
         }
@@ -143,8 +155,12 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_FLOW_DIAG:
-            default:
                 Start_Test_Mode_8_Flow();
+                break;
+
+            case TEST_MODE_CAL:
+            default:
+                Stop_Calibration();
                 break;
         }
         display_changed = TRUE;
