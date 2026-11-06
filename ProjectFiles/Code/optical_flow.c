@@ -18,10 +18,18 @@
 #include "Include/optical_flow.h"
 
 unsigned char flow_sensor_present = FALSE;
+unsigned char flow_drift_error = FALSE;
 int flow_delta_x = 0;
 int flow_delta_y = 0;
 long flow_accum_x = 0;
 long flow_accum_y = 0;
+
+static unsigned int flow_stopped_ticks = 0;
+static unsigned char flow_was_moving = FALSE;
+
+extern volatile unsigned int DAC_data;
+extern unsigned char right_bridge_dir;
+extern unsigned char left_bridge_dir;
 
 //------------------------------------------------------------------------------
 // Function: Init_Flow_Sensor
@@ -144,8 +152,44 @@ unsigned char Flow_Update_Odometry(void)
     flow_delta_x = dx;
     flow_delta_y = dy;
 
-    flow_accum_x += (long)dx;
-    flow_accum_y += (long)dy;
+    // Check if motors are actively driving above safe minimum DAC count (< 2650 means higher voltage)
+    unsigned char motors_active = (left_bridge_dir != MOTOR_DIR_OFF || right_bridge_dir != MOTOR_DIR_OFF) && (DAC_data < 2650);
+
+    if (motors_active)
+    {
+        flow_was_moving = TRUE;
+        flow_stopped_ticks = 0;
+        flow_drift_error = FALSE;
+
+        flow_accum_x += (long)dx;
+        flow_accum_y += (long)dy;
+    }
+    else
+    {
+        // Motors stopped: check if there is spurious drift while stationary
+        if (dx != 0 || dy != 0)
+        {
+            // If significant counts arrive while stationary, flag drift error
+            if (dx > 3 || dx < -3 || dy > 3 || dy < -3)
+            {
+                flow_drift_error = TRUE;
+            }
+        }
+
+        if (flow_was_moving)
+        {
+            // Accumulate 5ms ticks between odometry updates (~100ms per poll)
+            flow_stopped_ticks += DIAG_TOF_POLL_TICKS;
+            // 3 seconds = 600 ticks of 5ms (30 polls of 100ms)
+            if (flow_stopped_ticks >= 600)
+            {
+                flow_accum_x = 0;
+                flow_accum_y = 0;
+                flow_was_moving = FALSE;
+                flow_stopped_ticks = 0;
+            }
+        }
+    }
 
     return TRUE;
 }

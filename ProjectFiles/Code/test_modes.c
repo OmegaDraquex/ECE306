@@ -189,6 +189,12 @@ void Run_Selected_Test_Mode(void)
         display_changed = TRUE;
     }
 
+    // Always maintain background ESP32 Wi-Fi / IoT connection and TCP server
+    if (mode != TEST_MODE_PROJECT_9)
+    {
+        Run_Project_9();
+    }
+
     switch (mode)
     {
         case TEST_MODE_PROJECT_9:
@@ -694,7 +700,14 @@ void Test_Modes_Process_Display(void)
                 }
                 display_line[LINE_3][10] = '\0';
 
-                strcpy(display_line[LINE_4], "SW1: ZERO ");
+                if (flow_drift_error)
+                {
+                    strcpy(display_line[LINE_4], "DRIFT ERR ");
+                }
+                else
+                {
+                    strcpy(display_line[LINE_4], "SW1: ZERO ");
+                }
             }
             break;
     }

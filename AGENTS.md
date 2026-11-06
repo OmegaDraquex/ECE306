@@ -123,3 +123,56 @@ All 3 optional sensors are verified fully working simultaneously on the single s
 - **Problem:** PMW3901 red LED went out when XIAO was unprogrammed or in bootloader mode.
 - **Root Cause:** Ground for the PMW3901 board is wired to XIAO Pin 0 (`D0`), which is driven LOW by software as a "virtual ground". When the SAMD21 is unpowered or in bootloader mode, Pin 0 floats, causing the sensor to lose ground.
 - **Resolution:** Once firmware boots, Pin 0 is driven LOW immediately in `setup()`, powering the sensor.
+
+---
+
+## 4. Fundamental Motor Control Architecture & Rules
+
+### 4.1 Strict Motor Speed & Steering Control Law
+> **CARDINAL RULE:** PWM is strictly for steering trim only. Speed is governed 100% by the 12-bit Smart Analog Combo DAC (SAC3 / LT1935 rail voltage booster).
+- **PWM Parameters (Timer B3):**
+  - Frequency: 8 kHz (`PWM_PERIOD = 1000`).
+  - Nominal Drive: 100% duty (`PWM_FULL = 1000`).
+  - Steering Trim: Small subtraction on the faster wheel (`PWM_DRIVE_LEFT = PWM_FULL - LEFT_STRAIGHT_TRIM`, `PWM_DRIVE_RIGHT = PWM_FULL - RIGHT_STRAIGHT_TRIM`).
+  - **NEVER** pass arbitrary duty cycles (e.g. `5000`, `16000`, `8000`) to `Move_Forward()`, `Spin_Clockwise()`, etc. Values $> 1000$ violate Timer B3 CCR limits and cause 100% PWM saturation.
+- **Speed Control (SAC3 12-Bit DAC):**
+  - Voltage is inversely related to DAC counts:
+    - `2725` (`DAC_INIT_VALUE` / `DAC_BRAKE_VALUE`): ~2.0V (minimum rail voltage, brake / arrest).
+    - `2550` (`Vmin` default): ~2.8V - 3.2V (gentle breakaway crawl speed).
+    - `2400` (`DAC_CREEP_VALUE`): ~3.6V (slow approach).
+    - `1800` (`DAC_CRUISE_VALUE`): ~4.9V (medium cruise).
+    - `1200` (`DAC_TARGET_6V`): ~6.2V (fast speed limit).
+  - Use `Set_DAC_Target(val)` to regulate physical car speed.
+
+### 4.2 Minimum Breakaway Voltage ($V_{min}$)
+- Because motors have static friction / stiction, discovering the exact DAC value where the motor breaks away from a dead stop is foundational.
+- Ramp DAC count down from `2725` while monitoring BNO055 Z-axis gyro yaw rate. Breakaway is declared when $|\omega_z| \ge 2^\circ/\text{s}$.
+- The discovered $V_{min}$ is then used directly as the analog rail voltage for slow 360° panoramic clearance scans and precision angle alignments.
+
+---
+
+## 5. Wireless IoT Operation & Autonomous Calibration Engine
+
+### 5.1 ESP32-WROOM Wi-Fi & Station Mode
+- ESP32 boots in pure Station Mode (`AT+CWMODE=1`). SoftAP `192.168.4.1` is disabled.
+- Automatically joins home Wi-Fi (`groovy wifi` / `e235485511`) with a 15-second timeout, falling back to `ncsu` if unavailable.
+- Once connected, ESP32 binds a TCP server on port `8181` (listening at `10.0.0.191:8181`).
+- Background executive `Run_Project_9()` is invoked continuously across **all** thumbwheel modes (Mode 0 through Mode 5) so wireless commands and telemetry remain live regardless of which diagnostic screen is displayed on the LCD.
+
+### 5.2 Command Format & Parsing Traps
+- **Standard motion command:** `^1234<Dir><4digits>` (e.g. `^1234F0002` = Forward 2.0s).
+- **Emergency Stop:** `^1234S0000` (instantly stops all motors, sets DAC to 2725 brake, and purges queues).
+- **Master Autonomous Calibration:** `^1234C0000` (or `^C` on backchannel UART):
+  - Purges any queued motion commands.
+  - Executes table-safe $V_{min}$ discovery or smooth 360° panoramic clearance sweep.
+  - Reads VL53L0X Time-of-Flight rangefinder (filtering valid readings between 120mm and 2500mm).
+  - Aligns vehicle to the maximum clearance corridor using closed-loop BNO055 heading control ($\pm 3^\circ$ deadband with DAC creep deceleration).
+  - Active safety: Refuses forward drive if obstacle $< 200\text{ mm}$ ahead; aborts immediately if distance drops below $150\text{ mm}$ during travel.
+- **Trap Learned:** Pointer advancement on `^1234C0000` must consume the full 10 characters (`p += 6 + IOT_CMD_PIN_LEN`), not 6 characters, otherwise leftover trailing zeros corrupt the parser and accidentally trigger subsequent motion.
+
+### 5.3 Optical Flow (PMW3901) Stabilization
+- XIAO SAMD21 I2C bridge at address `0x30`.
+- Stationary gating in `ProjectFiles/Code/optical_flow.c`: counts are only accumulated while motors are actively driven (`DAC_data < 2650` and H-bridge active).
+- When motors halt, the final distance reading is frozen on the LCD for 3.0 seconds (600 ticks of 5ms), then auto-zeroes.
+- If $>3$ counts arrive while the car is stationary, `flow_drift_error = TRUE` is flagged and `DRIFT ERR` is displayed on the screen.
+

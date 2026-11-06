@@ -711,6 +711,19 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     continue;
                 }
 
+                if (dir == 'C' || dir == 'c')
+                {
+                    // ^1234C0000: Master Autonomous Calibration
+                    All_Motors_Off();
+                    iot_cmd_head = 0;
+                    iot_cmd_tail = 0;
+                    iot_cmd_queue_count = 0;
+                    iot_cmd_ticks_left = 0;
+                    Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
                 if ((dir == 'F' || dir == 'B' || dir == 'R' || dir == 'L') &&
                     digits[0] >= '0' && digits[0] <= '9' &&
                     digits[1] >= '0' && digits[1] <= '9' &&
@@ -807,27 +820,30 @@ static void Process_UCA0_Line(const char *line)
         display_changed = TRUE;
     }
 
-    // Parse IPv4 address from +CIFSR:STAIP,"<ip>" or +CIFSR:APIP,"<ip>"
+    // Parse IPv4 address strictly from +CIFSR:STAIP,"<ip>"
+    // Do NOT fall back to APIP,"192.168.4.1" so disconnected SoftAP default IP is never shown.
     match = strstr(line, "STAIP,\"");
     if (match != NULL)
     {
         Parse_IPv4_Two_Lines(match + 7);
         P3OUT |= IOT_LINK_CPU;
     }
-    else
-    {
-        match = strstr(line, "APIP,\"");
-        if (match != NULL)
-        {
-            Parse_IPv4_Two_Lines(match + 6);
-        }
-    }
 
     // Parse any ^1234<Dir><4digits> or calibration commands in the line
     if (strchr(line, IOT_CMD_PREFIX) != NULL)
     {
         const char *c = strchr(line, IOT_CMD_PREFIX);
-        if (c[1] == 'V' || c[1] == 'v')
+        if (c[1] == 'C' || c[1] == 'c')
+        {
+            // Emergency clear of any pending motion commands
+            All_Motors_Off();
+            iot_cmd_head = 0;
+            iot_cmd_tail = 0;
+            iot_cmd_queue_count = 0;
+            iot_cmd_ticks_left = 0;
+            Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0);
+        }
+        else if (c[1] == 'V' || c[1] == 'v')
         {
             Start_Vmin_Discovery(SERIAL_PORT_UCA0);
         }
@@ -1352,7 +1368,7 @@ void Process_Serial_IO(void)
                 {
                     const char *caret = strchr(uca0_line_buf, IOT_CMD_PREFIX);
                     unsigned int c_len = (unsigned int)strlen(caret);
-                    if ((c_len >= 10 || (c_len >= 6 && (caret[5] == 'S' || caret[5] == 's'))) &&
+                    if ((c_len >= 10 || (c_len >= 6 && (caret[5] == 'S' || caret[5] == 's' || caret[5] == 'C' || caret[5] == 'c'))) &&
                         strncmp(caret + 1, IOT_CMD_PIN, IOT_CMD_PIN_LEN) == 0)
                     {
                         IoT_Parse_And_Enqueue_Commands(caret);
@@ -1599,7 +1615,17 @@ void Run_Project_9(void)
         case IOT_STATE_SEND_SYSSTORE:
             Serial_Puts(SERIAL_PORT_UCA0, "AT+SYSSTORE=0\r\n");
             iot_state_ticks = 0;
-            iot_fsm_state = IOT_STATE_QUERY_WIFI;
+            iot_fsm_state = IOT_STATE_SET_CWMODE;
+            break;
+
+        case IOT_STATE_SET_CWMODE:
+            if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            {
+                // Force Station-only mode (CWMODE=1) to disable SoftAP 192.168.4.1
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CWMODE=1\r\n");
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_QUERY_WIFI;
+            }
             break;
 
         case IOT_STATE_QUERY_WIFI:

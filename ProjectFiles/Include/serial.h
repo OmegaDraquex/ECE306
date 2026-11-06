@@ -85,22 +85,23 @@
 #define IOT_STATE_RESET_LOW         (0) // Holding P3.7 IOT_EN low for >= 100ms
 #define IOT_STATE_BOOT_WAIT         (1) // Waiting for ESP32 boot / WIFI GOT IP
 #define IOT_STATE_SEND_SYSSTORE     (2) // Sending AT+SYSSTORE=0\r\n
-#define IOT_STATE_QUERY_WIFI        (3) // Querying active AP with AT+CWJAP?\r\n
-#define IOT_STATE_JOIN_HOME         (4) // Joining Home AP (groovy wifi)\r\n
-#define IOT_STATE_WAIT_HOME         (5) // Waiting for Home AP join (5s timeout)\r\n
-#define IOT_STATE_JOIN_SCHOOL       (6) // Joining School AP (ncsu)\r\n
-#define IOT_STATE_WAIT_SCHOOL       (7) // Waiting for School AP join\r\n
-#define IOT_STATE_SEND_CIPMUX       (8) // Sending AT+CIPMUX=1\r\n
-#define IOT_STATE_SEND_CIPSERVER    (9) // Sending AT+CIPSERVER=1,8181\r\n
-#define IOT_STATE_QUERY_SSID        (10) // Sending AT+CWJAP?\r\n
-#define IOT_STATE_QUERY_IP          (11) // Sending AT+CIFSR\r\n
-#define IOT_STATE_READY             (12) // Connected & listening for +IPD commands\r\n
-#define IOT_STATE_EXECUTING_CMD     (13) // Executing queued motion command\r\n
+#define IOT_STATE_SET_CWMODE        (3) // Sending AT+CWMODE=1\r\n
+#define IOT_STATE_QUERY_WIFI        (4) // Querying active AP with AT+CWJAP?\r\n
+#define IOT_STATE_JOIN_HOME         (5) // Joining Home AP (groovy wifi)\r\n
+#define IOT_STATE_WAIT_HOME         (6) // Waiting for Home AP join (15s timeout)\r\n
+#define IOT_STATE_JOIN_SCHOOL       (7) // Joining School AP (ncsu)\r\n
+#define IOT_STATE_WAIT_SCHOOL       (8) // Waiting for School AP join\r\n
+#define IOT_STATE_SEND_CIPMUX       (9) // Sending AT+CIPMUX=1\r\n
+#define IOT_STATE_SEND_CIPSERVER    (10) // Sending AT+CIPSERVER=1,8181\r\n
+#define IOT_STATE_QUERY_SSID        (11) // Sending AT+CWJAP?\r\n
+#define IOT_STATE_QUERY_IP          (12) // Sending AT+CIFSR\r\n
+#define IOT_STATE_READY             (13) // Connected & listening for +IPD commands\r\n
+#define IOT_STATE_EXECUTING_CMD     (14) // Executing queued motion command\r\n
 
 #define IOT_HOME_SSID               "groovy wifi"
 #define IOT_HOME_PASS               "e235485511"
 #define IOT_SCHOOL_SSID             "ncsu"
-#define IOT_WIFI_JOIN_TIMEOUT_TICKS (1000) // 5.0 seconds (1000 * 5ms)
+#define IOT_WIFI_JOIN_TIMEOUT_TICKS (3000) // 15.0 seconds (3000 * 5ms)
 
 //------------------------------------------------------------------------------
 // Queued IoT Motion Command Structure (Supports Multi-Command Packets Step 65e)

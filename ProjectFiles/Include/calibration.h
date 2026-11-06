@@ -27,17 +27,16 @@
 #endif
 
 #ifndef DEFAULT_PWM_TRIM_LEFT
-#define DEFAULT_PWM_TRIM_LEFT        (1000)  // Left motor trim multiplier (base 1000 = 100.0%)
+#define DEFAULT_PWM_TRIM_LEFT        (0)     // Left motor trim subtraction (PWM_FULL - trim_l)
 #endif
 
 #ifndef DEFAULT_PWM_TRIM_RIGHT
-#define DEFAULT_PWM_TRIM_RIGHT       (1000)  // Right motor trim multiplier (base 1000 = 100.0%)
+#define DEFAULT_PWM_TRIM_RIGHT       (49)    // Right motor trim subtraction (PWM_FULL - trim_r)
 #endif
 
-// Base PWM duty values (Timer B3 CCR registers, period = 20000 counts)
-#define CAL_PWM_PERIOD               (20000)
-#define CAL_PWM_BASE_80              (16000) // 80% duty cycle
-#define CAL_PWM_BASE_50              (10000) // 50% duty cycle
+// Base PWM duty values (Timer B3 CCR registers, period = PWM_PERIOD = 1000)
+// PWM IS NEVER USED FOR SPEED CONTROL. SPEED IS CONTROLLED BY SAC3 12-BIT DAC.
+#define CAL_PWM_FULL                 (PWM_FULL)
 
 // Breakaway detection threshold for BNO055 Z-axis gyro
 #define VMIN_BREAKAWAY_DPS_THRESH    (2)     // 2 deg/sec yaw rate triggers breakaway
@@ -48,15 +47,14 @@
 // Straight-Line Trim Convergence Limits
 #define TRIM_MAX_ITERATIONS          (5)     // Max forward/reverse cycles before termination
 #define TRIM_CONVERGED_DEG_TOL       (1)     // Converged if |heading_drift| <= 1.0 deg
-#define TRIM_FORWARD_TICKS           (600)   // 3.0 seconds forward (600 * 5ms)
-#define TRIM_REVERSE_TICKS           (600)   // 3.0 seconds reverse (600 * 5ms)
+#define TRIM_FORWARD_TICKS           (500)   // 2.5 seconds forward (500 * 5ms)
+#define TRIM_REVERSE_TICKS           (500)   // 2.5 seconds reverse (500 * 5ms)
 #define TRIM_DEADTIME_TICKS          (10)    // 50ms stop between forward and reverse
+#define TOF_COLLISION_ABORT_MM       (150)   // 150mm safety threshold for wall abort
 
 // Precision Turn Parameters
-#define TURN_MAX_CRUISE_PWM          (14000) // 70% PWM during in-place turn cruise
-#define TURN_CREEP_PWM               (8000)  // 40% PWM approach speed
 #define TURN_DECEL_ANGLE_DEG         (25)    // Begin deceleration when within 25 degrees
-#define TURN_DEADBAND_DEG            (1)     // Stop within +/- 1 degree
+#define TURN_DEADBAND_DEG            (2)     // Stop within +/- 2 degrees
 
 // Calibration State Machine Identifiers
 typedef enum {
@@ -67,6 +65,9 @@ typedef enum {
     CAL_STATE_VMIN_RAMP_RIGHT,
     CAL_STATE_VMIN_HOLD_RIGHT,
     CAL_STATE_VMIN_DONE,
+    CAL_STATE_SCAN360_INIT,
+    CAL_STATE_SCAN360_RUN,
+    CAL_STATE_SCAN360_ALIGN,
     CAL_STATE_TRIM_INIT,
     CAL_STATE_TRIM_DRIVE_FWD,
     CAL_STATE_TRIM_PAUSE_REV,
@@ -81,7 +82,8 @@ typedef enum {
     CAL_STATE_DIST_DONE,
     CAL_STATE_TOF_TEST_INIT,
     CAL_STATE_TOF_TEST_APPROACH,
-    CAL_STATE_TOF_TEST_DONE
+    CAL_STATE_TOF_TEST_DONE,
+    CAL_STATE_MASTER_AUTO
 } Cal_State_t;
 
 // Vehicle Active Calibration Structure
@@ -102,10 +104,12 @@ extern volatile Cal_State_t cal_state;
 //------------------------------------------------------------------------------
 void Init_Vehicle_Calibration(void);
 void Start_Vmin_Discovery(unsigned char target_serial_port);
+void Start_Scan360_Clear_Path(unsigned char target_serial_port);
 void Start_Straight_Trim(unsigned char target_serial_port, unsigned int speed_pct);
 void Start_Precision_Turn(unsigned char target_serial_port, int target_delta_deg);
 void Start_Precision_Distance(unsigned char target_serial_port, unsigned int distance_cm, unsigned int speed_pct);
 void Start_ToF_Obstacle_Test(unsigned char target_serial_port);
+void Start_Master_Autonomous_Calibration(unsigned char target_serial_port);
 void Run_Calibration_Tick(void);
 unsigned char Is_Calibration_Active(void);
 void Stop_Calibration(void);

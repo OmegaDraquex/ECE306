@@ -37,5 +37,6 @@ extern int flow_delta_x;
 extern int flow_delta_y;
 extern long flow_accum_x;
 extern long flow_accum_y;
+extern unsigned char flow_drift_error;
 
 #endif /* OPTICAL_FLOW_H_ */

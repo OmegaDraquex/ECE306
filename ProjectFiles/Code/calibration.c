@@ -37,6 +37,10 @@ static int           turn_target_delta = 0;
 static unsigned int  dist_target_ticks = 0;
 static unsigned int  tof_initial_dist = 0;
 static unsigned int  tof_final_dist = 0;
+static int           scan360_start_heading = 0;
+static int           scan360_best_heading = 0;
+static unsigned int  scan360_max_dist_mm = 0;
+static unsigned char master_auto_mode = FALSE;
 
 extern volatile unsigned int time_ticks_5ms;
 extern volatile unsigned char display_changed;
@@ -71,24 +75,37 @@ static void Serial_Print_Hex_Word_Port(unsigned char port, unsigned int val)
 
 
 //------------------------------------------------------------------------------
-// Helper: Apply Left & Right PWM with Trim factors
+// Helper: Apply Left & Right Motor Drive with Steering Trim
+// PWM is strictly 100% (PWM_FULL) minus steering trim (pwm_trim_left / right).
+// Speed is NEVER controlled by PWM!
 //------------------------------------------------------------------------------
-static void Apply_Trimmed_PWM(unsigned int base_pwm_l, unsigned int base_pwm_r, unsigned char is_forward)
+static void Apply_Trimmed_Drive(unsigned char is_forward)
 {
-    unsigned long eff_l = ((unsigned long)base_pwm_l * car_cal.pwm_trim_left) / 1000UL;
-    unsigned long eff_r = ((unsigned long)base_pwm_r * car_cal.pwm_trim_right) / 1000UL;
-
-    if (eff_l > CAL_PWM_PERIOD) eff_l = CAL_PWM_PERIOD;
-    if (eff_r > CAL_PWM_PERIOD) eff_r = CAL_PWM_PERIOD;
+    unsigned int eff_l = (PWM_FULL > car_cal.pwm_trim_left) ? (PWM_FULL - car_cal.pwm_trim_left) : PWM_FULL;
+    unsigned int eff_r = (PWM_FULL > car_cal.pwm_trim_right) ? (PWM_FULL - car_cal.pwm_trim_right) : PWM_FULL;
 
     if (is_forward)
     {
-        Move_Forward((unsigned int)eff_l, (unsigned int)eff_r);
+        Move_Forward(eff_l, eff_r);
     }
     else
     {
-        Move_Reverse((unsigned int)eff_l, (unsigned int)eff_r);
+        Move_Reverse(eff_l, eff_r);
     }
+}
+
+static void Apply_Trimmed_Spin_CW(void)
+{
+    unsigned int eff_l = (PWM_FULL > car_cal.pwm_trim_left) ? (PWM_FULL - car_cal.pwm_trim_left) : PWM_FULL;
+    unsigned int eff_r = (PWM_FULL > car_cal.pwm_trim_right) ? (PWM_FULL - car_cal.pwm_trim_right) : PWM_FULL;
+    Spin_Clockwise(eff_l, eff_r);
+}
+
+static void Apply_Trimmed_Spin_CCW(void)
+{
+    unsigned int eff_l = (PWM_FULL > car_cal.pwm_trim_left) ? (PWM_FULL - car_cal.pwm_trim_left) : PWM_FULL;
+    unsigned int eff_r = (PWM_FULL > car_cal.pwm_trim_right) ? (PWM_FULL - car_cal.pwm_trim_right) : PWM_FULL;
+    Spin_Counterclockwise(eff_l, eff_r);
 }
 
 //------------------------------------------------------------------------------
@@ -143,7 +160,35 @@ void Start_Vmin_Discovery(unsigned char target_serial_port)
 }
 
 //------------------------------------------------------------------------------
-// Function: Start_Straight_Trim
+// Function: Start_Scan360_Clear_Path
+// Description: Initiates continuous 360-degree sweep to find the clearest corridor.
+//------------------------------------------------------------------------------
+void Start_Scan360_Clear_Path(unsigned char target_serial_port)
+{
+    int cur_hdg = 0;
+    cal_output_port = target_serial_port;
+    All_Motors_Off();
+    BNO055_Read_Motion_Telemetry(&cur_hdg, 0);
+
+    scan360_start_heading = cur_hdg;
+    scan360_best_heading = cur_hdg;
+    scan360_max_dist_mm = 0;
+
+    cal_ticks = 0;
+    cal_sub_timer = 0;
+    cal_state = CAL_STATE_SCAN360_INIT;
+    Cal_Puts("\r\n[CAL] Starting 360-Degree Panoramic Clearance Scan...\r\n");
+}
+
+//------------------------------------------------------------------------------
+// Function: Start_Master_Autonomous_Calibration
+// Description: Runs Vmin -> 360 Scan -> Turn into Open Corridor -> Straight Trim.
+//------------------------------------------------------------------------------
+void Start_Master_Autonomous_Calibration(unsigned char target_serial_port)
+{
+    master_auto_mode = TRUE;
+    Start_Scan360_Clear_Path(target_serial_port);
+}
 // Description: Initiates autonomous 3s forward / 3s reverse straight-line PWM
 //              trim optimization loop.
 //------------------------------------------------------------------------------
@@ -236,18 +281,19 @@ void Run_Calibration_Tick(void)
     {
         //----------------------------------------------------------------------
         // Vmin Discovery: Left Wheel
+        // PWM is full 100% trimmed drive. Voltage is stepped up via DAC.
         //----------------------------------------------------------------------
         case CAL_STATE_VMIN_INIT:
             Set_DAC_Target(DAC_INIT_VALUE);
             current_dac = DAC_INIT_VALUE;
             cal_sub_timer = 0;
-            // Ramp Left Wheel forward, Right Wheel stationary
-            Move_Forward(CAL_PWM_BASE_80, 0);
+            // Left Wheel forward, Right Wheel stationary
+            Move_Forward(PWM_DRIVE_LEFT, WHEEL_OFF);
             cal_state = CAL_STATE_VMIN_RAMP_LEFT;
             break;
 
         case CAL_STATE_VMIN_RAMP_LEFT:
-            Move_Forward(CAL_PWM_BASE_80, 0);
+            Move_Forward(PWM_DRIVE_LEFT, WHEEL_OFF);
             if (yaw_rate >= VMIN_BREAKAWAY_DPS_THRESH || yaw_rate <= -VMIN_BREAKAWAY_DPS_THRESH)
             {
                 // Breakaway detected!
@@ -280,7 +326,7 @@ void Run_Calibration_Tick(void)
                 current_dac = DAC_INIT_VALUE;
                 cal_sub_timer = 0;
                 // Transition to Right Wheel
-                Move_Forward(0, CAL_PWM_BASE_80);
+                Move_Forward(WHEEL_OFF, PWM_DRIVE_RIGHT);
                 cal_state = CAL_STATE_VMIN_RAMP_RIGHT;
             }
             break;
@@ -289,7 +335,7 @@ void Run_Calibration_Tick(void)
         // Vmin Discovery: Right Wheel
         //----------------------------------------------------------------------
         case CAL_STATE_VMIN_RAMP_RIGHT:
-            Move_Forward(0, CAL_PWM_BASE_80);
+            Move_Forward(WHEEL_OFF, PWM_DRIVE_RIGHT);
             if (yaw_rate >= VMIN_BREAKAWAY_DPS_THRESH || yaw_rate <= -VMIN_BREAKAWAY_DPS_THRESH)
             {
                 car_cal.dac_vmin_right = current_dac;
@@ -338,7 +384,118 @@ void Run_Calibration_Tick(void)
             Cal_Puts(")\r\n#define DEFAULT_DAC_VMIN_RIGHT  (");
             Serial_Print_Hex_Word(car_cal.dac_vmin_right);
             Cal_Puts(")\r\n");
-            Stop_Calibration();
+
+            if (master_auto_mode)
+            {
+                // Chain directly into 360 Scan
+                Start_Scan360_Clear_Path(cal_output_port);
+            }
+            else
+            {
+                Stop_Calibration();
+            }
+            break;
+
+        //----------------------------------------------------------------------
+        // Phase 2: 360-Degree Panoramic Clearance Scan (Smooth slow pivot)
+        // Regulated entirely by DAC motor rail voltage (car_cal.dac_vmin_left / right)
+        // PWM is full 100% trimmed drive.
+        //----------------------------------------------------------------------
+        case CAL_STATE_SCAN360_INIT:
+            {
+                // Use discovered Vmin (or safe slow creep 2500)
+                unsigned int slow_dac = (car_cal.dac_vmin_left > car_cal.dac_vmin_right) ?
+                                        car_cal.dac_vmin_left : car_cal.dac_vmin_right;
+                if (slow_dac < 2200) slow_dac = 2450; // clamp to gentle speed
+                Set_DAC_Target(slow_dac);
+            }
+            cal_sub_timer = 0;
+            scan360_start_heading = heading;
+            scan360_best_heading = heading;
+            scan360_max_dist_mm = 0;
+            Apply_Trimmed_Spin_CW();
+            cal_state = CAL_STATE_SCAN360_RUN;
+            break;
+
+        case CAL_STATE_SCAN360_RUN:
+            Apply_Trimmed_Spin_CW();
+            // Sample ToF distance periodically
+            if ((cal_sub_timer % 4) == 0) // every 20ms
+            {
+                unsigned int dist = 0;
+                if (vl53l0x_present)
+                {
+                    dist = VL53L0X_Read_Distance_mm();
+                    // Reject invalid sensor readings and out-of-range reflections
+                    if (dist >= 120 && dist <= 2500)
+                    {
+                        if (dist > scan360_max_dist_mm)
+                        {
+                            scan360_max_dist_mm = dist;
+                            scan360_best_heading = heading;
+                        }
+                    }
+                }
+            }
+
+            // At slow Vmin speed, allow a full complete 360-degree sweep (~3.5 to 4.0s = 700-800 ticks)
+            if (cal_sub_timer >= 750)
+            {
+                All_Motors_Off();
+                Cal_Puts("[SCAN] Clear Path Found: Hdg=");
+                Serial_Print_Hex_Word((unsigned int)scan360_best_heading);
+                Cal_Puts(" MaxDistMM=");
+                Serial_Print_Hex_Word(scan360_max_dist_mm);
+                Cal_Puts("\r\n");
+
+                turn_target_heading = scan360_best_heading;
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_SCAN360_ALIGN;
+            }
+            break;
+
+        case CAL_STATE_SCAN360_ALIGN:
+            // Regulate alignment speed via DAC
+            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
+            {
+                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
+                if (abs_err <= 3) // +/- 3 degree deadband for stable settling
+                {
+                    All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    cal_sub_timer++;
+                    // Settle within deadband for 150ms (30 ticks)
+                    if (cal_sub_timer >= 30)
+                    {
+                        Cal_Puts("[SCAN] Aligned to Clearest Path! Starting Straight Trim...\r\n");
+                        cal_sub_timer = 0;
+                        trim_iteration = 0;
+                        cal_state = CAL_STATE_TRIM_INIT;
+                    }
+                }
+                else
+                {
+                    cal_sub_timer = 0;
+                    // When close to target angle, drop DAC rail voltage to creep speed
+                    if (abs_err > 25)
+                    {
+                        Set_DAC_Target(DAC_CREEP_VALUE); // ~3.6V
+                    }
+                    else
+                    {
+                        Set_DAC_Target(2550);            // ~2.9V slow crawl approach
+                    }
+
+                    if (cur_err > 0)
+                    {
+                        Apply_Trimmed_Spin_CW();
+                    }
+                    else
+                    {
+                        Apply_Trimmed_Spin_CCW();
+                    }
+                }
+            }
             break;
 
         //----------------------------------------------------------------------
@@ -348,13 +505,42 @@ void Run_Calibration_Tick(void)
             trim_iteration++;
             trim_start_heading = heading;
             cal_sub_timer = 0;
+
+            // Pre-Drive Obstacle Check: Refuse forward motion if obstacle < 200mm!
+            if (vl53l0x_present)
+            {
+                unsigned int init_d = VL53L0X_Read_Distance_mm();
+                if (init_d > 0 && init_d < 200)
+                {
+                    Cal_Puts("[WARN] Obstacle < 200mm directly ahead! Aborting forward drive.\r\n");
+                    cal_state = CAL_STATE_TRIM_PAUSE_REV;
+                    break;
+                }
+            }
+
             Set_DAC_Target(DAC_CRUISE_VALUE);
-            Apply_Trimmed_PWM(CAL_PWM_BASE_80, CAL_PWM_BASE_80, TRUE);
+            Apply_Trimmed_Drive(TRUE);
             cal_state = CAL_STATE_TRIM_DRIVE_FWD;
             break;
 
         case CAL_STATE_TRIM_DRIVE_FWD:
-            Apply_Trimmed_PWM(CAL_PWM_BASE_80, CAL_PWM_BASE_80, TRUE);
+            Apply_Trimmed_Drive(TRUE);
+
+            // Active ToF Obstacle Guard
+            if (vl53l0x_present && (cal_sub_timer % 10 == 0))
+            {
+                unsigned int dist = VL53L0X_Read_Distance_mm();
+                if (dist > 0 && dist < TOF_COLLISION_ABORT_MM)
+                {
+                    All_Motors_Off();
+                    Cal_Puts("[WARN] Wall/Obstacle within 150mm! Halting forward drive early.\r\n");
+                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
+                    cal_sub_timer = 0;
+                    cal_state = CAL_STATE_TRIM_PAUSE_REV;
+                    break;
+                }
+            }
+
             if (cal_sub_timer >= TRIM_FORWARD_TICKS)
             {
                 All_Motors_Off();
@@ -369,13 +555,13 @@ void Run_Calibration_Tick(void)
             if (cal_sub_timer >= TRIM_DEADTIME_TICKS)
             {
                 cal_sub_timer = 0;
-                Apply_Trimmed_PWM(CAL_PWM_BASE_80, CAL_PWM_BASE_80, FALSE);
+                Apply_Trimmed_Drive(FALSE);
                 cal_state = CAL_STATE_TRIM_DRIVE_REV;
             }
             break;
 
         case CAL_STATE_TRIM_DRIVE_REV:
-            Apply_Trimmed_PWM(CAL_PWM_BASE_80, CAL_PWM_BASE_80, FALSE);
+            Apply_Trimmed_Drive(FALSE);
             if (cal_sub_timer >= TRIM_REVERSE_TICKS)
             {
                 All_Motors_Off();
@@ -403,35 +589,29 @@ void Run_Calibration_Tick(void)
             }
             else
             {
-                // Adjust trim multiplier:
-                // If heading_error > 0 (drifted right/CW), left wheel is faster -> reduce Left trim
-                // If heading_error < 0 (drifted left/CCW), right wheel is faster -> reduce Right trim
-                int delta_trim = trim_heading_error * 12; // ~1.2% adjustment per degree
-                if (delta_trim > 60)  delta_trim = 60;
-                if (delta_trim < -60) delta_trim = -60;
+                // Adjust steering trim (subtracted from 1000):
+                // If heading_error > 0 (drifted right/CW), left wheel is faster -> increase Left trim
+                // If heading_error < 0 (drifted left/CCW), right wheel is faster -> increase Right trim
+                int delta_trim = trim_heading_error * 3; // ~3 counts (~0.3%) adjustment per degree
+                if (delta_trim > 25)  delta_trim = 25;
+                if (delta_trim < -25) delta_trim = -25;
 
                 if (delta_trim > 0)
                 {
-                    if (car_cal.pwm_trim_left > (unsigned int)delta_trim + 500)
-                    {
-                        car_cal.pwm_trim_left -= (unsigned int)delta_trim;
-                    }
+                    car_cal.pwm_trim_left += (unsigned int)delta_trim;
                 }
                 else
                 {
-                    if (car_cal.pwm_trim_right > (unsigned int)(-delta_trim) + 500)
-                    {
-                        car_cal.pwm_trim_right -= (unsigned int)(-delta_trim);
-                    }
+                    car_cal.pwm_trim_right += (unsigned int)(-delta_trim);
                 }
-                // Normalize base back to 1000 if both dropped
-                if (car_cal.pwm_trim_left < 1000 && car_cal.pwm_trim_right < 1000)
+
+                // If both wheels have accumulated trim, subtract minimum so at least one is 0
+                if (car_cal.pwm_trim_left > 0 && car_cal.pwm_trim_right > 0)
                 {
-                    unsigned int boost = (car_cal.pwm_trim_left > car_cal.pwm_trim_right) ?
-                                         (1000 - car_cal.pwm_trim_left) :
-                                         (1000 - car_cal.pwm_trim_right);
-                    car_cal.pwm_trim_left += boost;
-                    car_cal.pwm_trim_right += boost;
+                    unsigned int min_trim = (car_cal.pwm_trim_left < car_cal.pwm_trim_right) ?
+                                            car_cal.pwm_trim_left : car_cal.pwm_trim_right;
+                    car_cal.pwm_trim_left -= min_trim;
+                    car_cal.pwm_trim_right -= min_trim;
                 }
 
                 cal_state = CAL_STATE_TRIM_INIT;
@@ -457,9 +637,10 @@ void Run_Calibration_Tick(void)
 
         //----------------------------------------------------------------------
         // Precision Angle Turn (Closed-Loop BNO055)
+        // Voltage-regulated via DAC. Full trimmed PWM.
         //----------------------------------------------------------------------
         case CAL_STATE_TURN_INIT:
-            Set_DAC_Target(DAC_CRUISE_VALUE);
+            Set_DAC_Target(DAC_CREEP_VALUE);
             cal_state = CAL_STATE_TURN_RUNNING;
             break;
 
@@ -468,31 +649,28 @@ void Run_Calibration_Tick(void)
             if (cur_err > -TURN_DEADBAND_DEG && cur_err < TURN_DEADBAND_DEG)
             {
                 All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
                 cal_state = CAL_STATE_TURN_DONE;
             }
             else
             {
-                unsigned int turn_pwm;
                 int abs_err = (cur_err < 0) ? -cur_err : cur_err;
                 if (abs_err > TURN_DECEL_ANGLE_DEG)
                 {
-                    turn_pwm = TURN_MAX_CRUISE_PWM;
+                    Set_DAC_Target(DAC_CREEP_VALUE); // ~3.6V
                 }
                 else
                 {
-                    // Linear deceleration down to creep PWM
-                    turn_pwm = TURN_CREEP_PWM + (unsigned int)(((unsigned long)(TURN_MAX_CRUISE_PWM - TURN_CREEP_PWM) * (unsigned long)abs_err) / TURN_DECEL_ANGLE_DEG);
+                    Set_DAC_Target(2550);            // ~2.9V approach crawl
                 }
 
                 if (cur_err > 0)
                 {
-                    // Clockwise
-                    Spin_Clockwise(turn_pwm, turn_pwm);
+                    Apply_Trimmed_Spin_CW();
                 }
                 else
                 {
-                    // Counterclockwise
-                    Spin_Counterclockwise(turn_pwm, turn_pwm);
+                    Apply_Trimmed_Spin_CCW();
                 }
             }
             break;
@@ -538,12 +716,7 @@ void Run_Calibration_Tick(void)
 
                 // Heading lock adjustment
                 cur_err = PID_Compute_Heading_Error(trim_start_heading, heading);
-                int p_adj = cur_err * 80; // Proportional steer correction
-                int pwm_l = (int)CAL_PWM_BASE_80 + p_adj;
-                int pwm_r = (int)CAL_PWM_BASE_80 - p_adj;
-                if (pwm_l < 0) pwm_l = 0;
-                if (pwm_r < 0) pwm_r = 0;
-                Apply_Trimmed_PWM((unsigned int)pwm_l, (unsigned int)pwm_r, TRUE);
+                Apply_Trimmed_Drive(TRUE);
             }
             break;
 
@@ -570,12 +743,12 @@ void Run_Calibration_Tick(void)
             dist_target_ticks = 60;
             cal_sub_timer = 0;
             Set_DAC_Target(DAC_CREEP_VALUE);
-            Apply_Trimmed_PWM(CAL_PWM_BASE_50, CAL_PWM_BASE_50, TRUE);
+            Apply_Trimmed_Drive(TRUE);
             cal_state = CAL_STATE_TOF_TEST_APPROACH;
             break;
 
         case CAL_STATE_TOF_TEST_APPROACH:
-            Apply_Trimmed_PWM(CAL_PWM_BASE_50, CAL_PWM_BASE_50, TRUE);
+            Apply_Trimmed_Drive(TRUE);
             if (cal_sub_timer >= dist_target_ticks)
             {
                 All_Motors_Off();

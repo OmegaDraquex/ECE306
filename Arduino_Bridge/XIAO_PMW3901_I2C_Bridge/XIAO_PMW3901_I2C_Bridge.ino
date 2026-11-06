@@ -2,26 +2,7 @@
  * ==============================================================================
  * Project: Seeed Studio XIAO SAMD21 I2C Slave Bridge for PMW3901 Optical Flow
  * Target: Seeed Studio XIAO SAMD21 (Arduino IDE)
- * Description: Reads PMW3901 optical flow over 4-wire SPI at high speed and
- *              acts as an I2C Slave at address 0x30 for the MSP430 robot car.
- *              Whenever the MSP430 requests 4 bytes over I2C, this bridge sends:
- *                [dX_low, dX_high, dY_low, dY_high] (signed 16-bit little-endian)
- *              and resets its internal running accumulators.
- *
- * Wiring from PMW3901 to XIAO SAMD21:
- *   PMW3901 VDD / 3V3  -> XIAO 3V3
- *   PMW3901 GND        -> XIAO D0 (Configured as OUTPUT LOW virtual ground)
- *   PMW3901 SCLK / CLK -> XIAO D8 (SCK)
- *   PMW3901 MOSI / MOS -> XIAO D10 (MOSI)
- *   PMW3901 MISO / MIS -> XIAO D9 (MISO)
- *   PMW3901 CS         -> XIAO D7
- *   PMW3901 RST        -> (Optional, or connect to D2)
- *
- * Wiring from XIAO SAMD21 to MSP430 Robot Car:
- *   XIAO 3V3           -> Robot 3.3V
- *   XIAO GND           -> Robot GND
- *   XIAO D4 (SDA)      -> Robot P2.0 (SDA) - Shared with BNO055 / VL53L0X
- *   XIAO D5 (SCL)      -> Robot P3.4 (SCL) - Shared with BNO055 / VL53L0X
+ * Description: Motion_Burst (0x16) driver using official Bitcraze Crazyflie struct.
  * ==============================================================================
  */
 
@@ -31,81 +12,136 @@
 #define I2C_SLAVE_ADDRESS  0x30
 #define PIN_GND_VIRTUAL    0   // D0 driven LOW as virtual ground for PMW3901
 #define PIN_CS             7
-#define PIN_RST            2
 
-// PMW3901 Registers
-#define REG_PRODUCT_ID     0x00
-#define REG_REVISION_ID    0x01
-#define REG_MOTION         0x02
-#define REG_DELTA_X_L      0x03
-#define REG_DELTA_X_H      0x04
-#define REG_DELTA_Y_L      0x05
-#define REG_DELTA_Y_H      0x06
-#define REG_SQUAL          0x07
+typedef struct __attribute__((packed)) {
+  uint8_t  motion;
+  uint8_t  observation;
+  int16_t  deltaX;
+  int16_t  deltaY;
+  uint8_t  squal;
+  uint8_t  rawDataSum;
+  uint8_t  maxRawData;
+  uint8_t  minRawData;
+  uint16_t shutter;
+} motionBurst_t;
 
 volatile int16_t accumulated_dx = 0;
 volatile int16_t accumulated_dy = 0;
-bool sensor_ok = false;
 
-// SPI Helper Functions
-uint8_t readReg(uint8_t reg) {
+uint8_t registerRead(uint8_t reg) {
+  reg &= ~0x80u;
+  SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE3));
   digitalWrite(PIN_CS, LOW);
-  SPI.transfer(reg & 0x7F); // Read bit (MSB = 0)
   delayMicroseconds(50);
-  uint8_t val = SPI.transfer(0x00);
+  SPI.transfer(reg);
+  delayMicroseconds(50);
+  uint8_t value = SPI.transfer(0);
+  delayMicroseconds(100);
   digitalWrite(PIN_CS, HIGH);
-  delayMicroseconds(5);
-  return val;
+  SPI.endTransaction();
+  delayMicroseconds(50);
+  return value;
 }
 
-void writeReg(uint8_t reg, uint8_t val) {
+void registerWrite(uint8_t reg, uint8_t value) {
+  reg |= 0x80u;
+  SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE3));
   digitalWrite(PIN_CS, LOW);
-  SPI.transfer(reg | 0x80); // Write bit (MSB = 1)
-  SPI.transfer(val);
+  delayMicroseconds(50);
+  SPI.transfer(reg);
+  SPI.transfer(value);
+  delayMicroseconds(50);
   digitalWrite(PIN_CS, HIGH);
-  delayMicroseconds(20);
+  SPI.endTransaction();
+  delayMicroseconds(200);
 }
 
-void initPMW3901() {
-  // First initialize Pin 0 as strong LOW virtual ground before touching sensor
+void initRegisters() {
+  registerWrite(0x7F, 0x00);
+  registerWrite(0x61, 0xAD);
+  registerWrite(0x7F, 0x03);
+  registerWrite(0x40, 0x00);
+  registerWrite(0x7F, 0x05);
+  registerWrite(0x41, 0xB3);
+  registerWrite(0x43, 0xF1);
+  registerWrite(0x45, 0x14);
+  registerWrite(0x5B, 0x32);
+  registerWrite(0x5F, 0x34);
+  registerWrite(0x7B, 0x08);
+  registerWrite(0x7F, 0x06);
+  registerWrite(0x44, 0x1B);
+  registerWrite(0x40, 0xBF);
+  registerWrite(0x4E, 0x3F);
+  registerWrite(0x7F, 0x08);
+  registerWrite(0x65, 0x20);
+  registerWrite(0x6A, 0x18);
+  registerWrite(0x7F, 0x09);
+  registerWrite(0x4F, 0xAF);
+  registerWrite(0x5F, 0x40);
+  registerWrite(0x48, 0x80);
+  registerWrite(0x68, 0x70);
+  registerWrite(0x69, 0x02);
+  registerWrite(0x7F, 0x0A);
+  registerWrite(0x72, 0x05);
+  registerWrite(0x7F, 0x00);
+  registerWrite(0x61, 0x00);
+  registerWrite(0x7F, 0x0D);
+  registerWrite(0x48, 0xC0);
+  registerWrite(0x7F, 0x00);
+  registerWrite(0x40, 0x00);
+  delay(10);
+}
+
+void setup() {
   pinMode(PIN_GND_VIRTUAL, OUTPUT);
   digitalWrite(PIN_GND_VIRTUAL, LOW);
-  delay(10);
 
   pinMode(PIN_CS, OUTPUT);
   digitalWrite(PIN_CS, HIGH);
 
-  pinMode(PIN_RST, OUTPUT);
-  digitalWrite(PIN_RST, HIGH);
-  delay(10);
-  digitalWrite(PIN_RST, LOW);
-  delay(10);
-  digitalWrite(PIN_RST, HIGH);
-  delay(50);
-
   SPI.begin();
-  SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE3));
+  delay(10);
 
-  // Verify Product ID (should be 0x49)
-  uint8_t pid = readReg(REG_PRODUCT_ID);
-  Serial.print("PMW3901 Raw PID: 0x");
-  Serial.println(pid, HEX);
-  if (pid == 0x49) {
-    sensor_ok = true;
-    digitalWrite(LED_BUILTIN, LOW); // LED ON
-  }
+  digitalWrite(PIN_CS, HIGH); delay(1);
+  digitalWrite(PIN_CS, LOW);  delay(1);
+  digitalWrite(PIN_CS, HIGH); delay(1);
 
-  // Recommended PMW3901 startup power sequence
-  writeReg(0x3A, 0x5A); // Soft reset
+  registerWrite(0x3A, 0x5A);
   delay(5);
-  readReg(REG_MOTION);
-  readReg(REG_DELTA_X_L);
-  readReg(REG_DELTA_X_H);
-  readReg(REG_DELTA_Y_L);
-  readReg(REG_DELTA_Y_H);
+
+  registerRead(0x02);
+  registerRead(0x03);
+  registerRead(0x04);
+  registerRead(0x05);
+  registerRead(0x06);
+  delay(1);
+
+  initRegisters();
+
+  Wire.begin(I2C_SLAVE_ADDRESS);
+  Wire.onRequest(requestEvent);
+  Wire.onReceive(receiveEvent);
 }
 
-// I2C Request Handler: called whenever MSP430 reads from address 0x30
+void readBurst(motionBurst_t *burst) {
+  uint8_t *ptr = (uint8_t *)burst;
+  SPI.beginTransaction(SPISettings(2000000, MSBFIRST, SPI_MODE3));
+  digitalWrite(PIN_CS, LOW);
+  delayMicroseconds(50);
+
+  SPI.transfer(0x16); // Motion_Burst register
+  delayMicroseconds(50);
+
+  for (size_t i = 0; i < sizeof(motionBurst_t); i++) {
+    ptr[i] = SPI.transfer(0x00);
+  }
+
+  delayMicroseconds(10);
+  digitalWrite(PIN_CS, HIGH);
+  SPI.endTransaction();
+  delayMicroseconds(50);
+}
+
 void requestEvent() {
   noInterrupts();
   int16_t send_x = accumulated_dx;
@@ -119,71 +155,25 @@ void requestEvent() {
   payload[1] = (uint8_t)((send_x >> 8) & 0xFF);
   payload[2] = (uint8_t)(send_y & 0xFF);
   payload[3] = (uint8_t)((send_y >> 8) & 0xFF);
-
   Wire.write(payload, 4);
 }
 
-// I2C Receive Handler: catches and discards any write bytes or bus probes sent to 0x30
-// CRITICAL: Without this handler, SAMD21's SERCOM slave freezes and clamps SDA low!
 void receiveEvent(int howMany) {
-  while (Wire.available()) {
-    Wire.read();
-  }
-}
-
-void setup() {
-  Serial.begin(115200);
-  pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, HIGH); // LED off initially
-
-  // Guarantee Pin 0 is driven LOW immediately upon boot
-  pinMode(PIN_GND_VIRTUAL, OUTPUT);
-  digitalWrite(PIN_GND_VIRTUAL, LOW);
-
-  initPMW3901();
-
-  // Initialize I2C Slave at address 0x30 with both Request AND Receive callbacks
-  Wire.begin(I2C_SLAVE_ADDRESS);
-  Wire.onRequest(requestEvent);
-  Wire.onReceive(receiveEvent);
-
-  Serial.println("XIAO PMW3901 I2C Slave Ready at 0x30");
-  Serial.print("Sensor status: ");
-  Serial.println(sensor_ok ? "OK (0x49)" : "FAILED");
+  while (Wire.available()) Wire.read();
 }
 
 void loop() {
-  static unsigned long last_print = 0;
-  if (millis() - last_print >= 1000) {
-    last_print = millis();
-    Serial.print("PMW3901 status: ");
-    Serial.print(sensor_ok ? "OK " : "FAIL ");
-    Serial.print("PID: 0x");
-    Serial.print(readReg(REG_PRODUCT_ID), HEX);
-    Serial.print(" dX: ");
-    Serial.print(accumulated_dx);
-    Serial.print(" dY: ");
-    Serial.println(accumulated_dy);
-    digitalWrite(LED_BUILTIN, !digitalRead(LED_BUILTIN)); // toggle LED every second
-  }
+  motionBurst_t burst;
+  readBurst(&burst);
 
-  if (!sensor_ok) {
-    // Retry initialization every second if sensor not detected
-    initPMW3901();
-    delay(10);
-    return;
-  }
-
-  // Poll motion registers periodically (~100 Hz)
-  uint8_t motion = readReg(REG_MOTION);
-  if (motion & 0x80) { // Motion occurred bit
-    int16_t dx = (int16_t)(readReg(REG_DELTA_X_L) | (readReg(REG_DELTA_X_H) << 8));
-    int16_t dy = (int16_t)(readReg(REG_DELTA_Y_L) | (readReg(REG_DELTA_Y_H) << 8));
-
-    noInterrupts();
-    accumulated_dx += dx;
-    accumulated_dy += dy;
-    interrupts();
+  // If motion occurred and valid data
+  if ((burst.motion & 0x80) && (burst.motion != 0xFF)) {
+    if (burst.deltaX != 0 || burst.deltaY != 0) {
+      noInterrupts();
+      accumulated_dx += burst.deltaX;
+      accumulated_dy += burst.deltaY;
+      interrupts();
+    }
   }
 
   delay(10);

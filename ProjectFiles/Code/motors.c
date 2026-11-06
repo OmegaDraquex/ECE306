@@ -45,8 +45,8 @@ unsigned int dynamic_exit_turn_ticks   = P7_EXIT_TURN_TICKS;
 unsigned int dynamic_exit_drive_ticks  = P7_EXIT_DRIVE_TICKS;
 
 // Low-level H-Bridge polarity & dead-time state tracking
-static unsigned char left_bridge_dir       = MOTOR_DIR_OFF;
-static unsigned char right_bridge_dir      = MOTOR_DIR_OFF;
+unsigned char left_bridge_dir       = MOTOR_DIR_OFF;
+unsigned char right_bridge_dir      = MOTOR_DIR_OFF;
 static unsigned int  left_deadtime_start   = STARTCOUNT;
 static unsigned int  right_deadtime_start  = STARTCOUNT;
 static unsigned char left_in_deadtime      = FALSE;
