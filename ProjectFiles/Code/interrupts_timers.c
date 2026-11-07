@@ -125,6 +125,7 @@ __interrupt void Timer0_B1_ISR(void)
                     if (!sw2_debounce_active)
                     {
                         P6OUT |= LCD_BACKLITE;
+                        TB3CCR1 = LCD_BACKLITE_DIM;
                     }
                 }
             }
@@ -146,6 +147,7 @@ __interrupt void Timer0_B1_ISR(void)
                     if (!sw1_debounce_active)
                     {
                         P6OUT |= LCD_BACKLITE;
+                        TB3CCR1 = LCD_BACKLITE_DIM;
                     }
                 }
             }

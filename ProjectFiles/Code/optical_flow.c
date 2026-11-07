@@ -15,6 +15,7 @@
 #include "Include/ports.h"
 #include "Include/functions.h"
 #include "Include/bno055.h"
+#include "Include/calibration.h"
 #include "Include/optical_flow.h"
 
 unsigned char flow_sensor_present = FALSE;
@@ -181,7 +182,7 @@ unsigned char Flow_Update_Odometry(void)
             // Accumulate 5ms ticks between odometry updates (~100ms per poll)
             flow_stopped_ticks += DIAG_TOF_POLL_TICKS;
             // 3 seconds = 600 ticks of 5ms (30 polls of 100ms)
-            if (flow_stopped_ticks >= 600)
+            if (flow_stopped_ticks >= 600 && !Is_Calibration_Active())
             {
                 flow_accum_x = 0;
                 flow_accum_y = 0;

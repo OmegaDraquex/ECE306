@@ -21,26 +21,30 @@
 #include "msp430.h"
 
 //------------------------------------------------------------------------------
-// 8-Mode Thumbwheel Selection Enumerations
+// 10-Mode Thumbwheel Selection Enumerations
 //------------------------------------------------------------------------------
 #define TEST_MODE_PROJECT_9         (0) // Mode 0: Project 9 ESP32-WROOM IoT Mode
-#define TEST_MODE_HW_9              (1) // Mode 1: Homework 9 Scrolling Menus
-#define TEST_MODE_I2C_SCAN          (2) // Mode 2: Live I2C Bus & Pin Health Scanner
-#define TEST_MODE_IMU_DIAG          (3) // Mode 3: BNO055 9-DOF IMU Live Diagnostics
-#define TEST_MODE_TOF_DIAG          (4) // Mode 4: VL53L0X Time-of-Flight Live Diagnostics
-#define TEST_MODE_FLOW_DIAG         (5) // Mode 5: PMW3901 / XIAO Optical Flow Live Diagnostics
-#define TEST_MODE_CAL               (6) // Mode 6: Master Autonomous Calibration Launcher
-#define TEST_MODE_SHAPES            (7) // Mode 7: Closed-Loop Shapes (Square & Circle)
+#define TEST_MODE_TOF_DIAG          (1) // Mode 1: VL53L0X Time-of-Flight Live Diagnostics
+#define TEST_MODE_IMU_DIAG          (2) // Mode 2: BNO055 9-DOF IMU Live Diagnostics
+#define TEST_MODE_FLOW_DIAG         (3) // Mode 3: PMW3901 Flow Diagnostics & 15cm Shuttle Demo
+#define TEST_MODE_IR_CAL            (4) // Mode 4: Multi-Stage IR Sensor Line Calibration
+#define TEST_MODE_MOTOR_SUITE       (5) // Mode 5: 3-Speed Motor Trim Suite (Fast, Med, Slow)
+#define TEST_MODE_TURN_CAL          (6) // Mode 6: Floor-Adaptive 90/180 Precision Turn Calibration
+#define TEST_MODE_SLALOM            (7) // Mode 7: Precision Slalom & Multi-Sensor Autonomous Navigator
+#define TEST_MODE_SYS_STATUS        (8) // Mode 8: System Status & Power Hub (Vbat, IP, Sensor Health)
+#define TEST_MODE_ROOMBA_MAP        (9) // Mode 9: 15-Second Roomba & Real-Time 10 Hz Wi-Fi Vector Map
 
-// Thumbwheel ADC threshold boundaries (0..1023 divided into 8 equal bands ~128 counts)
-#define THUMB_MODE_0_MAX            (127) // 0..127   -> Mode 0: Project 9 IoT
-#define THUMB_MODE_1_MAX            (255) // 128..255 -> Mode 1: Homework 9 Menus
-#define THUMB_MODE_2_MAX            (383) // 256..383 -> Mode 2: I2C Bus Scanner
-#define THUMB_MODE_3_MAX            (511) // 384..511 -> Mode 3: BNO055 IMU Diag
-#define THUMB_MODE_4_MAX            (639) // 512..639 -> Mode 4: VL53L0X ToF Diag
-#define THUMB_MODE_5_MAX            (767) // 640..767 -> Mode 5: Optical Flow Diag
-#define THUMB_MODE_6_MAX            (895) // 768..895 -> Mode 6: CAL Launcher
-                                          // 896..1023 -> Mode 7: Shapes Launcher
+// Thumbwheel ADC threshold boundaries (0..1023 divided into 10 equal bands ~102 counts)
+#define THUMB_MODE_0_MAX            (102) // 0..102   -> Mode 0: Wi-Fi / IoT
+#define THUMB_MODE_1_MAX            (204) // 103..204 -> Mode 1: VL53L0X ToF
+#define THUMB_MODE_2_MAX            (306) // 205..306 -> Mode 2: BNO055 9-DOF IMU
+#define THUMB_MODE_3_MAX            (408) // 307..408 -> Mode 3: Flow + 15cm Shuttle
+#define THUMB_MODE_4_MAX            (510) // 409..510 -> Mode 4: IR Line Calibration
+#define THUMB_MODE_5_MAX            (612) // 511..612 -> Mode 5: 3-Speed Motor Suite
+#define THUMB_MODE_6_MAX            (714) // 613..714 -> Mode 6: Floor-Adaptive Turn Calib
+#define THUMB_MODE_7_MAX            (816) // 715..816 -> Mode 7: Precision Slalom Navigator
+#define THUMB_MODE_8_MAX            (918) // 817..918 -> Mode 8: System Status & Battery
+                                          // 919..1023 -> Mode 9: 15s Roomba Wi-Fi Vector Map
 
 // Diagnostic Polling Intervals (in 5ms TB0CCR0 ticks)
 #define DIAG_FAST_POLL_TICKS        (20)  // 20 * 5ms = 100ms (10 Hz IMU / Flow poll - prevents BNO055 M0 overload)

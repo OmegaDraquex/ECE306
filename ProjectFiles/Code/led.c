@@ -59,9 +59,11 @@ void Backlite_control(char selection)
     if (selection == ON)
     {
         P6OUT |= LCD_BACKLITE;
+        TB3CCR1 = LCD_BACKLITE_DIM;
     }
     else
     {
         P6OUT &= ~LCD_BACKLITE;
+        TB3CCR1 = LCD_BACKLITE_OFF;
     }
 }

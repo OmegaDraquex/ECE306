@@ -33,6 +33,7 @@
 #define RIGHT_REVERSE_SPEED    (TB3CCR5)
 #define LEFT_FORWARD_SPEED     (TB3CCR2)
 #define LEFT_REVERSE_SPEED     (TB3CCR3)
+#define LCD_BACKLITE_SPEED     (TB3CCR1)
 
 #define STEP                   (2000)
 #define FORWARD                (0x00)

@@ -58,6 +58,7 @@ __interrupt void switchP4_interrupt(void)
 
             // 3. Turn off LCD backlight during debounce (restored in Timer0_B1_ISR)
             P6OUT &= ~LCD_BACKLITE;
+            TB3CCR1 = LCD_BACKLITE_OFF;
             backlight_count = STARTCOUNT;
 
             // 4. Schedule and enable independent SW1 debounce timer on TB0CCR1
@@ -99,6 +100,7 @@ __interrupt void switchP2_interrupt(void)
 
             // 3. Turn off LCD backlight during debounce (restored in Timer0_B1_ISR)
             P6OUT &= ~LCD_BACKLITE;
+            TB3CCR1 = LCD_BACKLITE_OFF;
             backlight_count = STARTCOUNT;
 
             // 4. Schedule and enable independent SW2 debounce timer on TB0CCR2

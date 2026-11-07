@@ -737,15 +737,75 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     continue;
                 }
 
-                if (dir == 'O' || dir == 'o')
+                if (dir == 'O' || dir == 'o' || dir == 'H' || dir == 'h')
                 {
-                    // ^1234O0000: Autonomous Circle Trajectory
+                    // ^1234H0000 / ^1234O0000: Autonomous Heart Trajectory
                     All_Motors_Off();
                     iot_cmd_head = 0;
                     iot_cmd_tail = 0;
                     iot_cmd_queue_count = 0;
                     iot_cmd_ticks_left = 0;
-                    Start_Shape_Circle(SERIAL_PORT_UCA0);
+                    Start_Shape_Heart(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
+                if (dir == 'B' || dir == 'b')
+                {
+                    // ^1234B0000: Autonomous Roomba Bump-and-Go Mode
+                    All_Motors_Off();
+                    iot_cmd_head = 0;
+                    iot_cmd_tail = 0;
+                    iot_cmd_queue_count = 0;
+                    iot_cmd_ticks_left = 0;
+                    Start_Roomba(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
+                if (dir == 'W' || dir == 'w')
+                {
+                    // ^1234W0000: Min-Speed Crawl & Low-Speed Trim Calibration
+                    All_Motors_Off();
+                    iot_cmd_head = 0;
+                    iot_cmd_tail = 0;
+                    iot_cmd_queue_count = 0;
+                    iot_cmd_ticks_left = 0;
+                    Start_Crawl_Calibration(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
+                if (dir == 'Y' || dir == 'y')
+                {
+                    // ^1234Y0000: Mode 10 Sub-Test A: 360 Spin Repeatability
+                    All_Motors_Off();
+                    iot_cmd_head = 0;
+                    iot_cmd_tail = 0;
+                    iot_cmd_queue_count = 0;
+                    iot_cmd_ticks_left = 0;
+                    Start_Flow_Spin_Test(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
+                if (dir == 'Z' || dir == 'z')
+                {
+                    // ^1234Z0000: Mode 10 Sub-Test B: Wall Approach & Multi-Step Back-Off
+                    All_Motors_Off();
+                    iot_cmd_head = 0;
+                    iot_cmd_tail = 0;
+                    iot_cmd_queue_count = 0;
+                    iot_cmd_ticks_left = 0;
+                    Start_Flow_Step_Test(SERIAL_PORT_UCA0);
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
+                if (dir == 'N' || dir == 'n')
+                {
+                    // ^1234N0000: Advance to next step in distance calibration
+                    Step_Back_Next();
                     p += (6 + IOT_CMD_PIN_LEN);
                     continue;
                 }
@@ -837,6 +897,13 @@ static void Process_UCA0_Line(const char *line)
         P3OUT |= IOT_LINK_CPU;
         iot_state_ticks = 0;
         iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+        display_changed = TRUE;
+    }
+    else if (strstr(line, "WIFI DISCONNECT") != NULL)
+    {
+        P3OUT &= ~IOT_LINK_CPU;
+        iot_state_ticks = 0;
+        iot_fsm_state = IOT_STATE_QUERY_WIFI;
         display_changed = TRUE;
     }
 
@@ -1039,218 +1106,8 @@ static void Process_UCA1_Command(const char *cmd)
     }
     else if (cmd[1] == 'G' || cmd[1] == 'g')
     {
-        unsigned int frame, bit_clk;
-        unsigned char released_at = 0xFF;
-        unsigned char sda_after = 0, scl_after = 0;
-        unsigned char bno_id = 0, tof_id = 0;
-
-        P2SEL0 &= ~0x01; P2SEL1 &= ~0x01;
-        P2DIR &= ~0x01; P2REN |= 0x01; P2OUT |= 0x01;
-        P3SEL0 &= ~0x10; P3SEL1 &= ~0x10;
-        P3DIR &= ~0x10; P3REN |= 0x10; P3OUT |= 0x10;
-        __delay_cycles(200);
-
-        for (frame = 0; frame < 6; frame++)
-        {
-            if (P2IN & 0x01)
-            {
-                if (released_at == 0xFF) released_at = (unsigned char)(frame * 9);
-                break;
-            }
-            for (bit_clk = 0; bit_clk < 9; bit_clk++)
-            {
-                P3DIR |= 0x10; P3OUT &= ~0x10; __delay_cycles(400);
-                P3DIR &= ~0x10; P3OUT |= 0x10; __delay_cycles(400);
-            }
-            // Send clean STOP at end of 9-clock frame
-            P3DIR |= 0x10; P3OUT &= ~0x10; __delay_cycles(200);
-            P2DIR |= 0x01; P2OUT &= ~0x01; __delay_cycles(200);
-            P3DIR &= ~0x10; P3OUT |= 0x10; __delay_cycles(200);
-            P2DIR &= ~0x01; P2OUT |= 0x01; __delay_cycles(400);
-            if (P2IN & 0x01)
-            {
-                released_at = (unsigned char)((frame + 1) * 9);
-                break;
-            }
-        }
-
-        sda_after = (P2IN & 0x01) ? 1 : 0;
-        scl_after = (P3IN & 0x10) ? 1 : 0;
-
-        // Also try Holding SCL LOW for 35ms (SMBus hardware timeout reset!) if still low
-        if (!sda_after)
-        {
-            P3DIR |= 0x10; P3OUT &= ~0x10;
-            __delay_cycles(320000); // 40ms SCL low timeout
-            P3DIR &= ~0x10; P3OUT |= 0x10;
-            __delay_cycles(800);
-            if (P2IN & 0x01) released_at = 0xFE;
-            sda_after = (P2IN & 0x01) ? 1 : 0;
-        }
-
-        if (sda_after)
-        {
-            bno055_active_addr = 0x28;
-            BNO055_Read_Register(0x00, &bno_id);
-            VL53L0X_Read_Register(0xC0, &tof_id);
-            if (bno_id == 0xA0) bno055_present = TRUE;
-            if (tof_id == 0xEE) vl53l0x_present = TRUE;
-            if (bno055_present) BNO055_Read_Motion_Telemetry(0, 0);
-            if (vl53l0x_present) VL53L0X_Read_Distance_mm();
-        }
-
-        Serial_Puts(SERIAL_PORT_UCA1, "REL_AT:");
-        Serial_Print_Hex_Byte(released_at);
-        Serial_Puts(SERIAL_PORT_UCA1, " SDA:");
-        Serial_Print_Hex_Byte(sda_after);
-        Serial_Puts(SERIAL_PORT_UCA1, " SCL:");
-        Serial_Print_Hex_Byte(scl_after);
-        Serial_Puts(SERIAL_PORT_UCA1, " BNO_ID:");
-        Serial_Print_Hex_Byte(bno_id);
-        Serial_Puts(SERIAL_PORT_UCA1, " HDG:");
-        Serial_Print_Hex_Word((unsigned int)bno055_current_heading);
-        Serial_Puts(SERIAL_PORT_UCA1, " TOF_ID:");
-        Serial_Print_Hex_Byte(tof_id);
-        Serial_Puts(SERIAL_PORT_UCA1, " DIST:");
-        Serial_Print_Hex_Word(vl53l0x_last_distance_mm);
-        Serial_Puts(SERIAL_PORT_UCA1, " POST_SDA:");
-        Serial_Print_Hex_Byte((P2IN & 0x01) ? 1 : 0);
-        Serial_Puts(SERIAL_PORT_UCA1, "\r\n");
-    }
-    else if (cmd[1] == 'X' || cmd[1] == 'x')
-    {
-        unsigned char ack_r = 0, b0 = 0, b1 = 0, b2 = 0, b3 = 0;
-        unsigned char sda_pre = 0, sda_post_r = 0, scl_post_r = 0;
-
-        sda_pre = (P2IN & 0x01) ? 1 : 0;
-
-        // Read probe (0x61) + 4 bytes + STOP on 0x30 (NEVER send Write 0x60 to XIAO!)
-        if (I2C_Start())
-        {
-            ack_r = I2C_Write_Byte(0x61);
-            if (ack_r)
-            {
-                b0 = I2C_Read_Byte(TRUE);
-                b1 = I2C_Read_Byte(TRUE);
-                b2 = I2C_Read_Byte(TRUE);
-                b3 = I2C_Read_Byte(FALSE);
-            }
-        }
-        I2C_Stop();
-        __delay_cycles(400);
-        sda_post_r = (P2IN & 0x01) ? 1 : 0;
-        scl_post_r = (P3IN & 0x10) ? 1 : 0;
-
-        Serial_Puts(SERIAL_PORT_UCA1, "XIAO_30 PRE_SDA:");
-        Serial_Print_Hex_Byte(sda_pre);
-        Serial_Puts(SERIAL_PORT_UCA1, " R_ACK:");
-        Serial_Print_Hex_Byte(ack_r);
-        Serial_Puts(SERIAL_PORT_UCA1, " R_SDA:");
-        Serial_Print_Hex_Byte(sda_post_r);
-        Serial_Puts(SERIAL_PORT_UCA1, " R_SCL:");
-        Serial_Print_Hex_Byte(scl_post_r);
-        Serial_Puts(SERIAL_PORT_UCA1, " DATA:");
-        Serial_Print_Hex_Byte(b0);
-        Serial_Print_Hex_Byte(b1);
-        Serial_Print_Hex_Byte(b2);
-        Serial_Print_Hex_Byte(b3);
-        Serial_Puts(SERIAL_PORT_UCA1, "\r\n");
-    }
-    else if (cmd[1] == 'M' || cmd[1] == 'm')
-    {
-        // Multi-pair I2C pin scanner across candidate pairs
-        static const unsigned char sda_ports[] = {2, 3, 2, 3, 1, 1, 2, 3, 1, 1};
-        static const unsigned char sda_bits[]  = {0x01, 0x10, 0x01, 0x01, 0x02, 0x10, 0x04, 0x10, 0x02, 0x10};
-        static const unsigned char scl_ports[] = {3, 2, 3, 2, 1, 1, 3, 2, 3, 3};
-        static const unsigned char scl_bits[]  = {0x10, 0x01, 0x01, 0x04, 0x10, 0x02, 0x10, 0x04, 0x10, 0x10};
-        unsigned char idx;
-
-        for (idx = 0; idx < 10; idx++)
-        {
-            unsigned char sp = sda_ports[idx], sb = sda_bits[idx];
-            unsigned char cp = scl_ports[idx], cb = scl_bits[idx];
-            unsigned char sda_v, scl_v;
-            unsigned char addr, ack_cnt = 0, first_ack = 0;
-
-            if (sp == 1) { P1SEL0 &= ~sb; P1SEL1 &= ~sb; P1DIR &= ~sb; P1REN |= sb; P1OUT |= sb; }
-            if (sp == 2) { P2SEL0 &= ~sb; P2SEL1 &= ~sb; P2DIR &= ~sb; P2REN |= sb; P2OUT |= sb; }
-            if (sp == 3) { P3SEL0 &= ~sb; P3SEL1 &= ~sb; P3DIR &= ~sb; P3REN |= sb; P3OUT |= sb; }
-
-            if (cp == 1) { P1SEL0 &= ~cb; P1SEL1 &= ~cb; P1DIR &= ~cb; P1REN |= cb; P1OUT |= cb; }
-            if (cp == 2) { P2SEL0 &= ~cb; P2SEL1 &= ~cb; P2DIR &= ~cb; P2REN |= cb; P2OUT |= cb; }
-            if (cp == 3) { P3SEL0 &= ~cb; P3SEL1 &= ~cb; P3DIR &= ~cb; P3REN |= cb; P3OUT |= cb; }
-
-            __delay_cycles(800);
-            sda_v = (sp == 1) ? ((P1IN & sb) ? 1 : 0) : ((sp == 2) ? ((P2IN & sb) ? 1 : 0) : ((P3IN & sb) ? 1 : 0));
-            scl_v = (cp == 1) ? ((P1IN & cb) ? 1 : 0) : ((cp == 2) ? ((P2IN & cb) ? 1 : 0) : ((P3IN & cb) ? 1 : 0));
-
-            if (sda_v && scl_v)
-            {
-                for (addr = 0x28; addr <= 0x30; addr++)
-                {
-                    unsigned char byte_val = (unsigned char)(addr << 1);
-                    unsigned char bit_idx, ack_bit;
-                    if (addr == 0x30) byte_val |= 0x01;
-                    // START
-                    if (sp == 1) { P1DIR |= sb; P1OUT &= ~sb; } else if (sp == 2) { P2DIR |= sb; P2OUT &= ~sb; } else { P3DIR |= sb; P3OUT &= ~sb; }
-                    __delay_cycles(40);
-                    if (cp == 1) { P1DIR |= cb; P1OUT &= ~cb; } else if (cp == 2) { P2DIR |= cb; P2OUT &= ~cb; } else { P3DIR |= cb; P3OUT &= ~cb; }
-                    __delay_cycles(40);
-                    for (bit_idx = 0; bit_idx < 8; bit_idx++)
-                    {
-                        if (byte_val & 0x80)
-                        {
-                            if (sp == 1) { P1DIR &= ~sb; P1OUT |= sb; } else if (sp == 2) { P2DIR &= ~sb; P2OUT |= sb; } else { P3DIR &= ~sb; P3OUT |= sb; }
-                        }
-                        else
-                        {
-                            if (sp == 1) { P1DIR |= sb; P1OUT &= ~sb; } else if (sp == 2) { P2DIR |= sb; P2OUT &= ~sb; } else { P3DIR |= sb; P3OUT &= ~sb; }
-                        }
-                        byte_val <<= 1;
-                        __delay_cycles(40);
-                        if (cp == 1) { P1DIR &= ~cb; P1OUT |= cb; } else if (cp == 2) { P2DIR &= ~cb; P2OUT |= cb; } else { P3DIR &= ~cb; P3OUT |= cb; }
-                        __delay_cycles(60);
-                        if (cp == 1) { P1DIR |= cb; P1OUT &= ~cb; } else if (cp == 2) { P2DIR |= cb; P2OUT &= ~cb; } else { P3DIR |= cb; P3OUT &= ~cb; }
-                        __delay_cycles(40);
-                    }
-                    // Release SDA for ACK
-                    if (sp == 1) { P1DIR &= ~sb; P1OUT |= sb; } else if (sp == 2) { P2DIR &= ~sb; P2OUT |= sb; } else { P3DIR &= ~sb; P3OUT |= sb; }
-                    __delay_cycles(40);
-                    if (cp == 1) { P1DIR &= ~cb; P1OUT |= cb; } else if (cp == 2) { P2DIR &= ~cb; P2OUT |= cb; } else { P3DIR &= ~cb; P3OUT |= cb; }
-                    __delay_cycles(60);
-                    ack_bit = (sp == 1) ? ((P1IN & sb) ? 0 : 1) : ((sp == 2) ? ((P2IN & sb) ? 0 : 1) : ((P3IN & sb) ? 0 : 1));
-                    if (cp == 1) { P1DIR |= cb; P1OUT &= ~cb; } else if (cp == 2) { P2DIR |= cb; P2OUT &= ~cb; } else { P3DIR |= cb; P3OUT &= ~cb; }
-                    __delay_cycles(40);
-                    // STOP
-                    if (sp == 1) { P1DIR |= sb; P1OUT &= ~sb; } else if (sp == 2) { P2DIR |= sb; P2OUT &= ~sb; } else { P3DIR |= sb; P3OUT &= ~sb; }
-                    __delay_cycles(40);
-                    if (cp == 1) { P1DIR &= ~cb; P1OUT |= cb; } else if (cp == 2) { P2DIR &= ~cb; P2OUT |= cb; } else { P3DIR &= ~cb; P3OUT |= cb; }
-                    __delay_cycles(60);
-                    if (sp == 1) { P1DIR &= ~sb; P1OUT |= sb; } else if (sp == 2) { P2DIR &= ~sb; P2OUT |= sb; } else { P3DIR &= ~sb; P3OUT |= sb; }
-                    __delay_cycles(60);
-                    if (ack_bit)
-                    {
-                        if (ack_cnt == 0) first_ack = addr;
-                        ack_cnt++;
-                    }
-                }
-            }
-
-            Serial_Puts(SERIAL_PORT_UCA1, "P");
-            Serial_Print_Hex_Byte(idx);
-            Serial_Puts(SERIAL_PORT_UCA1, ":");
-            Serial_Print_Hex_Byte(sda_v);
-            Serial_Print_Hex_Byte(scl_v);
-            Serial_Puts(SERIAL_PORT_UCA1, "/");
-            Serial_Print_Hex_Byte(ack_cnt);
-            Serial_Puts(SERIAL_PORT_UCA1, ":");
-            Serial_Print_Hex_Byte(first_ack);
-            Serial_Puts(SERIAL_PORT_UCA1, " ");
-        }
-        Serial_Puts(SERIAL_PORT_UCA1, "\r\n");
-        // Restore normal Port 1 analog pins
-        Init_Port1();
-        Init_I2C_BitBang();
+        I2C_Bus_Recover();
+        Serial_Puts(SERIAL_PORT_UCA1, "I2C_RECOVER_DONE\r\n");
     }
     else if (cmd[1] == 'R' || cmd[1] == 'r')
     {
@@ -1274,9 +1131,29 @@ static void Process_UCA1_Command(const char *cmd)
     {
         Start_Shape_Square(SERIAL_PORT_UCA1);
     }
-    else if (cmd[1] == 'O' || cmd[1] == 'o')
+    else if (cmd[1] == 'O' || cmd[1] == 'o' || cmd[1] == 'H' || cmd[1] == 'h')
     {
-        Start_Shape_Circle(SERIAL_PORT_UCA1);
+        Start_Shape_Heart(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'B' || cmd[1] == 'b')
+    {
+        Start_Roomba(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'W' || cmd[1] == 'w')
+    {
+        Start_Crawl_Calibration(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'Y' || cmd[1] == 'y')
+    {
+        Start_Flow_Spin_Test(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'Z' || cmd[1] == 'z')
+    {
+        Start_Flow_Step_Test(SERIAL_PORT_UCA1);
+    }
+    else if (cmd[1] == 'N' || cmd[1] == 'n')
+    {
+        Step_Back_Next();
     }
     else if (cmd[1] == 'S' || cmd[1] == 's')
     {
@@ -1791,9 +1668,39 @@ void Run_Project_9(void)
             break;
 
         case IOT_STATE_READY:
+            // Periodic keep-alive ping to campus gateway/DNS every 20s (4000 ticks of 5ms)
+            if (iot_state_ticks >= 4000)
+            {
+                iot_state_ticks = 0;
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+PING=\"152.1.1.1\"\r\n");
+            }
+            break;
+
         default:
             break;
     }
+}
+
+//------------------------------------------------------------------------------
+// Function: IoT_Stream_Map_Vector
+// Description: Broadcasts real-time 10 Hz trajectory vectors over both TCP
+//              socket port 8181 and USB backchannel UART for 2D path plotting.
+//------------------------------------------------------------------------------
+void IoT_Stream_Map_Vector(unsigned int time_ds, int x_cm, int y_cm, int heading, unsigned char event)
+{
+    Serial_Broadcast("#MAP,T=");
+    Serial_Print_Hex_Word(time_ds);
+    Serial_Broadcast(",X=");
+    if (x_cm < 0) { Serial_Broadcast("-"); Serial_Print_Hex_Word((unsigned int)(-x_cm)); }
+    else { Serial_Broadcast("+"); Serial_Print_Hex_Word((unsigned int)x_cm); }
+    Serial_Broadcast(",Y=");
+    if (y_cm < 0) { Serial_Broadcast("-"); Serial_Print_Hex_Word((unsigned int)(-y_cm)); }
+    else { Serial_Broadcast("+"); Serial_Print_Hex_Word((unsigned int)y_cm); }
+    Serial_Broadcast(",H=");
+    Serial_Print_Hex_Word((unsigned int)heading);
+    Serial_Broadcast(",EV=");
+    Serial_Print_Hex_Byte(event);
+    Serial_Broadcast("\r\n");
 }
 
 //------------------------------------------------------------------------------

@@ -85,45 +85,67 @@ void switch_control(void)
                 Project_9_Handle_SW1();
                 break;
 
-            case TEST_MODE_HW_9:
-                Menus_Handle_SW1();
-                break;
-
-            case TEST_MODE_I2C_SCAN:
-                Start_Test_Mode_I2C_Scan();
+            case TEST_MODE_TOF_DIAG:
+                Start_Test_Mode_7_TOF();
                 break;
 
             case TEST_MODE_IMU_DIAG:
                 Start_Test_Mode_0_Diag();
                 break;
 
-            case TEST_MODE_TOF_DIAG:
-                Start_Test_Mode_7_TOF();
-                break;
-
             case TEST_MODE_FLOW_DIAG:
-                if (flow_sensor_present)
-                {
-                    Flow_Reset_Origin();
-                }
-                else
-                {
-                    Start_Test_Mode_8_Flow();
-                }
-                break;
-
-            case TEST_MODE_CAL:
                 if (Is_Calibration_Active())
                 {
                     Stop_Calibration();
                 }
                 else
                 {
-                    Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA1);
+                    Start_Flow_15cm_Shuttle(SERIAL_PORT_UCA1);
                 }
                 break;
 
-            case TEST_MODE_SHAPES:
+            case TEST_MODE_IR_CAL:
+                Advance_Calibration_Step();
+                break;
+
+            case TEST_MODE_MOTOR_SUITE:
+                if (Is_Calibration_Active())
+                {
+                    Stop_Calibration();
+                }
+                else
+                {
+                    Start_Motor_Suite(SERIAL_PORT_UCA1);
+                }
+                break;
+
+            case TEST_MODE_TURN_CAL:
+                if (Is_Calibration_Active())
+                {
+                    Stop_Calibration();
+                }
+                else
+                {
+                    Start_Adaptive_Turn_Cal(SERIAL_PORT_UCA1);
+                }
+                break;
+
+            case TEST_MODE_SLALOM:
+                if (Is_Calibration_Active())
+                {
+                    Stop_Calibration();
+                }
+                else
+                {
+                    Start_Slalom_Navigator(SERIAL_PORT_UCA1);
+                }
+                break;
+
+            case TEST_MODE_SYS_STATUS:
+                display_changed = TRUE;
+                break;
+
+            case TEST_MODE_ROOMBA_MAP:
             default:
                 if (Is_Calibration_Active())
                 {
@@ -131,7 +153,7 @@ void switch_control(void)
                 }
                 else
                 {
-                    Start_Shape_Square(SERIAL_PORT_UCA1);
+                    Start_Roomba_15s_Map(SERIAL_PORT_UCA1);
                 }
                 break;
         }
@@ -149,43 +171,32 @@ void switch_control(void)
                 Project_9_Handle_SW2();
                 break;
 
-            case TEST_MODE_HW_9:
-                Menus_Handle_SW2();
-                break;
-
-            case TEST_MODE_I2C_SCAN:
-                Start_Test_Mode_I2C_Scan();
+            case TEST_MODE_TOF_DIAG:
+                Start_Test_Mode_7_TOF();
                 break;
 
             case TEST_MODE_IMU_DIAG:
                 Start_Test_Mode_0_Diag();
                 break;
 
-            case TEST_MODE_TOF_DIAG:
-                Start_Test_Mode_7_TOF();
-                break;
-
             case TEST_MODE_FLOW_DIAG:
-                Start_Test_Mode_8_Flow();
-                break;
-
-            case TEST_MODE_CAL:
                 Stop_Calibration();
+                Flow_Reset_Origin();
                 break;
 
-            case TEST_MODE_SHAPES:
-                if (Is_Calibration_Active())
-                {
-                    Stop_Calibration();
-                }
-                else
-                {
-                    Start_Shape_Circle(SERIAL_PORT_UCA1);
-                }
+            case TEST_MODE_IR_CAL:
+                Init_Calibration();
                 break;
 
+            case TEST_MODE_MOTOR_SUITE:
+            case TEST_MODE_TURN_CAL:
+            case TEST_MODE_SLALOM:
+            case TEST_MODE_SYS_STATUS:
+            case TEST_MODE_ROOMBA_MAP:
             default:
                 Stop_Calibration();
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
                 break;
         }
         display_changed = TRUE;

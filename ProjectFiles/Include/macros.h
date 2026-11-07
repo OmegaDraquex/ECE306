@@ -264,9 +264,15 @@ STATIC_ASSERT(TB0CCR0_INTERVAL == 2500, tb0_tick_interval_is_5ms);
 #define PWM_ONE_OFFSET         (1)
 #define PWM_FULL               (1000)  // 100% duty cycle (Full DC rail voltage)
 
+// LCD Backlight PWM Dimming (Timer B3.1 on P6.0, 8 kHz PWM)
+// Conserves battery power by running backlight at quarter brightness (25%)
+#define LCD_BACKLITE_FULL      (PWM_PERIOD)       // 1000 counts (100% full brightness)
+#define LCD_BACKLITE_DIM       (250)              // 250 counts (25% quarter brightness)
+#define LCD_BACKLITE_OFF       (0)                // 0 counts (Backlight completely OFF)
+
 // Straight-Line Steering Trim (ONLY place PWM differs from 100% or OFF):
 // Calibrated from empirical multi-speed tests: Low R39, Med R49, High R53
-#define LEFT_STRAIGHT_TRIM     (0)
+#define LEFT_STRAIGHT_TRIM     (25)
 #define RIGHT_STRAIGHT_TRIM    (49)
 
 // Matched Full-Drive Duty Cycles for Left and Right Motors

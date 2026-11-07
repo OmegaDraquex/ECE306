@@ -166,5 +166,6 @@ void Project_9_Handle_SW1(void);
 void Project_9_Handle_SW2(void);
 void Project9_Process_Display(void);
 void IoT_Parse_And_Enqueue_Commands(const char *payload);
+void IoT_Stream_Map_Vector(unsigned int time_ds, int x_cm, int y_cm, int heading, unsigned char event);
 
 #endif /* SERIAL_H_ */

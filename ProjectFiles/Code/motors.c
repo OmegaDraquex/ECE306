@@ -106,13 +106,15 @@ void Update_Project7_Time_Math(void)
 //------------------------------------------------------------------------------
 void Init_Motors_PWM(void)
 {
-    P6SEL0 |= (R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
-    P6SEL1 &= ~(R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
-    P6DIR  |= (R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
+    P6SEL0 |= (LCD_BACKLITE | R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
+    P6SEL1 &= ~(LCD_BACKLITE | R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
+    P6DIR  |= (LCD_BACKLITE | R_FORWARD | R_REVERSE | L_FORWARD | L_REVERSE);
 
     TB3CCR0 = PWM_PERIOD - PWM_ONE_OFFSET;
 
-    TB3CCTL1 = OUTMOD_7;
+    TB3CCTL1 = OUTMOD_7; // LCD_BACKLITE_SPEED (TB3CCR1) - 8 kHz PWM dimming
+    TB3CCR1  = LCD_BACKLITE_DIM; // 25% duty cycle to conserve battery power
+
     TB3CCTL2 = OUTMOD_7; // LEFT_FORWARD_SPEED  (TB3CCR2)
     TB3CCTL3 = OUTMOD_7; // LEFT_REVERSE_SPEED  (TB3CCR3)
     TB3CCTL4 = OUTMOD_7; // RIGHT_FORWARD_SPEED (TB3CCR4)

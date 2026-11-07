@@ -83,17 +83,18 @@ All 3 sensors operate simultaneously on the single shared I2C bus:
 - **BNO055 9-DOF IMU:** Address `0x28` (Write `0x50`, Read `0x51`). Chip ID: `0xA0`. Operating Mode: `0x08` (NDOF).
   - *Trust Level:* **HIGH / RELIABLE**. Output angles ($0^\circ - 359^\circ$) and gyro yaw rates directly correlate to real-world physical orientation and heading changes.
 - **VL53L0X Time-of-Flight (ToF):** Address `0x29` (Write `0x52`, Read `0x53`). Model ID: `0xEE`.
-  - *Trust Level:* **EMPIRICALLY CHARTERED BEHAVIOR**:
-    - **Close-Obstacle Proximity:** When the front bumper is right in front of an obstacle (< 1-2 cm), the ToF outputs **`20-30mm`** (displayed on LCD as `0020m`..`0030m`). Any reading $\le 35\text{ mm}$ indicates an immediate obstacle directly ahead.
-    - **Open-Corridor Deepest Path:** When looking down an open room or corridor exceeding ~2.0 meters, the sensor returns `raw_dist >= 2000` / `8190mm` and status `VL53L0X_RANGE_OUT_OF_BOUNDS`, rendering **`OUT RANGE`** on the screen. **`OUT RANGE` is the signature of the clearest, deepest open path!**
-  - *Calibration Curve:* Mid-range values (50mm..1500mm) change dynamically with distance but scale non-linearly without empirical point fitting.
+  - *Trust Level:* **HIGH / LINEAR WITH SYSTEMATIC OFFSET**:
+    - **Physical Correction Offset:** Empirically verified across 4 distance steps ($14.6\text{ cm}$ to $56.2\text{ cm}$) against tape-measured ground truth. Shows a remarkably flat **`+6 mm` systematic offset** (`DEFAULT_TOF_OFFSET_MM = 6`), directly matching the physical standoff of the sensor board behind the leading front bumper edge:
+      $$d_{\text{true}} = d_{\text{raw\_tof}} + 6\text{ mm}$$
+    - **Close-Obstacle Proximity:** When the front bumper touches an obstacle, the ToF reads **`20-30 mm`** (bumper zero).
+    - **Open-Corridor Deepest Path:** When looking down an open room exceeding ~2.0 meters, the sensor returns `raw_dist >= 2000` / `8190 mm` and status `VL53L0X_RANGE_OUT_OF_BOUNDS`, rendering **`OUT RANGE`** on the screen (clearest open path signature).
 - **Seeed Studio XIAO SAMD21 (PMW3901 Optical Flow Bridge):** Address `0x30` (Write `0x60`, Read `0x61`).
   - *Firmware:* `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge/XIAO_PMW3901_I2C_Bridge.ino`.
-  - Implements both `Wire.onRequest(requestEvent)` (sends signed 16-bit little-endian `[dX_L, dX_H, dY_L, dY_H]`) and `Wire.onReceive(receiveEvent)` (flushes stray probe bytes).
-  - Pin 0 (`D0`) is driven LOW in software as a virtual ground for the PMW3901 board.
-  - Pin 4 (`D4`) = SDA $\rightarrow$ connected to MSP430 `P2.0`.
-  - Pin 5 (`D5`) = SCL $\rightarrow$ connected to MSP430 `P3.4`.
-  - *Trust Level:* **QUESTIONABLE / RAW INTEGRATION ONLY**. The optical flow sensor accumulates relative delta counts, but raw counts have **no calibrated relationship** to centimeters/inches on the current surface (carpet vs. tile vs. wood changes scale factor drastically). Height above ground also heavily shifts the optical magnification ratio.
+  - *Trust Level:* **CALIBRATED FOR LINEAR TRANSLATION**:
+    - Empirically discovered scale factor on low-pile carpet: **`800 counts/cm`** (`DEFAULT_FLOW_COUNTS_PER_CM = 800`, $80\text{ counts/mm}$, $R^2 = 0.9527$).
+    - Zeroed at bumper contact and accumulated over reverse steps:
+      $$\text{Distance (cm)} = \frac{|\Delta Y|}{800}$$
+    - Rotation: In-place pivots produce near-zero linear translation counts ($\Delta X \approx 0, \Delta Y \approx 0$). Optical flow is strictly used for linear odometry.
 
 > [!WARNING]
 > **CRITICAL SENSOR REALITY:**
@@ -120,8 +121,8 @@ All 3 sensors operate simultaneously on the single shared I2C bus:
 ### 3.2 12-Bit DAC Speed Regulation (SAC3 / LT1935 Rail)
 Motor supply voltage is inversely related to DAC counts:
 - `2725` (`DAC_INIT_VALUE` / `DAC_BRAKE_VALUE`): ~2.0V (minimum rail voltage, brake / low current arrest).
-- `2550` (`Vmin` nominal): ~2.8V - 3.2V (gentle static breakaway crawl).
-- `2400` (`DAC_CREEP_VALUE`): ~3.6V (slow approach and final deadband align).
+- `1950` (`DEFAULT_DAC_VMIN_LEFT`): ~4.65V (empirically measured Left wheel breakaway on carpet).
+- `1850` (`DEFAULT_DAC_VMIN_RIGHT`): ~4.85V (empirically measured Right wheel breakaway on carpet).
 - `1800` (`DAC_CRUISE_VALUE`): ~4.9V (nominal straight-line drive).
 - `1200` (`DAC_TARGET_6V`): ~6.2V (fast speed limit).
 
@@ -131,8 +132,16 @@ Use `Set_DAC_Target(val)` to dynamically change physical vehicle speed.
 - DC gearmotors have physical stiction and will stall below a specific rail voltage.
 - Discovering the exact DAC value where the motor breaks away from a dead stop is foundational.
 - We ramp DAC counts down from `2725` in steps of 25 (~0.05V) while monitoring the BNO055 Z-axis gyro yaw rate.
-- Breakaway is declared when $|\omega_z| \ge 2^\circ/\text{s}$.
-- The discovered $V_{min}$ is then used directly as the analog supply voltage for 360° panoramic clearance sweeps and precision angle turns.
+- Breakaway is declared when $|\omega_z| \ge 4^\circ/\text{s}$.
+- A 500ms settling pause (`CAL_STATE_VMIN_PAUSE`) between Left and Right wheel tests is mandatory so residual yaw deceleration does not falsely trip the Right wheel at 2725.
+- Empirically discovered and hardcoded factory defaults:
+  - `DEFAULT_DAC_VMIN_LEFT = 1950` (~4.65V)
+  - `DEFAULT_DAC_VMIN_RIGHT = 1850` (~4.85V)
+
+### 3.4 LCD Backlight PWM Dimming (P6.0 / Timer B3.1)
+- **Pin & Timer:** `P6.0` connects to DOGS104 LCD backlight, multiplexed with `TB3.1`.
+- **PWM Configuration:** Runs at 8 kHz (shared with Timer B3 motor carrier).
+- **Power Conservation:** Default duty cycle is set to **25%** (`TB3CCR1 = LCD_BACKLITE_DIM = 250`), reducing backlight current draw by 75% while maintaining clean readability.
 
 ---
 
@@ -211,11 +220,13 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
 | **Car drove forward into wall on `^C`** | Parser advanced 6 chars instead of 10 on `^1234C0000`, executing trailing `0000` as forward drive. | Fixed pointer advance (`p += 6 + IOT_CMD_PIN_LEN = 10`) and purged queue. |
 | **Speed governed by Timer B3 PWM** | `5000` / `16000` passed to `Spin_Clockwise`, violating Timer B3 `PWM_PERIOD = 1000`. | Strictly enforced: PWM is steering trim only (`1000 - trim`). Speed is 100% controlled by SAC3 DAC. |
 | **Instant calibration abort & split-second screen** | `CAL_STATE_TRIM_DONE` immediately resets `cal_state = CAL_STATE_IDLE` with 0 hold time; `TRIM_EVALUATE` treats initial `trim_heading_error == 0` as converged on iteration 1 if forward drive was skipped or aborted. | Require actual motion completed (`trim_iteration >= 1 && fwd_ticks_accum >= min`) before declaring convergence; hold `TRIM_DONE` screen for 3.0s before idling. |
+| **Square test did not turn on floor** | At DAC 2150 (~4.2V), differential scrubbing friction on carpet stalled both motors, timing out after 2.5s and proceeding forward. | Increased pivot voltage to DAC 1850 (~4.8V) with smooth deceleration to 2050 within 15 deg of target heading. |
 | **Pre-drive obstacle lock at brake DAC** | In `TRIM_INIT`, if ToF reads `< 80mm`, it jumped to `TRIM_PAUSE_REV` before setting DAC target, leaving rail at `DAC_BRAKE_VALUE` (2725). | Set DAC to cruise speed before evaluating drive, and do not trigger false aborts on uncalibrated ToF noise. |
 | **Mode 6 SW1 inactive** | `switch.c` switch-case lacked `TEST_MODE_CAL`, defaulting SW1 to optical flow reset instead of calibration start. | Explicitly added `case TEST_MODE_CAL` to route SW1 to `Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0)` and SW2 to `Stop_Calibration()`. |
 | **Sensors dead on Mode 6 idle** | Background I2C polling only ran in diagnostic screens; idle Mode 6 didn't poll BNO055 or VL53L0X. | Added active `BNO055_Read_Motion_Telemetry` and `VL53L0X_Read_Distance_mm` inside `Run_Test_Mode_Cal()`. |
 | **Calibration lost on power cycle** | Discovered trims lived only in volatile RAM `car_cal`. | Implemented non-volatile FRAM persistence (`#pragma PERSISTENT(fram_cal)`, `0xA55A` magic tag) in `calibration.c`. |
 | **Robot stalled after 1 forward/reverse trim** | `TRIM_EVALUATE` routed to `SCAN360_ALIGN` between iterations; DAC 2350 lacked pivot torque on carpet, and deadband check hung without timeout. | Between iterations, car is already at origin; replaced realignment with 500ms settling pause (`CAL_STATE_TRIM_SETTLE`), launching next forward leg directly. Added 3.0s hard timeout to `SCAN360_ALIGN`. |
+| **Right wheel Vmin false-tripped at 2725** | In `VMIN_HOLD_LEFT`, transition to `VMIN_RAMP_RIGHT` had 0 pause; residual yaw rate from left motor trip triggered right motor on tick 20 at brake DAC (2725). | Added 500ms settling pause (`CAL_STATE_VMIN_PAUSE`) to let yaw rate decay to 0 before starting right ramp. |
 | **Out-of-range corridor rejected during 360 scan** | Distance check `< 3500` rejected 8190mm, ignoring clearest open corridors. | Out-of-range (`raw_dist >= 2000` / `8190mm` / `VL53L0X_RANGE_OUT_OF_BOUNDS`) explicitly flagged as maximum clearance corridor; LCD displays `OUT RANGE`. |
 
 ---
@@ -224,26 +235,35 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
 
 ### 8.1 Current Status
 - **Firmware:** Cleanly building with TI `gmake` and tested.
-- **Thumbwheel Bands (8 Modes across ADC 0..1023, ~128 counts each):**
-  - Mode 0 (`0..127`): Project 9 ESP32 IoT Mode.
-  - Mode 1 (`128..255`): Homework 9 Menus.
-  - Mode 2 (`256..383`): I2C Bus & Pin Health Scanner.
-  - Mode 3 (`384..511`): BNO055 IMU Diagnostics.
-  - Mode 4 (`512..639`): VL53L0X ToF Rangefinder Diagnostics.
-  - Mode 5 (`640..767`): PMW3901 Optical Flow Diagnostics.
-  - Mode 6 (`768..895`): Master Autonomous Calibration (`TEST_MODE_CAL`).
-    - SW1: Start Master Calibration (`^1234C0000` / `^C`) -> Vmin discovery -> 360° clearance scan -> align -> straight trim back-and-forth (2.0s fwd / 2.0s rev = ~5 feet) -> FRAM save.
-    - SW2: Stop Calibration (`^1234S0000` / `^S`).
-  - Mode 7 (`896..1023`, fully clockwise): Closed-Loop Shapes (`TEST_MODE_SHAPES`).
-    - Screen: Line 1 `SHAPE TEST`, Line 2 `SW1:SQUARE`, Line 3 `SW2:CIRCLE`, Line 4 `I:Y T:Y FY`.
-    - SW1 / `^1234Q0000` / `^Q`: Autonomous Closed-Loop Square (4 legs of 1.5s drive + 90° precision pivots, tracked via 9-DOF IMU and PMW3901 Optical Flow).
-    - SW2 / `^1234O0000` / `^O`: Autonomous Continuous Circle (Continuous differential drive, integrated heading rotation until exactly 360°, tracked via Optical Flow).
-- **LCD Feedback During Calibration & Shapes:** `Cal_Process_Display()` renders live telemetry:
-  - Line 1: State name (`VMIN`, `SCAN 360`, `ALIGNING`, `TRIM FWD`, `TRIM REV`, `SQR DRIVE`, `CIRCLE RUN`, `SHAPE DONE`).
-  - Line 2: Live IMU heading `HDG: xxxxD` (or integrated rotation `ROT: xxxxD` during circle).
-  - Line 3: Best angle / drift / live Optical Flow X (`X: +xxxx`).
-  - Line 4: `OUT RANGE ` (during 360 scan when clearest corridor found) or live Optical Flow Y (`Y: +xxxx`) during shapes.
-- **Sensors & Speed Architecture:** BNO055, VL53L0X, and PMW3901 are active on shared bit-bang I2C bus (`P2.0`/`P3.4`). Timer B3 PWM is strictly 100% minus trim. Speed is strictly governed by SAC3 DAC motor rail voltage.
+- **Thumbwheel Bands (10 Modes across ADC 0..1023, ~102 counts each):**
+  - Mode 0 (`0..102`): Project 9 ESP32 IoT Mode (`TEST_MODE_PROJECT_9`). Automatic keep-alive ICMP ping to `152.1.1.1` every 20s, auto-reconnect on disconnect, TCP port 8181.
+  - Mode 1 (`103..204`): VL53L0X Time-of-Flight Live Diagnostics (`TEST_MODE_TOF_DIAG`).
+  - Mode 2 (`205..306`): BNO055 9-DOF IMU Live Diagnostics (`TEST_MODE_IMU_DIAG`).
+  - Mode 3 (`307..408`): PMW3901 Optical Flow & 15.0 cm Shuttle Demo (`TEST_MODE_FLOW_DIAG`).
+    - SW1: Runs 15.0 cm closed-loop shuttle (12,000 counts fwd -> 1.0s pause -> reverse debt repayment back to exact origin).
+  - Mode 4 (`409..510`): Multi-Stage IR Sensor Line Calibration (`TEST_MODE_IR_CAL`).
+    - SW1: Stage 1 Ambient -> Stage 2 Black -> Stage 3 White -> Live position tracking (Center/Left/Right/Gray).
+  - Mode 5 (`511..612`): 3-Speed Motor Trim Suite (`TEST_MODE_MOTOR_SUITE`).
+    - SW1: Vmin discovery -> 360° scan & clear corridor align -> fast 7cm/18cm trim -> medium 18cm trim -> slow 18cm trim -> commits all 3-speed trims to FRAM.
+    - SW2: Emergency Stop.
+  - Mode 6 (`613..714`): Floor-Adaptive 90°/180° Precision Turn Calibration (`TEST_MODE_TURN_CAL`).
+    - SW1: Alternating 90° pivots, self-tuning deceleration lead angle to adapt across hardwood, yoga mat, whiteboard, and tile.
+    - SW2: Emergency Stop.
+  - Mode 7 (`715..816`): Precision Slalom Multi-Sensor Navigator (`TEST_MODE_SLALOM`).
+    - SW1: Autonomous navigation with ToF obstacle detour, Optical Flow odometry, BNO055 heading lock, and IR boundary guards.
+    - SW2: Emergency Stop.
+  - Mode 8 (`817..918`): System Status & Power Hub (`TEST_MODE_SYS_STATUS`).
+    - Live battery voltage (`VBAT: x.xxV`), Wi-Fi IP address, and sensor health flags.
+  - Mode 9 (`919..1023`, fully clockwise): 15-Second Roomba & Real-Time 10 Hz Wi-Fi Vector Map (`TEST_MODE_ROOMBA_MAP`).
+    - SW1: 15-second vacuum behavior with 10 Hz telemetry streamed over TCP 8181 and backchannel UART (`#MAP,T=%d,X=%d,Y=%d,H=%d,EV=%d\r\n`). Visualizer in `roomba_map_visualizer.py`.
+    - SW2: Emergency Stop.
+- **Memory Footprint:** 27,854 bytes FRAM used (out of 32,640 bytes); 3,858 bytes free headroom; 1,635 bytes RAM used (out of 4,096 bytes).
+- **LCD Feedback During Operations:** `Cal_Process_Display()` renders live telemetry:
+  - Line 1: State name (`SHTL FWD`, `SUT VMIN L`, `ADAPT TURN`, `SLALOM`, `ROOMBA MAP`).
+  - Line 2: Live IMU heading `HDG: xxxxD`.
+  - Line 3: Live secondary telemetry (`ERR`, `DRF`, `X: +xxxx`, `BUMP: xxxx`).
+  - Line 4: Live tertiary telemetry (`DAC`, `Y: +xxxx`, `WIFI 10HZ`).
+- **Sensors & Speed Architecture:** BNO055, VL53L0X, and PMW3901 are active on shared bit-bang I2C bus (`P2.0`/`P3.4`). Timer B3 PWM is strictly 100% minus trim. Speed is strictly governed by SAC3 DAC motor rail voltage. LCD backlight runs on TB3.1 PWM at 25% duty cycle to conserve battery power.
 
 ### 8.2 Testing & Flashing Procedure
 1. **Build Firmware:**
@@ -269,9 +289,9 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
 Any incoming agent should look toward these targeted domains for architectural improvement:
 
 ### 9.1 Sensor Calibration & Trust Harmonization
-- **ToF Rangefinder Empirical Curve:** Currently, the VL53L0X millimeter value is uncalibrated. A 2-point physical calibration (e.g. at 10cm and 50cm using a tape measure) should be added to generate an integer linear scalar (`real_mm = (raw_mm * scale) + offset`).
-- **ToF Reflection & Outlier Filtering:** Optical reflections off glossy walls or dark floor mats generate false extremes (e.g. 0mm or 8190mm). Introduce an exponential moving average (EMA) or median filter of 3 samples across sweep angles.
-- **Optical Flow Surface Scaling:** The PMW3901 counts per centimeter depend heavily on the carpet pile and focal height. Implement an automated calibration routine where the robot drives forward a fixed heading for a known duration/kinematic distance and calculates `counts_per_cm = accum_y / physical_cm`.
+- **ToF Rangefinder Empirical Curve (SOLVED):** Verified flat $+6\text{ mm}$ systematic offset across $14.6\text{ cm} - 56.2\text{ cm}$. Embedded in firmware as `DEFAULT_TOF_OFFSET_MM = 6` with FRAM persistence.
+- **Optical Flow Surface Scaling (SOLVED):** Discovered `800 counts/cm` ($R^2 = 0.9527$) on low-pile carpet via 4-step ladder back-off. Embedded in firmware as `DEFAULT_FLOW_COUNTS_PER_CM = 800` with FRAM persistence.
+- **ToF Reflection & Outlier Filtering:** Optical reflections off glossy surfaces or deep voids produce out-of-range readings. Handled by explicit bounds checks (`raw_dist >= 2000` / `8190mm` indicates clear path).
 
 ### 9.2 Kinematic & Speed Profile Tuning
 - **Dynamic Vmin Storage in FRAM:** Currently, $V_{min}$ is discovered in RAM. Storing the left and right breakaway DAC counts into non-volatile FRAM (`#pragma PERSISTENT`) would allow instant breakaway starts without recalibrating every boot.

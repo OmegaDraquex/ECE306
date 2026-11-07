@@ -97,42 +97,45 @@ static void Format_Pin_State_Line(char *line_buf)
 //------------------------------------------------------------------------------
 unsigned char Get_Selected_Test_Mode(void)
 {
-    if (Menus_Is_Locked())
-    {
-        return TEST_MODE_HW_9;
-    }
-
     if (ADC_Thumb <= THUMB_MODE_0_MAX)
     {
         return TEST_MODE_PROJECT_9;
     }
     else if (ADC_Thumb <= THUMB_MODE_1_MAX)
     {
-        return TEST_MODE_HW_9;
+        return TEST_MODE_TOF_DIAG;
     }
     else if (ADC_Thumb <= THUMB_MODE_2_MAX)
     {
-        return TEST_MODE_I2C_SCAN;
+        return TEST_MODE_IMU_DIAG;
     }
     else if (ADC_Thumb <= THUMB_MODE_3_MAX)
     {
-        return TEST_MODE_IMU_DIAG;
+        return TEST_MODE_FLOW_DIAG;
     }
     else if (ADC_Thumb <= THUMB_MODE_4_MAX)
     {
-        return TEST_MODE_TOF_DIAG;
+        return TEST_MODE_IR_CAL;
     }
     else if (ADC_Thumb <= THUMB_MODE_5_MAX)
     {
-        return TEST_MODE_FLOW_DIAG;
+        return TEST_MODE_MOTOR_SUITE;
     }
     else if (ADC_Thumb <= THUMB_MODE_6_MAX)
     {
-        return TEST_MODE_CAL;
+        return TEST_MODE_TURN_CAL;
+    }
+    else if (ADC_Thumb <= THUMB_MODE_7_MAX)
+    {
+        return TEST_MODE_SLALOM;
+    }
+    else if (ADC_Thumb <= THUMB_MODE_8_MAX)
+    {
+        return TEST_MODE_SYS_STATUS;
     }
     else
     {
-        return TEST_MODE_SHAPES;
+        return TEST_MODE_ROOMBA_MAP;
     }
 }
 
@@ -155,50 +158,75 @@ void Start_Selected_Test_Mode(void)
             Project_9_Handle_SW1();
             break;
 
-        case TEST_MODE_HW_9:
-            Menus_Handle_SW1();
-            break;
-
-        case TEST_MODE_I2C_SCAN:
-            Start_Test_Mode_I2C_Scan();
+        case TEST_MODE_TOF_DIAG:
+            Start_Test_Mode_7_TOF();
             break;
 
         case TEST_MODE_IMU_DIAG:
             Start_Test_Mode_0_Diag();
             break;
 
-        case TEST_MODE_TOF_DIAG:
-            Start_Test_Mode_7_TOF();
-            break;
-
         case TEST_MODE_FLOW_DIAG:
+            if (Is_Calibration_Active())
+            {
+                Stop_Calibration();
+            }
+            else
+            {
+                Start_Flow_15cm_Shuttle(SERIAL_PORT_UCA1);
+            }
+            break;
+
+        case TEST_MODE_IR_CAL:
+            Advance_Calibration_Step();
+            break;
+
+        case TEST_MODE_MOTOR_SUITE:
+            if (Is_Calibration_Active())
+            {
+                Stop_Calibration();
+            }
+            else
+            {
+                Start_Motor_Suite(SERIAL_PORT_UCA1);
+            }
+            break;
+
+        case TEST_MODE_TURN_CAL:
+            if (Is_Calibration_Active())
+            {
+                Stop_Calibration();
+            }
+            else
+            {
+                Start_Adaptive_Turn_Cal(SERIAL_PORT_UCA1);
+            }
+            break;
+
+        case TEST_MODE_SLALOM:
+            if (Is_Calibration_Active())
+            {
+                Stop_Calibration();
+            }
+            else
+            {
+                Start_Slalom_Navigator(SERIAL_PORT_UCA1);
+            }
+            break;
+
+        case TEST_MODE_SYS_STATUS:
+            display_changed = TRUE;
+            break;
+
+        case TEST_MODE_ROOMBA_MAP:
         default:
-            Start_Test_Mode_8_Flow();
-            break;
-
-        case TEST_MODE_CAL:
-            // SW1 in CAL mode launches the full autonomous calibration sequence.
-            // If calibration is already running, SW1 is an emergency stop.
             if (Is_Calibration_Active())
             {
                 Stop_Calibration();
             }
             else
             {
-                Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA1);
-            }
-            break;
-
-        case TEST_MODE_SHAPES:
-            // SW1 in SHAPES mode launches the autonomous closed-loop Square.
-            // If already running, SW1 is an emergency stop.
-            if (Is_Calibration_Active())
-            {
-                Stop_Calibration();
-            }
-            else
-            {
-                Start_Shape_Square(SERIAL_PORT_UCA1);
+                Start_Roomba_15s_Map(SERIAL_PORT_UCA1);
             }
             break;
     }
@@ -225,13 +253,11 @@ void Run_Selected_Test_Mode(void)
         test_timer = 0;
         reprobe_timer = 0;
         mode_last_ticks = time_ticks_5ms;
-        if (mode != TEST_MODE_PROJECT_9 && mode != TEST_MODE_HW_9)
-        {
-            Ensure_LCD_4Line();
-        }
+        Ensure_LCD_4Line();
 
         // Initialize mode resources on switch
-        if (mode == TEST_MODE_CAL || mode == TEST_MODE_SHAPES)
+        if (mode == TEST_MODE_MOTOR_SUITE || mode == TEST_MODE_TURN_CAL ||
+            mode == TEST_MODE_SLALOM || mode == TEST_MODE_ROOMBA_MAP)
         {
             Start_Test_Mode_Cal();
         }
@@ -251,30 +277,32 @@ void Run_Selected_Test_Mode(void)
             Run_Project_9();
             break;
 
-        case TEST_MODE_HW_9:
-            Menus_Process();
-            break;
-
-        case TEST_MODE_I2C_SCAN:
-            Run_Test_Mode_I2C_Scan();
+        case TEST_MODE_TOF_DIAG:
+            Run_Test_Mode_7_TOF();
             break;
 
         case TEST_MODE_IMU_DIAG:
             Run_Test_Mode_0_Diag();
             break;
 
-        case TEST_MODE_TOF_DIAG:
-            Run_Test_Mode_7_TOF();
-            break;
-
         case TEST_MODE_FLOW_DIAG:
-        default:
             Run_Test_Mode_8_Flow();
             break;
 
-        case TEST_MODE_CAL:
-        case TEST_MODE_SHAPES:
+        case TEST_MODE_IR_CAL:
+            Start_ADC_Sequence();
+            break;
+
+        case TEST_MODE_MOTOR_SUITE:
+        case TEST_MODE_TURN_CAL:
+        case TEST_MODE_SLALOM:
+        case TEST_MODE_ROOMBA_MAP:
             Run_Test_Mode_Cal();
+            break;
+
+        case TEST_MODE_SYS_STATUS:
+        default:
+            Start_ADC_Sequence();
             break;
     }
 }
@@ -312,95 +340,6 @@ static unsigned char sensors_power_ready(void)
     {
         power_good_ticks = 0;
         return FALSE;
-    }
-}
-
-void Start_Test_Mode_I2C_Scan(void)
-{
-    All_Motors_Off();
-    Emitter_Off();
-    Ensure_LCD_4Line();
-
-    I2C_Bus_Recover();
-    Init_BNO055();
-    Init_VL53L0X();
-
-    I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
-
-    test_timer = DIAG_SCAN_POLL_TICKS;
-    mode_last_ticks = time_ticks_5ms;
-    display_changed = TRUE;
-}
-
-void Run_Test_Mode_I2C_Scan(void)
-{
-    unsigned int current_ticks = time_ticks_5ms;
-    unsigned int elapsed = current_ticks - mode_last_ticks;
-
-    if (elapsed == 0)
-    {
-        return;
-    }
-    mode_last_ticks = current_ticks;
-    test_timer += elapsed;
-
-    if (!sensors_power_ready())
-    {
-        I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
-        display_changed = TRUE;
-        return;
-    }
-
-    if (test_timer >= DIAG_SCAN_POLL_TICKS)
-    {
-        unsigned char count = 0;
-        test_timer = 0;
-
-        Init_I2C_BitBang();
-        I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
-
-        if (i2c_sda_pin_high && i2c_scl_pin_high)
-        {
-            if (I2C_Probe_Address(BNO055_I2C_ADDR_LO))
-            {
-                if (count < I2C_SCAN_MAX_FOUND) i2c_scan_addrs[count++] = BNO055_I2C_ADDR_LO;
-                if (!bno055_present) Init_BNO055();
-            }
-            else
-            {
-                bno055_present = FALSE;
-            }
-
-            if (I2C_Probe_Address(VL53L0X_I2C_ADDR))
-            {
-                if (count < I2C_SCAN_MAX_FOUND) i2c_scan_addrs[count++] = VL53L0X_I2C_ADDR;
-                if (!vl53l0x_present) Init_VL53L0X();
-            }
-            else
-            {
-                vl53l0x_present = FALSE;
-            }
-
-            if (I2C_Probe_Address(FLOW_BRIDGE_I2C_ADDR))
-            {
-                if (count < I2C_SCAN_MAX_FOUND) i2c_scan_addrs[count++] = FLOW_BRIDGE_I2C_ADDR;
-                flow_sensor_present = TRUE;
-            }
-            else
-            {
-                flow_sensor_present = FALSE;
-            }
-        }
-        else
-        {
-            bno055_present = FALSE;
-            vl53l0x_present = FALSE;
-            flow_sensor_present = FALSE;
-        }
-
-        i2c_scan_found_count = count;
-        I2C_Get_Pin_States(&i2c_sda_pin_high, &i2c_scl_pin_high);
-        display_changed = TRUE;
     }
 }
 
@@ -547,7 +486,7 @@ void Run_Test_Mode_8_Flow(void)
     unsigned int current_ticks = time_ticks_5ms;
     unsigned int elapsed = current_ticks - mode_last_ticks;
 
-    if (elapsed == 0)
+    if (elapsed == 0 || Is_Calibration_Active())
     {
         return;
     }
@@ -687,6 +626,7 @@ static const char * Cal_State_Label(Cal_State_t state)
         case CAL_STATE_VMIN_INIT:
         case CAL_STATE_VMIN_RAMP_LEFT:
         case CAL_STATE_VMIN_HOLD_LEFT:   return "VMIN L RMP";
+        case CAL_STATE_VMIN_PAUSE:       return "VMIN PAUSE";
         case CAL_STATE_VMIN_RAMP_RIGHT:
         case CAL_STATE_VMIN_HOLD_RIGHT:  return "VMIN R RMP";
         case CAL_STATE_VMIN_DONE:        return "VMIN DONE ";
@@ -709,13 +649,57 @@ static const char * Cal_State_Label(Cal_State_t state)
         case CAL_STATE_TOF_TEST_INIT:
         case CAL_STATE_TOF_TEST_APPROACH:return "TOF TEST  ";
         case CAL_STATE_TOF_TEST_DONE:    return "TOF DONE  ";
-        case CAL_STATE_SHAPE_SQUARE_LEG_INIT:
-        case CAL_STATE_SHAPE_SQUARE_LEG_RUN:  return "SQR DRIVE ";
-        case CAL_STATE_SHAPE_SQUARE_LEG_HALT: return "SQR PAUSE ";
-        case CAL_STATE_SHAPE_SQUARE_TURN_INIT:
-        case CAL_STATE_SHAPE_SQUARE_TURN_RUN: return "SQR TURN  ";
-        case CAL_STATE_SHAPE_CIRCLE_INIT:
-        case CAL_STATE_SHAPE_CIRCLE_RUN:      return "CIRCLE RUN";
+        case CAL_STATE_SHUTTLE_FWD_INIT:
+        case CAL_STATE_SHUTTLE_FWD_RUN:       return "SHTL FWD  ";
+        case CAL_STATE_SHUTTLE_PAUSE:         return "SHTL PAUSE";
+        case CAL_STATE_SHUTTLE_REV_INIT:
+        case CAL_STATE_SHUTTLE_REV_RUN:       return "SHTL REV  ";
+        case CAL_STATE_SHUTTLE_DONE:          return "SHTL DONE ";
+        case CAL_STATE_SUITE_INIT:
+        case CAL_STATE_SUITE_VMIN_L_RUN:
+        case CAL_STATE_SUITE_VMIN_L_HOLD:     return "SUT VMIN L";
+        case CAL_STATE_SUITE_VMIN_PAUSE:      return "SUT PAUSE ";
+        case CAL_STATE_SUITE_VMIN_R_RUN:
+        case CAL_STATE_SUITE_VMIN_R_HOLD:     return "SUT VMIN R";
+        case CAL_STATE_SUITE_SCAN_INIT:
+        case CAL_STATE_SUITE_SCAN_RUN:        return "SUT SCAN  ";
+        case CAL_STATE_SUITE_SCAN_ALIGN:      return "SUT ALIGN ";
+        case CAL_STATE_SUITE_FAST_7CM_INIT:
+        case CAL_STATE_SUITE_FAST_7CM_FWD:
+        case CAL_STATE_SUITE_FAST_7CM_PAUSE:
+        case CAL_STATE_SUITE_FAST_7CM_REV:
+        case CAL_STATE_SUITE_FAST_18CM_INIT:
+        case CAL_STATE_SUITE_FAST_18CM_FWD:
+        case CAL_STATE_SUITE_FAST_18CM_PAUSE:
+        case CAL_STATE_SUITE_FAST_18CM_REV:   return "FST TRIM  ";
+        case CAL_STATE_SUITE_MED_18CM_INIT:
+        case CAL_STATE_SUITE_MED_18CM_FWD:
+        case CAL_STATE_SUITE_MED_18CM_PAUSE:
+        case CAL_STATE_SUITE_MED_18CM_REV:    return "MED TRIM  ";
+        case CAL_STATE_SUITE_SLOW_18CM_INIT:
+        case CAL_STATE_SUITE_SLOW_18CM_FWD:
+        case CAL_STATE_SUITE_SLOW_18CM_PAUSE:
+        case CAL_STATE_SUITE_SLOW_18CM_REV:   return "SLW TRIM  ";
+        case CAL_STATE_SUITE_EVAL:           return "SUT EVAL  ";
+        case CAL_STATE_SUITE_DONE:           return "SUT DONE  ";
+        case CAL_STATE_ADAPT_TURN_INIT:
+        case CAL_STATE_ADAPT_TURN_RUN:       return "ADAPT TURN";
+        case CAL_STATE_ADAPT_TURN_PAUSE:     return "TRN PAUSE ";
+        case CAL_STATE_ADAPT_TURN_DONE:      return "TRN OK    ";
+        case CAL_STATE_SLALOM_INIT:
+        case CAL_STATE_SLALOM_DRIVE:         return "SLALOM RUN";
+        case CAL_STATE_SLALOM_AVOID_TURN:
+        case CAL_STATE_SLALOM_AVOID_FWD:
+        case CAL_STATE_SLALOM_AVOID_RETURN:  return "SLA AVOID ";
+        case CAL_STATE_SLALOM_LINE_REV:
+        case CAL_STATE_SLALOM_LINE_TURN:     return "SLA LINE  ";
+        case CAL_STATE_ROOMBA_MAP_INIT:
+        case CAL_STATE_ROOMBA_MAP_DRIVE:     return "MAP DRIVE ";
+        case CAL_STATE_ROOMBA_MAP_WALL_PAUSE:return "MAP BUMP  ";
+        case CAL_STATE_ROOMBA_MAP_REVERSE:   return "MAP REV   ";
+        case CAL_STATE_ROOMBA_MAP_TURN_INIT:
+        case CAL_STATE_ROOMBA_MAP_TURN_RUN:  return "MAP TURN  ";
+        case CAL_STATE_ROOMBA_MAP_DONE:      return "MAP DONE  ";
         case CAL_STATE_SHAPE_DONE:            return "SHAPE DONE";
         case CAL_STATE_MASTER_AUTO:      return "AUTO CAL  ";
         default:                         return "CAL IDLE  ";
@@ -744,11 +728,40 @@ static void Cal_Process_Display(void)
     Get_Cal_Display_Snapshot(&snap);
     Ensure_LCD_4Line();
 
+    if (state == CAL_STATE_STEP_BACK_PAUSE)
+    {
+        strcpy(display_line[LINE_1], "STEP 0/4  ");
+        display_line[LINE_1][5] = '0' + (char)snap.step_index;
+
+        display_line[LINE_2][0] = 'T';
+        display_line[LINE_2][1] = 'O';
+        display_line[LINE_2][2] = 'F';
+        display_line[LINE_2][3] = ':';
+        display_line[LINE_2][4] = ' ';
+        Format_4Digits_At(display_line[LINE_2], 5, snap.step_tof_mm);
+        display_line[LINE_2][9] = 'm';
+        display_line[LINE_2][10] = '\0';
+
+        display_line[LINE_3][0] = 'F';
+        display_line[LINE_3][1] = 'L';
+        display_line[LINE_3][2] = 'O';
+        display_line[LINE_3][3] = ':';
+        display_line[LINE_3][4] = (snap.step_flow_y >= 0) ? '+' : '-';
+        Format_4Digits_At(display_line[LINE_3], 5, (unsigned int)(snap.step_flow_y >= 0 ? snap.step_flow_y : -snap.step_flow_y));
+        display_line[LINE_3][9] = ' ';
+        display_line[LINE_3][10] = '\0';
+
+        strcpy(display_line[LINE_4], "SW1: NEXT ");
+        display_changed = TRUE;
+        return;
+    }
+
     // ---- Line 1: Phase label ------------------------------------------------
     strcpy(display_line[LINE_1], Cal_State_Label(state));
 
-    // ---- Line 2: Current IMU heading or Circle Rotation --------------------
-    if (state == CAL_STATE_SHAPE_CIRCLE_INIT || state == CAL_STATE_SHAPE_CIRCLE_RUN)
+    // ---- Line 2: Current IMU heading or Arc Rotation -----------------------
+    if (state == CAL_STATE_SHAPE_HEART_ARC1_INIT || state == CAL_STATE_SHAPE_HEART_ARC1_RUN ||
+        state == CAL_STATE_SHAPE_HEART_ARC2_INIT || state == CAL_STATE_SHAPE_HEART_ARC2_RUN)
     {
         display_line[LINE_2][0] = 'R';
         display_line[LINE_2][1] = 'O';
@@ -782,6 +795,7 @@ static void Cal_Process_Display(void)
         case CAL_STATE_VMIN_INIT:
         case CAL_STATE_VMIN_RAMP_LEFT:
         case CAL_STATE_VMIN_HOLD_LEFT:
+        case CAL_STATE_VMIN_PAUSE:
         case CAL_STATE_VMIN_RAMP_RIGHT:
         case CAL_STATE_VMIN_HOLD_RIGHT:
         case CAL_STATE_VMIN_DONE:
@@ -852,8 +866,16 @@ static void Cal_Process_Display(void)
         case CAL_STATE_SHAPE_SQUARE_LEG_HALT:
         case CAL_STATE_SHAPE_SQUARE_TURN_INIT:
         case CAL_STATE_SHAPE_SQUARE_TURN_RUN:
-        case CAL_STATE_SHAPE_CIRCLE_INIT:
-        case CAL_STATE_SHAPE_CIRCLE_RUN:
+        case CAL_STATE_SHAPE_HEART_LEG1_INIT:
+        case CAL_STATE_SHAPE_HEART_LEG1_RUN:
+        case CAL_STATE_SHAPE_HEART_ARC1_INIT:
+        case CAL_STATE_SHAPE_HEART_ARC1_RUN:
+        case CAL_STATE_SHAPE_HEART_CLEFT_INIT:
+        case CAL_STATE_SHAPE_HEART_CLEFT_RUN:
+        case CAL_STATE_SHAPE_HEART_ARC2_INIT:
+        case CAL_STATE_SHAPE_HEART_ARC2_RUN:
+        case CAL_STATE_SHAPE_HEART_LEG2_INIT:
+        case CAL_STATE_SHAPE_HEART_LEG2_RUN:
         case CAL_STATE_SHAPE_DONE:
             display_line[LINE_3][0] = 'X';
             display_line[LINE_3][1] = ':';
@@ -861,6 +883,22 @@ static void Cal_Process_Display(void)
             Format_4Digits_At(display_line[LINE_3], 3, (unsigned int)(flow_accum_x >= 0 ? flow_accum_x : -flow_accum_x));
             display_line[LINE_3][7] = ' ';
             display_line[LINE_3][8] = ' ';
+            display_line[LINE_3][9] = ' ';
+            display_line[LINE_3][10] = '\0';
+            break;
+
+        case CAL_STATE_ROOMBA_INIT:
+        case CAL_STATE_ROOMBA_DRIVE:
+        case CAL_STATE_ROOMBA_WALL_PAUSE:
+        case CAL_STATE_ROOMBA_REVERSE:
+        case CAL_STATE_ROOMBA_TURN_INIT:
+        case CAL_STATE_ROOMBA_TURN_RUN:
+            display_line[LINE_3][0] = 'B';
+            display_line[LINE_3][1] = 'U';
+            display_line[LINE_3][2] = 'M';
+            display_line[LINE_3][3] = 'P';
+            display_line[LINE_3][4] = ':';
+            Format_4Digits_At(display_line[LINE_3], 5, snap.roomba_bump_count);
             display_line[LINE_3][9] = ' ';
             display_line[LINE_3][10] = '\0';
             break;
@@ -908,6 +946,17 @@ static void Cal_Process_Display(void)
             display_line[LINE_4][10] = '\0';
         }
     }
+    else if (state >= CAL_STATE_ROOMBA_INIT && state <= CAL_STATE_ROOMBA_TURN_RUN)
+    {
+        display_line[LINE_4][0] = 'D';
+        display_line[LINE_4][1] = 'A';
+        display_line[LINE_4][2] = 'C';
+        display_line[LINE_4][3] = ':';
+        Format_4Digits_At(display_line[LINE_4], 4, snap.roomba_current_dac);
+        display_line[LINE_4][8] = ' ';
+        display_line[LINE_4][9] = ' ';
+        display_line[LINE_4][10] = '\0';
+    }
     else if (state >= CAL_STATE_SHAPE_SQUARE_LEG_INIT && state <= CAL_STATE_SHAPE_DONE)
     {
         display_line[LINE_4][0] = 'Y';
@@ -937,7 +986,6 @@ void Test_Modes_Process_Display(void)
 {
     unsigned char mode = Get_Selected_Test_Mode();
     int yaw_rate;
-    unsigned char i;
 
     // Calibration active: override all display content with live cal telemetry
     if (Is_Calibration_Active())
@@ -952,35 +1000,6 @@ void Test_Modes_Process_Display(void)
             Project9_Process_Display();
             display_changed = TRUE;
             return;
-
-        case TEST_MODE_HW_9:
-            Menus_Process();
-            return;
-
-        case TEST_MODE_I2C_SCAN:
-            Ensure_LCD_4Line();
-            strcpy(display_line[LINE_1], "I2C SCAN  ");
-            Format_Pin_State_Line(display_line[LINE_2]);
-
-            if (i2c_scan_found_count == 0)
-            {
-                strcpy(display_line[LINE_3], "NONE FOUND");
-            }
-            else
-            {
-                strcpy(display_line[LINE_3], "          ");
-                for (i = 0; (i < i2c_scan_found_count) && (i < I2C_SCAN_MAX_FOUND); i++)
-                {
-                    Format_Hex_Byte(&display_line[LINE_3][i * 3], i2c_scan_addrs[i]);
-                }
-            }
-
-            // Line 4: Live summary of IMU (I), ToF (T), Flow (F)
-            strcpy(display_line[LINE_4], "I:N T:N FN");
-            display_line[LINE_4][2] = bno055_present ? 'Y' : 'N';
-            display_line[LINE_4][6] = vl53l0x_present ? 'Y' : 'N';
-            display_line[LINE_4][9] = flow_sensor_present ? 'Y' : 'N';
-            break;
 
         case TEST_MODE_IMU_DIAG:
             Ensure_LCD_4Line();
@@ -1070,7 +1089,6 @@ void Test_Modes_Process_Display(void)
             break;
 
         case TEST_MODE_FLOW_DIAG:
-        default:
             Ensure_LCD_4Line();
             strcpy(display_line[LINE_1], "FLOW TRACK");
             if (!flow_sensor_present)
@@ -1117,57 +1135,125 @@ void Test_Modes_Process_Display(void)
                 }
                 else
                 {
-                    strcpy(display_line[LINE_4], "SW1: ZERO ");
+                    strcpy(display_line[LINE_4], "SW1: 15cm  ");
                 }
             }
             break;
 
-        case TEST_MODE_CAL:
-            // Idle ready screen. When calibration is active, Cal_Process_Display()
-            // above has already returned — this branch is only reached when idle.
+        case TEST_MODE_IR_CAL:
             Ensure_LCD_4Line();
-            strcpy(display_line[LINE_1], "CAL MODE  ");
-            // Line 2: show saved trim if present, otherwise SW1:START
-            if (car_cal.pwm_trim_left > 0 || car_cal.pwm_trim_right > 0)
+            switch (cal_step)
             {
-                strcpy(display_line[LINE_2], "L0000R0000");
-                Format_4Digits_At(display_line[LINE_2], 1, car_cal.pwm_trim_left);
-                Format_4Digits_At(display_line[LINE_2], 6, car_cal.pwm_trim_right);
-                display_line[LINE_2][10] = '\0';
+                case CAL_STEP_AMBIENT:
+                    strcpy(display_line[LINE_1], "IR AMBIENT");
+                    strcpy(display_line[LINE_2], "SW1: BLACK");
+                    break;
+                case CAL_STEP_BLACK:
+                    strcpy(display_line[LINE_1], "IR BLACK  ");
+                    strcpy(display_line[LINE_2], "SW1: WHITE");
+                    break;
+                case CAL_STEP_WHITE:
+                    strcpy(display_line[LINE_1], "IR WHITE  ");
+                    strcpy(display_line[LINE_2], "SW1: DONE ");
+                    break;
+                case CAL_STEP_SUMMARY:
+                    strcpy(display_line[LINE_1], "IR TRACK  ");
+                    {
+                        unsigned char pos = Evaluate_Line_Position();
+                        if (pos == LINE_CENTER) strcpy(display_line[LINE_2], "POS: CENTER");
+                        else if (pos == LINE_LEFT) strcpy(display_line[LINE_2], "POS: LEFT  ");
+                        else if (pos == LINE_RIGHT) strcpy(display_line[LINE_2], "POS: RIGHT ");
+                        else if (pos == LINE_GRAY_LEFT || pos == LINE_GRAY_RIGHT) strcpy(display_line[LINE_2], "POS: GRAY  ");
+                        else strcpy(display_line[LINE_2], "POS: NONE  ");
+                    }
+                    break;
+                case CAL_STEP_LIVE:
+                default:
+                    strcpy(display_line[LINE_1], "IR CALIB  ");
+                    strcpy(display_line[LINE_2], "SW1: START");
+                    break;
             }
-            else if (bno055_present)
-            {
-                strcpy(display_line[LINE_2], "SW1:START ");
-            }
-            else
-            {
-                strcpy(display_line[LINE_2], "NO IMU!   ");
-            }
-            // Line 3: sensor readiness summary
-            strcpy(display_line[LINE_3], "I:N T:N FN");
-            display_line[LINE_3][2] = bno055_present      ? 'Y' : 'N';
-            display_line[LINE_3][6] = vl53l0x_present     ? 'Y' : 'N';
-            display_line[LINE_3][9] = flow_sensor_present ? 'Y' : 'N';
-            // Line 4: live ToF reading so user can check clearance before firing
-            display_line[LINE_4][0] = 'T';
-            display_line[LINE_4][1] = 'O';
-            display_line[LINE_4][2] = 'F';
-            display_line[LINE_4][3] = ':';
-            display_line[LINE_4][4] = ' ';
-            Format_4Digits_At(display_line[LINE_4], 5, vl53l0x_last_distance_mm);
-            display_line[LINE_4][9] = 'm';
+            display_line[LINE_3][0] = 'L';
+            display_line[LINE_3][1] = ':';
+            display_line[LINE_3][2] = ' ';
+            Format_4Digits_At(display_line[LINE_3], 3, ADC_Left_Det);
+            display_line[LINE_3][7] = ' ';
+            display_line[LINE_3][8] = ' ';
+            display_line[LINE_3][9] = ' ';
+            display_line[LINE_3][10] = '\0';
+
+            display_line[LINE_4][0] = 'R';
+            display_line[LINE_4][1] = ':';
+            display_line[LINE_4][2] = ' ';
+            Format_4Digits_At(display_line[LINE_4], 3, ADC_Right_Det);
+            display_line[LINE_4][7] = ' ';
+            display_line[LINE_4][8] = ' ';
+            display_line[LINE_4][9] = ' ';
             display_line[LINE_4][10] = '\0';
             break;
 
-        case TEST_MODE_SHAPES:
+        case TEST_MODE_MOTOR_SUITE:
             Ensure_LCD_4Line();
-            strcpy(display_line[LINE_1], "SHAPE TEST");
-            strcpy(display_line[LINE_2], "SW1:SQUARE");
-            strcpy(display_line[LINE_3], "SW2:CIRCLE");
+            strcpy(display_line[LINE_1], "MTR SUITE ");
+            strcpy(display_line[LINE_2], "SW1: START");
+            strcpy(display_line[LINE_3], "SW2: STOP ");
+            strcpy(display_line[LINE_4], "3-SPD TRIM");
+            break;
+
+        case TEST_MODE_TURN_CAL:
+            Ensure_LCD_4Line();
+            strcpy(display_line[LINE_1], "TURN CALIB");
+            strcpy(display_line[LINE_2], "SW1: START");
+            strcpy(display_line[LINE_3], "SW2: STOP ");
+            strcpy(display_line[LINE_4], "90/180 DEG");
+            break;
+
+        case TEST_MODE_SLALOM:
+            Ensure_LCD_4Line();
+            strcpy(display_line[LINE_1], "SLALOM NAV");
+            strcpy(display_line[LINE_2], "SW1: START");
+            strcpy(display_line[LINE_3], "SW2: STOP ");
+            strcpy(display_line[LINE_4], "AUTO FUSIO");
+            break;
+
+        case TEST_MODE_SYS_STATUS:
+            Ensure_LCD_4Line();
+            strcpy(display_line[LINE_1], "SYS STATUS");
+            {
+                unsigned int v = Get_Battery_Voltage_Atomic();
+                display_line[LINE_2][0] = 'V';
+                display_line[LINE_2][1] = 'B';
+                display_line[LINE_2][2] = 'A';
+                display_line[LINE_2][3] = 'T';
+                display_line[LINE_2][4] = ':';
+                display_line[LINE_2][5] = '0' + (char)(v / 100);
+                display_line[LINE_2][6] = '.';
+                display_line[LINE_2][7] = '0' + (char)((v / 10) % 10);
+                display_line[LINE_2][8] = '0' + (char)(v % 10);
+                display_line[LINE_2][9] = 'V';
+                display_line[LINE_2][10] = '\0';
+            }
+            if (P3IN & IOT_LINK_CPU)
+            {
+                strcpy(display_line[LINE_3], iot_ip_line2);
+            }
+            else
+            {
+                strcpy(display_line[LINE_3], "WIFI: DISC");
+            }
             strcpy(display_line[LINE_4], "I:N T:N FN");
             display_line[LINE_4][2] = bno055_present      ? 'Y' : 'N';
             display_line[LINE_4][6] = vl53l0x_present     ? 'Y' : 'N';
             display_line[LINE_4][9] = flow_sensor_present ? 'Y' : 'N';
+            break;
+
+        case TEST_MODE_ROOMBA_MAP:
+        default:
+            Ensure_LCD_4Line();
+            strcpy(display_line[LINE_1], "ROOMBA MAP");
+            strcpy(display_line[LINE_2], "SW1: 15s  ");
+            strcpy(display_line[LINE_3], "SW2: STOP ");
+            strcpy(display_line[LINE_4], "WIFI 10HZ ");
             break;
     }
     display_changed = TRUE;
