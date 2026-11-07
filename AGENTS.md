@@ -132,8 +132,9 @@ Use `Set_DAC_Target(val)` to dynamically change physical vehicle speed.
 - DC gearmotors have physical stiction and will stall below a specific rail voltage.
 - Discovering the exact DAC value where the motor breaks away from a dead stop is foundational.
 - We ramp DAC counts down from `2725` in steps of 25 (~0.05V) while monitoring the BNO055 Z-axis gyro yaw rate.
+- **Noise Rejection & Voltage Plausibility:** Ramping DAC counts down from 2725 can be falsely tripped at 2725 by resting gyro jitter (±1°/s to ±2°/s). Firmware must enforce a plausibility guard (`current_dac <= 2400`, ~3.2V) and require $|\omega_z| \ge 4^\circ/\text{s}$ sustained across $\ge 2$ consecutive samples before declaring breakaway.
+- **Inter-Wheel Momentum Settling:** A mandatory 500 ms stationary pause (`CAL_STATE_VMIN_PAUSE`) must separate the Left and Right wheel tests so residual angular deceleration does not trip the second wheel prematurely.
 - Breakaway is declared when $|\omega_z| \ge 4^\circ/\text{s}$.
-- A 500ms settling pause (`CAL_STATE_VMIN_PAUSE`) between Left and Right wheel tests is mandatory so residual yaw deceleration does not falsely trip the Right wheel at 2725.
 - Empirically discovered and hardcoded factory defaults:
   - `DEFAULT_DAC_VMIN_LEFT = 1950` (~4.65V)
   - `DEFAULT_DAC_VMIN_RIGHT = 1850` (~4.85V)
@@ -227,6 +228,9 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
 | **Calibration lost on power cycle** | Discovered trims lived only in volatile RAM `car_cal`. | Implemented non-volatile FRAM persistence (`#pragma PERSISTENT(fram_cal)`, `0xA55A` magic tag) in `calibration.c`. |
 | **Robot stalled after 1 forward/reverse trim** | `TRIM_EVALUATE` routed to `SCAN360_ALIGN` between iterations; DAC 2350 lacked pivot torque on carpet, and deadband check hung without timeout. | Between iterations, car is already at origin; replaced realignment with 500ms settling pause (`CAL_STATE_TRIM_SETTLE`), launching next forward leg directly. Added 3.0s hard timeout to `SCAN360_ALIGN`. |
 | **Right wheel Vmin false-tripped at 2725** | In `VMIN_HOLD_LEFT`, transition to `VMIN_RAMP_RIGHT` had 0 pause; residual yaw rate from left motor trip triggered right motor on tick 20 at brake DAC (2725). | Added 500ms settling pause (`CAL_STATE_VMIN_PAUSE`) to let yaw rate decay to 0 before starting right ramp. |
+| **Vmin false-tripped at 2725 on tick 0** | Resting IMU gyro yaw noise ($\pm 1\text{–}2^\circ/\text{s}$) exceeded raw $\ge 2^\circ/\text{s}$ threshold before DAC ramped down. | Gated detection by `current_dac <= 2400`, required $|\omega_z| \ge 4^\circ/\text{s}$ for 2 consecutive samples, and added 500 ms settling pause between wheels. |
+| **Reverse trim terminated on tick 0** | Forward drive accumulated positive counts (`+5600`); reverse checked `flow_accum_y >= 0`, which was immediately true on tick 0. | Reset flow origin (`Flow_Reset_Origin()`) during the intermediate pause; drive reverse until `abs(flow_accum_y) >= target_counts \|\| cal_sub_timer >= fwd_ticks_actual`. |
+| **Turn calibration looped indefinitely** | Required 3 consecutive turns $\le 1^\circ$ with no total iteration limit; fixed crawl DAC (1850) stalled on high-friction floors. | Added hard cap of 6 turns maximum (with early exit if 2 consecutive turns settle within $\le 2^\circ$) and derived crawl DAC dynamically from discovered $V_{min}$ (`Vmin - 100`, clamped between 1600 and 2000). |
 | **Out-of-range corridor rejected during 360 scan** | Distance check `< 3500` rejected 8190mm, ignoring clearest open corridors. | Out-of-range (`raw_dist >= 2000` / `8190mm` / `VL53L0X_RANGE_OUT_OF_BOUNDS`) explicitly flagged as maximum clearance corridor; LCD displays `OUT RANGE`. |
 
 ---
@@ -257,7 +261,7 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
   - Mode 9 (`919..1023`, fully clockwise): 15-Second Roomba & Real-Time 10 Hz Wi-Fi Vector Map (`TEST_MODE_ROOMBA_MAP`).
     - SW1: 15-second vacuum behavior with 10 Hz telemetry streamed over TCP 8181 and backchannel UART (`#MAP,T=%d,X=%d,Y=%d,H=%d,EV=%d\r\n`). Visualizer in `roomba_map_visualizer.py`.
     - SW2: Emergency Stop.
-- **Memory Footprint:** 27,854 bytes FRAM used (out of 32,640 bytes); 3,858 bytes free headroom; 1,635 bytes RAM used (out of 4,096 bytes).
+- **Memory Footprint:** 29,262 bytes FRAM used (out of 32,640 bytes); 3,378 bytes free headroom; 1,637 bytes RAM used (out of 4,096 bytes).
 - **LCD Feedback During Operations:** `Cal_Process_Display()` renders live telemetry:
   - Line 1: State name (`SHTL FWD`, `SUT VMIN L`, `ADAPT TURN`, `SLALOM`, `ROOMBA MAP`).
   - Line 2: Live IMU heading `HDG: xxxxD`.

@@ -26,6 +26,7 @@ description: Authoritative firmware conventions, target hardware constraints, co
 * **FRAM (Ferroelectric RAM - 32 KB, `0x8000 - 0xFFFF`):**
   - Used for program executable code (`.text`), interrupt vector table (`.intvecs`), and constant lookup assets (`.const`).
   - All lookup tables, read-only configuration structs, and string literals must use `const` storage class to remain in FRAM rather than copying into scarce SRAM.
+  - **Headroom & Footprint Governance:** Total addressable user FRAM is 32,640 bytes (`0x7F80`). Program binary (`.text` + `.const` + `.cinit`) must maintain at least **2,048 bytes (2 KB)** of unallocated headroom. Track per-module memory footprint from the compiler linker map (`ProjectFiles.map`) under `MODULE SUMMARY`. When FRAM usage exceeds 90% (29,376 bytes), apply string deduplication, prune verbose UART diagnostic literals, or enable `--opt_for_space` (`-ms`).
 * **SRAM (Static RAM - 4 KB, `0x2000 - 0x2FFF`):**
   - **Static Allocation:** `.data` and `.bss` must remain $< 500\text{ bytes}$ (currently $\approx 330\text{ bytes}$).
   - **Dedicated Execution Stack:** Configured to 512 bytes (`--stack_size=512`) located at the top of SRAM (`0x2E00 - 0x3000`).
@@ -133,6 +134,18 @@ description: Authoritative firmware conventions, target hardware constraints, co
   - **9,600 Baud:** `UCAxBRW = 52`, `UCAxMCTLW = 0x4911`.
 * **Dynamic Reconfiguration Protocol:** Assert `UCSWRST`, load `BRW` and `MCTLW`, clear `UCSWRST`, and re-enable `UCRXIE`. Never reset the microcontroller to alter communication parameters.
 
+### 4.5 Relative Odometry Boundaries & Direction Inversion
+* When using optical flow odometry (`flow_accum_y`) or pulse counters for closed-loop motion segments, **always zero the relative origin (`Flow_Reset_Origin()`) during the intermediate pause/settle state** before reversing direction.
+* Testing un-zeroed accumulators with signed inequality checks (e.g. `flow_accum_y >= 0`) causes immediate premature termination on tick 0 due to positive residual counts accumulated during the forward stroke.
+* Always compare relative absolute displacement:
+  ```c
+  long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
+  if (abs_fy >= target_counts || cal_sub_timer >= fwd_ticks_actual)
+  {
+      // Segment complete
+  }
+  ```
+
 ---
 
 ## 5. Architectural Anti-Patterns to Avoid
@@ -147,3 +160,6 @@ description: Authoritative firmware conventions, target hardware constraints, co
 | **Indiscriminate Watchdog Kicking** | Masking infinite hangs by clearing watchdog inside ISRs or loops. | Service watchdog only at the top of the validated cooperative foreground loop. |
 | **Assuming `int` is 32-bit** | Code fails on MSP430 target where `sizeof(int) == 2`. | Use `int16_t` / `uint16_t` / `uint32_t` or explicit typedef assertions. |
 | **Non-power-of-two ring buffer size** | Forces compiler to emit expensive modulo software division on every enqueue/dequeue. | Allocate ring buffers strictly as powers of two ($2^k$) with bitmask `& (N - 1)`. |
+| **Unguarded Vmin Gyro Breakaway** | Resting gyro noise trips breakaway at 0V/brake DAC before motor moves. | Require `DAC <= 2400`, $|\omega_z| \ge 4^\circ/\text{s}$ for $\ge 2$ samples, and 500 ms settling between wheels. |
+| **Unbounded Closed-Loop Turn Tuning** | High-friction floors or strict deadbands cause infinite back-and-forth cycling. | Hard-cap iteration count ($\le 6$ turns), dynamically calculate crawl voltage from $V_{min}$, and clamp lead angles ($8^\circ\text{–}30^\circ$). |
+| **Reversing Without Zeroing Odometry** | Previous forward counts satisfy reverse exit conditions instantly on tick 0. | Reset origin in settling pause; evaluate absolute relative counts against target. |
