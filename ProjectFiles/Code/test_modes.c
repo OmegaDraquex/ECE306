@@ -1135,7 +1135,7 @@ void Test_Modes_Process_Display(void)
                 }
                 else
                 {
-                    strcpy(display_line[LINE_4], "SW1: 15cm  ");
+                    strcpy(display_line[LINE_4], "SW1: 15cm ");
                 }
             }
             break;

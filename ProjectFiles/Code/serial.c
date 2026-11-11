@@ -82,6 +82,12 @@ static char uca1_cmd_buf[IOT_LINE_BUF_SIZE];
 static unsigned char uca1_cmd_len        = 0;
 static volatile unsigned char uca1_caret_mode = FALSE;
 static char iot_active_dir               = 'S';
+static unsigned int iot_active_raw_val   = 0;
+static unsigned char iot_imu_turn_active = FALSE;
+static int iot_turn_target_deg           = 0;
+static int iot_turn_rotated_deg          = 0;
+static int iot_last_heading_deg          = 0;
+static int iot_lock_heading_deg          = 0;
 
 // External display & timer variables
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
@@ -699,8 +705,11 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                 if (dir == 'S' || dir == 's')
                 {
                     // Immediate emergency stop command
+                    Stop_Calibration();
                     iot_active_dir = 'S';
+                    iot_imu_turn_active = FALSE;
                     All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
                     iot_cmd_head = 0;
                     iot_cmd_tail = 0;
                     iot_cmd_queue_count = 0;
@@ -750,7 +759,7 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     continue;
                 }
 
-                if (dir == 'B' || dir == 'b')
+                if ((dir == 'B' || dir == 'b') && strncmp(digits, "0000", 4) == 0)
                 {
                     // ^1234B0000: Autonomous Roomba Bump-and-Go Mode
                     All_Motors_Off();
@@ -1414,19 +1423,41 @@ void Init_Project_9_State(void)
 //------------------------------------------------------------------------------
 static void Apply_IoT_Motion(char dir)
 {
+    unsigned int tl = car_cal.trim_med_left;
+    unsigned int tr = car_cal.trim_med_right;
+    unsigned int pl = (PWM_FULL > tl) ? (PWM_FULL - tl) : PWM_DRIVE_LEFT;
+    unsigned int pr = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_DRIVE_RIGHT;
+    int heading = 0;
+
+    // Closed-loop 9-DOF heading lock on straight F / B moves when BNO055 is present
+    if ((dir == 'F' || dir == 'B') && bno055_present && BNO055_Read_Motion_Telemetry(&heading, 0))
+    {
+        int err = PID_Compute_Heading_Error(iot_lock_heading_deg, heading);
+        int corr = err * 4;
+        int net;
+        if (corr > 120)  corr = 120;
+        if (corr < -120) corr = -120;
+        if (dir == 'B') corr = -corr;
+        net = (int)tl - (int)tr - corr;
+        if (net > 350)  net = 350;
+        if (net < -350) net = -350;
+        pl = (net > 0) ? (PWM_FULL - (unsigned int)net) : PWM_FULL;
+        pr = (net < 0) ? (PWM_FULL - (unsigned int)(-net)) : PWM_FULL;
+    }
+
     switch (dir)
     {
         case 'F':
-            Move_Forward(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+            Move_Forward(pl, pr);
             break;
         case 'B':
-            Move_Reverse(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+            Move_Reverse(pl, pr);
             break;
         case 'R':
-            Spin_Clockwise(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+            Spin_Clockwise(pl, pr);
             break;
         case 'L':
-            Spin_Counterclockwise(PWM_DRIVE_LEFT, PWM_DRIVE_RIGHT);
+            Spin_Counterclockwise(pl, pr);
             break;
         default:
             All_Motors_Off();
@@ -1437,24 +1468,44 @@ static void Apply_IoT_Motion(char dir)
 //------------------------------------------------------------------------------
 // Function: Start_Next_Queued_Command
 // Description: Dequeues the next motion command from iot_cmd_queue, configures
-//              DAC cruise voltage and wheel H-bridges, and switches the LCD to
+//              DAC cruise voltage and wheel H-bridges (with 9-DOF BNO055 closed-
+//              loop turn & heading lock when available), and switches the LCD to
 //              lcd_BIG_mid() per Project 9 Step 63.
-// Inputs: None
-// Outputs: None
-// Globals: iot_cmd_queue, iot_cmd_tail, iot_cmd_queue_count, iot_cmd_ticks_left,
-//          iot_active_cmd_str, iot_active_dir, iot_fsm_state, display_changed
 //------------------------------------------------------------------------------
 static void Start_Next_Queued_Command(void)
 {
+    int h = 0;
     IoT_Motion_Cmd_t *cmd = &iot_cmd_queue[iot_cmd_tail];
     iot_cmd_tail = (unsigned char)((iot_cmd_tail + 1U) & (IOT_CMD_QUEUE_SIZE - 1U));
     iot_cmd_queue_count--;
 
-    iot_active_dir     = cmd->direction;
-    iot_cmd_ticks_left = cmd->duration_ticks;
+    iot_active_dir      = cmd->direction;
+    iot_active_raw_val  = cmd->raw_value;
+    iot_cmd_ticks_left  = cmd->duration_ticks;
+    iot_imu_turn_active = FALSE;
     strcpy(iot_active_cmd_str, cmd->display_text);
 
-    Set_DAC_Target(DAC_CRUISE_VALUE);
+    if (bno055_present && BNO055_Read_Motion_Telemetry(&h, 0))
+    {
+        iot_last_heading_deg = h;
+        iot_lock_heading_deg = h;
+        if ((iot_active_dir == 'R' || iot_active_dir == 'L') &&
+            iot_active_raw_val > IOT_SECONDS_MAX_THRESHOLD &&
+            iot_active_raw_val <= 360U)
+        {
+            iot_imu_turn_active = TRUE;
+            iot_turn_target_deg = (iot_active_dir == 'R') ?
+                                  (int)iot_active_raw_val : -(int)iot_active_raw_val;
+            iot_turn_rotated_deg = 0;
+            // Safety timeout (4.0s = 800 ticks) in case car is held stationary
+            if (iot_cmd_ticks_left < 800U)
+            {
+                iot_cmd_ticks_left = 800U;
+            }
+        }
+    }
+
+    Set_DAC_Target(iot_imu_turn_active ? 1400 : DAC_CRUISE_VALUE);
     Apply_IoT_Motion(iot_active_dir);
 
     Ensure_LCD_Big_Mid();
@@ -1466,10 +1517,6 @@ static void Start_Next_Queued_Command(void)
 // Function: Run_Project_9
 // Description: Non-blocking executive for Project 09 ESP32-WROOM initialization,
 //              AT server setup, and queued Wi-Fi motion command execution.
-// Inputs: None
-// Outputs: None
-// Globals: iot_fsm_state, iot_state_ticks, iot_last_ticks, iot_cmd_ticks_left,
-//          iot_hold_ticks_left, iot_cmd_queue_count
 //------------------------------------------------------------------------------
 void Run_Project_9(void)
 {
@@ -1486,14 +1533,60 @@ void Run_Project_9(void)
     // 1. Check if we are currently executing a queued motion command
     if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
     {
-        if (iot_cmd_ticks_left > elapsed)
+        unsigned char cmd_done = FALSE;
+
+        if (iot_imu_turn_active)
+        {
+            int h = 0;
+            if (bno055_present && BNO055_Read_Motion_Telemetry(&h, 0))
+            {
+                int err;
+                int abs_err;
+                iot_turn_rotated_deg += PID_Compute_Heading_Error(h, iot_last_heading_deg);
+                iot_last_heading_deg = h;
+                err = iot_turn_target_deg - iot_turn_rotated_deg;
+                abs_err = (err < 0) ? -err : err;
+
+                if (abs_err <= TURN_DEADBAND_DEG)
+                {
+                    cmd_done = TRUE;
+                }
+                else
+                {
+                    if (abs_err > car_cal.turn_decel_deg)
+                    {
+                        Set_DAC_Target(1400); // Fast spin
+                    }
+                    else
+                    {
+                        unsigned int creep_dac = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
+                                                 car_cal.dac_vmin_left : car_cal.dac_vmin_right;
+                        if (creep_dac > 100) creep_dac -= 100;
+                        if (creep_dac > 2000) creep_dac = 2000;
+                        if (creep_dac < 1600) creep_dac = 1600;
+                        Set_DAC_Target(creep_dac);
+                    }
+                    Apply_IoT_Motion((err > 0) ? 'R' : 'L');
+                }
+            }
+            else
+            {
+                iot_imu_turn_active = FALSE;
+            }
+        }
+
+        if (!cmd_done && iot_cmd_ticks_left > elapsed)
         {
             iot_cmd_ticks_left -= elapsed;
-            Apply_IoT_Motion(iot_active_dir);
+            if (!iot_imu_turn_active)
+            {
+                Apply_IoT_Motion(iot_active_dir);
+            }
         }
         else
         {
             iot_cmd_ticks_left = 0;
+            iot_imu_turn_active = FALSE;
 
             if (iot_cmd_queue_count > 0)
             {

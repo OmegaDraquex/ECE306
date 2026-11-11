@@ -10,6 +10,7 @@
 //              - P5.4 IOT_BOOT=1 & P3.7 IOT_EN reset sequencing + AT server init
 //              - SSID (+CWJAP) & split IPv4 (+CIFSR) parsing and 4-line display
 //              - +IPD single and multi-command motion execution (^1234F/B/R/L)
+//              - 9-DOF BNO055 closed-loop Project 9 turns (^1234R0090 / ^1234L0045)
 //==============================================================================
 
 #include "test/test_framework.h"
@@ -19,6 +20,9 @@
 #include "Include/menus.h"
 #include "Include/functions.h"
 #include "Include/LCD.h"
+#include "Include/bno055.h"
+#include "Include/calibration.h"
+#include "test/mocks/mock_i2c.h"
 #include <string.h>
 
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
@@ -99,7 +103,9 @@ void test_serial_ring_and_pc_tx_gate(void)
     Mock_Reset_All_Registers();
     Init_Serial();
 
-    // Immediately after Init_Serial_UCA1, pc_tx_enabled MUST be FALSE
+    // Immediately after Init_Serial_UCA1, pc_tx_enabled is TRUE for diagnostic streaming;
+    // verify setting pc_tx_enabled = FALSE gates UCA1 until first PC RX byte arrives
+    pc_tx_enabled = FALSE;
     ASSERT_FALSE(pc_tx_enabled);
 
     // Attempting to transmit to PC (UCA1) before PC sends a byte MUST be blocked
@@ -201,6 +207,10 @@ void test_project9_esp32_reset_and_at_startup(void)
 
     time_ticks_5ms += 1;
     Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_SET_CWMODE);
+
+    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_QUERY_WIFI);
 
     time_ticks_5ms += IOT_AT_STEP_TICKS;
@@ -211,9 +221,8 @@ void test_project9_esp32_reset_and_at_startup(void)
     Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_WAIT_HOME);
 
-    // Simulate active connection to bypass home join wait
-    iot_ssid[0] = 'g'; iot_ssid[1] = 'r'; iot_ssid[2] = 'o'; iot_ssid[3] = 'o';
-    iot_ssid[4] = 'v'; iot_ssid[5] = 'y'; iot_ssid[6] = '\0';
+    // Simulate active connection (IOT_LINK_CPU high) to bypass home join wait
+    P3OUT |= IOT_LINK_CPU;
     time_ticks_5ms += 1;
     Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_SEND_CIPMUX);
@@ -276,9 +285,12 @@ void test_project9_ipd_motion_commands(void)
     TEST_CASE("Project 9 Step 65: +IPD Single & Multi-Command Queue Execution");
 
     Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    bno055_present = FALSE; // Test timed open-loop fallback first
     time_ticks_5ms = 100;
     Init_Menus();
     Init_Motors_PWM();
+    Init_Vehicle_Calibration();
     Init_Serial();
     iot_fsm_state = IOT_STATE_READY;
 
@@ -346,6 +358,56 @@ void test_project9_ipd_motion_commands(void)
 }
 
 //------------------------------------------------------------------------------
+// Test 7: Project 9 Closed-Loop 9-DOF IMU Turn Execution (^1234R0090 / ^1234L0045)
+//------------------------------------------------------------------------------
+void test_project9_imu_governed_turns(void)
+{
+    TEST_CASE("Project 9: 9-DOF BNO055 Closed-Loop Turn Execution (^1234R0090 / L0045)");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_BNO055();
+    ASSERT_TRUE(bno055_present);
+    Mock_I2C_Set_BNO055_Present(TRUE, 10, 0);
+
+    time_ticks_5ms = 200;
+    Init_Menus();
+    Init_Motors_PWM();
+    Init_Vehicle_Calibration();
+    Init_Serial();
+    iot_fsm_state = IOT_STATE_READY;
+
+    // Send ^1234R0090 starting from heading = 10 deg (target = +90 deg rotation -> 100 deg)
+    Inject_UCA0_String("+IPD,0,10:^1234R0090\r\n");
+    Process_Serial_IO();
+
+    time_ticks_5ms += 1;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
+    ASSERT_TRUE(RIGHT_REVERSE_SPEED > 0);
+
+    // Even if we advance past IOT_TURN_90_TICKS (150 ticks), the turn keeps spinning
+    // because the 9-DOF IMU shows the car is only at 50 deg (40 deg rotated < 90 deg)!
+    Mock_I2C_Set_BNO055_Present(TRUE, 50, 15);
+    time_ticks_5ms += 200;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
+
+    // Once BNO055 reports heading reaches 99 deg (within TURN_DEADBAND_DEG of +90 delta),
+    // the car brakes immediately!
+    Mock_I2C_Set_BNO055_Present(TRUE, 99, 5);
+    time_ticks_5ms += 1;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+
+    TEST_PASS();
+}
+
+//------------------------------------------------------------------------------
 // Master Test Runner for Serial & Project 9 Subsystem
 //------------------------------------------------------------------------------
 void Run_Serial_Tests(void)
@@ -358,4 +420,5 @@ void Run_Serial_Tests(void)
     test_project9_esp32_reset_and_at_startup();
     test_project9_ssid_and_ip_parsing();
     test_project9_ipd_motion_commands();
+    test_project9_imu_governed_turns();
 }

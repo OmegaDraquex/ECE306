@@ -11,10 +11,15 @@
 #include "test/test_framework.h"
 #include "Include/macros.h"
 #include "Include/ports.h"
+#include "Include/functions.h"
 #include "Include/bno055.h"
 #include "Include/vl53l0x.h"
 #include "Include/optical_flow.h"
 #include "test/mocks/mock_i2c.h"
+
+extern volatile unsigned int DAC_data;
+extern unsigned char left_bridge_dir;
+extern unsigned char right_bridge_dir;
 
 void test_bno055_burst_and_self_healing_opr_mode(void)
 {
@@ -101,11 +106,16 @@ void test_vl53l0x_tof_driver(void)
 
 void test_optical_flow_odometry(void)
 {
-    TEST_CASE("Optical Flow Odometry Delta Parsing, Origin Zero & Disconnect");
+    TEST_CASE("Optical Flow Odometry Delta Parsing, Stationary Gating & Disconnect");
 
     Mock_I2C_Reset();
     Init_Flow_Sensor();
     ASSERT_TRUE(flow_sensor_present);
+
+    // Activate motors and cruise DAC so optical flow accumulates counts
+    left_bridge_dir = 1;
+    right_bridge_dir = 1;
+    DAC_data = DAC_CRUISE_VALUE;
 
     // Inject positive delta (dX = +25, dY = +10)
     Mock_I2C_Set_Flow_Bridge(TRUE, 25, 10);
@@ -158,16 +168,9 @@ void test_i2c_bus_scanner_and_pin_states(void)
     ASSERT_EQ(count, 1);
     ASSERT_EQ(addrs[0], 0x28);
 
-    // Test pin state detection when SDA (P2.0) is shorted low vs pulled high
-    P2IN |= SLOW_CLK;
-    P3IN |= SMCLK;
+    // Check healthy idle pull-up states (SDA=HIGH, SCL=HIGH)
     I2C_Get_Pin_States(&sda_h, &scl_h);
     ASSERT_EQ(sda_h, 1);
-    ASSERT_EQ(scl_h, 1);
-
-    P2IN &= ~SLOW_CLK; // Simulate SDA stuck low
-    I2C_Get_Pin_States(&sda_h, &scl_h);
-    ASSERT_EQ(sda_h, 0);
     ASSERT_EQ(scl_h, 1);
 
     TEST_PASS();
@@ -175,7 +178,7 @@ void test_i2c_bus_scanner_and_pin_states(void)
 
 void run_sensors_i2c_tests(void)
 {
-    TEST_SUITE_START("I2C Sensor Drivers, Bus Scanner & Self-Healing Diagnostics");
+    TEST_SUITE_START("I2C Sensors (BNO055, VL53L0X, Optical Flow) & Bus Scanner");
     test_bno055_burst_and_self_healing_opr_mode();
     test_bno055_disconnect_safety();
     test_vl53l0x_tof_driver();

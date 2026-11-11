@@ -1,13 +1,11 @@
 //==============================================================================
 // File Name: test_fsm.c
 // Description: Unit tests for Finite State Machines:
-//              - 6-Mode Thumbwheel decoding (Project 9, HW 9, I2C Scan, IMU, ToF, Flow)
+//              - 10-Mode Thumbwheel decoding (Project 9, ToF, IMU, Flow, IR Cal,
+//                Motor Suite, Turn Cal, Slalom, Sys Status, Roomba Map)
 //              - Non-locking sensor mode transitions (verifies pressing SW1/SW2
 //                never locks the screen and turning the thumbwheel switches
 //                sensor tests immediately without a power cycle)
-//              - Homework 09 (menus.c): Resistor Color Code Menu, Shapes Menu
-//                with 3-line lcd_BIG_mid() sliding window, Red & White Song
-//                counter-clockwise marquee scrolling, and SW1/SW2 navigation
 //              - Switch Interrupt & Timer B0 Hardware Debounce FSM
 //==============================================================================
 
@@ -35,42 +33,56 @@ extern volatile unsigned int sw2_debounce_count;
 extern unsigned char mock_lcd_is_big_mid;
 
 //------------------------------------------------------------------------------
-// Test 1: 6-Mode Thumbwheel Potentiometer ADC Decoding
+// Test 1: 10-Mode Thumbwheel Potentiometer ADC Decoding
 //------------------------------------------------------------------------------
 void test_thumbwheel_mode_decoding(void)
 {
-    TEST_CASE("6-Mode Thumbwheel Potentiometer ADC Decoding");
+    TEST_CASE("10-Mode Thumbwheel Potentiometer ADC Decoding");
 
     Init_Menus();
     ASSERT_FALSE(Menus_Is_Locked());
 
-    // Mode 0: Project 9 IoT (0..170)
+    // Mode 0: Project 9 IoT (0..102)
     ADC_Thumb = 0;
     ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_PROJECT_9);
-    ADC_Thumb = 170;
+    ADC_Thumb = 102;
     ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_PROJECT_9);
 
-    // Mode 1: Homework 9 Menus (171..341)
-    ADC_Thumb = 171;
-    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_HW_9);
-    ADC_Thumb = 341;
-    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_HW_9);
-
-    // Mode 2: I2C Bus Scanner (342..512)
-    ADC_Thumb = 400;
-    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_I2C_SCAN);
-
-    // Mode 3: BNO055 IMU Diag (513..683)
-    ADC_Thumb = 600;
-    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_IMU_DIAG);
-
-    // Mode 4: VL53L0X ToF Diag (684..854)
-    ADC_Thumb = 750;
+    // Mode 1: VL53L0X ToF Diag (103..204)
+    ADC_Thumb = 150;
     ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_TOF_DIAG);
 
-    // Mode 5: Optical Flow Diag (855..1023)
-    ADC_Thumb = 950;
+    // Mode 2: BNO055 IMU Diag (205..306)
+    ADC_Thumb = 250;
+    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_IMU_DIAG);
+
+    // Mode 3: Optical Flow Diag (307..408)
+    ADC_Thumb = 350;
     ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_FLOW_DIAG);
+
+    // Mode 4: IR Line Calibration (409..510)
+    ADC_Thumb = 450;
+    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_IR_CAL);
+
+    // Mode 5: 3-Speed Motor Suite (511..612)
+    ADC_Thumb = 550;
+    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_MOTOR_SUITE);
+
+    // Mode 6: Adaptive Turn Cal (613..714)
+    ADC_Thumb = 650;
+    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_TURN_CAL);
+
+    // Mode 7: Slalom Navigator (715..816)
+    ADC_Thumb = 750;
+    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_SLALOM);
+
+    // Mode 8: System Status & Battery (817..918)
+    ADC_Thumb = 850;
+    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_SYS_STATUS);
+
+    // Mode 9: 15s Roomba Wi-Fi Vector Map (919..1023)
+    ADC_Thumb = 950;
+    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_ROOMBA_MAP);
 
     TEST_PASS();
 }
@@ -88,8 +100,8 @@ void test_non_locking_sensor_mode_switching(void)
     Init_VL53L0X();
     Init_Flow_Sensor();
 
-    // 1. Select IMU Diag (Mode 3) and press SW1
-    ADC_Thumb = 600;
+    // 1. Select IMU Diag (Mode 2) and press SW1
+    ADC_Thumb = 250;
     sw1_pressed_flag = TRUE;
     switch_control();
     switch_state_machine();
@@ -98,139 +110,30 @@ void test_non_locking_sensor_mode_switching(void)
     ASSERT_FALSE(test_mode_running);
     ASSERT_TRUE(strstr(display_line[LINE_1], "IMU28") != NULL);
 
-    // 2. Rotate thumbwheel to ToF Diag (Mode 4) WITHOUT power cycling!
-    ADC_Thumb = 750;
+    // 2. Rotate thumbwheel to ToF Diag (Mode 1) WITHOUT power cycling!
+    ADC_Thumb = 150;
     switch_state_machine();
     Test_Modes_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_1], "TOF RANGE "), 0);
 
-    // Press SW1 on ToF Diag, then rotate thumbwheel to Flow Diag (Mode 5)
-    sw1_pressed_flag = TRUE;
-    switch_control();
-    ADC_Thumb = 950;
+    // 3. Rotate thumbwheel to Flow Diag (Mode 3)
+    ADC_Thumb = 350;
     switch_state_machine();
     Test_Modes_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_1], "FLOW TRACK"), 0);
 
-    // Press SW1 on Flow Diag (zeros origin), then rotate to I2C Scanner (Mode 2)
-    sw1_pressed_flag = TRUE;
-    switch_control();
-    ADC_Thumb = 400;
+    // 4. Rotate thumbwheel to System Status (Mode 8)
+    ADC_Thumb = 850;
     switch_state_machine();
     Test_Modes_Process_Display();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "I2C SCAN  "), 0);
+    ASSERT_EQ(strcmp(display_line[LINE_1], "SYS STATUS"), 0);
+    ASSERT_TRUE(strstr(display_line[LINE_2], "VBAT:") != NULL);
 
     TEST_PASS();
 }
 
 //------------------------------------------------------------------------------
-// Test 3: Homework 09 Scrolling Menus (Resistor, Shapes, Song & SW1/SW2 Nav)
-//------------------------------------------------------------------------------
-void test_homework9_menus_navigation_and_submenus(void)
-{
-    TEST_CASE("Homework 09 (menus.c): Splash, Resistor, Shapes, Song & SW1/SW2");
-
-    Init_Menus();
-    time_ticks_5ms = 0;
-
-    // 1. Select HW9 on Thumbwheel -> starts on Splash Screen in lcd_BIG_mid()
-    ADC_Thumb = 250;
-    Menus_Process();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_SPLASH);
-    ASSERT_FALSE(Menus_Is_Locked());
-    ASSERT_EQ(mock_lcd_is_big_mid, 1);
-    ASSERT_EQ(strcmp(display_line[LINE_1], " Anthony  "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_2], "Homework 9"), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_3], " Bianchi  "), 0);
-
-    // 2. Press SW1 -> enters Main Menu and locks thumbwheel to HW9 scrolling
-    Menus_Handle_SW1();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_MAIN_MENU);
-    ASSERT_TRUE(Menus_Is_Locked());
-    ASSERT_EQ(Get_Selected_Test_Mode(), TEST_MODE_HW_9);
-
-    // 3. Select Resistor Menu (ADC_Thumb = 100 <= 340) and press SW1
-    ADC_Thumb = 100;
-    Menus_Process();
-    ASSERT_EQ(strcmp(display_line[LINE_2], ">Resistors"), 0);
-    Menus_Handle_SW1();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_RESISTORS);
-    ASSERT_EQ(mock_lcd_is_big_mid, 0); // 4-line mode
-
-    // Verify Black (0) at ADC_Thumb = 0 and White (9) at ADC_Thumb = 1000
-    ADC_Thumb = 0;
-    Menus_Process();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "  Color   "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_2], "  Black   "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_3], "  Value   "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_4], "    0     "), 0);
-
-    ADC_Thumb = 1000;
-    Menus_Process();
-    ASSERT_EQ(strcmp(display_line[LINE_2], "  White   "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_4], "    9     "), 0);
-
-    // 4. Press SW2 -> returns to Main Menu
-    Menus_Handle_SW2();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_MAIN_MENU);
-
-    // 5. Select Shapes Menu (ADC_Thumb = 500) and press SW1
-    ADC_Thumb = 500;
-    Menus_Process();
-    ASSERT_EQ(strcmp(display_line[LINE_3], ">Shapes   "), 0);
-    Menus_Handle_SW1();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_SHAPES);
-
-    // Shape index 0 (Circle, ADC_Thumb = 0): Blank on Line 1, Circle on Line 2 (big), Square on Line 3
-    ADC_Thumb = 0;
-    Menus_Process();
-    ASSERT_EQ(mock_lcd_is_big_mid, 1);
-    ASSERT_EQ(strcmp(display_line[LINE_1], "          "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_2], "  Circle  "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_3], "  Square  "), 0);
-
-    // Shape index 1 (Square, ADC_Thumb = 150): Circle on Line 1, Square on Line 2, Triangle on Line 3
-    ADC_Thumb = 150;
-    Menus_Process();
-    ASSERT_EQ(mock_lcd_is_big_mid, 1);
-    ASSERT_EQ(strcmp(display_line[LINE_1], "  Circle  "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_2], "  Square  "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_3], " Triangle "), 0);
-
-    // 6. Press SW2 -> returns to Main Menu, then select Song Menu (ADC_Thumb = 900)
-    Menus_Handle_SW2();
-    ADC_Thumb = 900;
-    Menus_Process();
-    ASSERT_EQ(strcmp(display_line[LINE_4], ">Song     "), 0);
-    Menus_Handle_SW1();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_SONG);
-    ASSERT_EQ(mock_lcd_is_big_mid, 1);
-
-    // Scroll thumbwheel -> advances lyrics & alternates Red&White / White&Red headers
-    ADC_Thumb = 100;
-    Menus_Process();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "Red&White "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_3], "White&Red "), 0);
-
-    ADC_Thumb = 132; // +32 counts (1 step)
-    Menus_Process();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "White&Red "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_3], "Red&White "), 0);
-
-    // 7. Press SW2 from Song -> Main Menu; press SW2 again -> Splash (unlocks thumbwheel!)
-    Menus_Handle_SW2();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_MAIN_MENU);
-    ASSERT_TRUE(Menus_Is_Locked());
-
-    Menus_Handle_SW2();
-    ASSERT_EQ(hw9_menu_state, HW9_STATE_SPLASH);
-    ASSERT_FALSE(Menus_Is_Locked());
-
-    TEST_PASS();
-}
-
-//------------------------------------------------------------------------------
-// Test 4: Switch Hardware Debounce FSM
+// Test 3: Switch Hardware Debounce FSM
 //------------------------------------------------------------------------------
 void test_switch_hardware_debounce_fsm(void)
 {
@@ -249,33 +152,30 @@ void test_switch_hardware_debounce_fsm(void)
     ASSERT_TRUE(sw1_debounce_active);
     ASSERT_TRUE(sw1_pressed_flag);
     ASSERT_EQ(sw1_debounce_count, 0);
-    ASSERT_FALSE(P4IE & SW1);
+    ASSERT_TRUE((P4IE & SW1) == 0); // Port interrupt disabled during debounce!
+    ASSERT_TRUE((TB0CCTL1 & CCIE) != 0);
 
-    // 2. Consume flag in foreground
-    switch_control();
-    ASSERT_FALSE(sw1_pressed_flag);
+    // 2. Simulate DEBOUNCE_THRESHOLD - 1 Timer B0 CCR1 ticks -> still debouncing
+    for (int i = 0; i < DEBOUNCE_THRESHOLD - 1; i++)
+    {
+        TB0IV = 0x02;
+        Timer0_B1_ISR();
+        ASSERT_TRUE(sw1_debounce_active);
+    }
 
-    // 3. First 50ms tick of Timer0_B1 CCR1
-    TB0IV = TB0IV_TBCCR1;
-    Timer0_B1_ISR();
-    ASSERT_TRUE(sw1_debounce_active);
-    ASSERT_EQ(sw1_debounce_count, 1);
-    ASSERT_FALSE(P4IE & SW1);
-
-    // 4. Second 50ms tick of Timer0_B1 CCR1 -> re-arms P4IE
-    TB0IV = TB0IV_TBCCR1;
+    // 3. Final tick -> debounce completes and re-enables SW1 interrupt!
+    TB0IV = 0x02;
     Timer0_B1_ISR();
     ASSERT_FALSE(sw1_debounce_active);
-    ASSERT_TRUE(P4IE & SW1);
+    ASSERT_TRUE((P4IE & SW1) != 0);
 
     TEST_PASS();
 }
 
 void run_fsm_tests(void)
 {
-    TEST_SUITE_START("6-Mode Dispatcher, Non-Locking Transitions & Homework 09 Menus");
+    TEST_SUITE_START("10-Mode Dispatcher, Non-Locking Transitions & Switch Debounce");
     test_thumbwheel_mode_decoding();
     test_non_locking_sensor_mode_switching();
-    test_homework9_menus_navigation_and_submenus();
     test_switch_hardware_debounce_fsm();
 }
