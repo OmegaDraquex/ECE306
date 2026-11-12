@@ -63,6 +63,8 @@ void Backlite_control(char selection);
 void Init_Display(void);
 void Display_Text(void);
 void Display_Process(void);
+void Display_Trigger_Backlight(void);
+void Display_Tick_Backlight(unsigned int elapsed_ticks);
 void Update_Sensor_Display(void);
 void Format_4Digits_At(char *line_buf, unsigned char start_col, unsigned int value);
 void Format_Timer_Line(char *line_buf, unsigned int tenths_sec);

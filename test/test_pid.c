@@ -149,6 +149,99 @@ void test_pid_reset(void)
     TEST_PASS();
 }
 
+void test_pid_exact_180_and_wrap_symmetry(void)
+{
+    TEST_CASE("PID 180-Deg Singularity & Multi-Wrap Normalization");
+
+    // 359 -> 0 is +1 CW, 0 -> 359 is -1 CCW
+    ASSERT_EQ(PID_Compute_Heading_Error(0, 359), 1);
+    ASSERT_EQ(PID_Compute_Heading_Error(359, 0), -1);
+    // Exact opposite heading normalized inside [-180, +180]
+    int e180 = PID_Compute_Heading_Error(180, 0);
+    ASSERT_TRUE(e180 == 180 || e180 == -180);
+    // Multi-revolution normalization (+725 vs 0 => +5)
+    ASSERT_EQ(PID_Compute_Heading_Error(725, 0), 5);
+    ASSERT_EQ(PID_Compute_Heading_Error(-355, 0), 5);
+
+    TEST_PASS();
+}
+
+void test_pid_equilibrium_zero_error(void)
+{
+    TEST_CASE("PID Zero-Error & Zero-Yaw Steady Equilibrium");
+
+    PID_Controller_t pid;
+    PID_Init(&pid, 10, 2, 5, -350, 350);
+
+    for (int i = 0; i < 20; i++)
+    {
+        ASSERT_EQ(PID_Compute(&pid, 0), 0);
+    }
+    ASSERT_EQ(pid.integral, 0);
+
+    TEST_PASS();
+}
+
+void test_pid_zero_cross_step_reversal(void)
+{
+    TEST_CASE("PID Step Reversal Derivative Kick & Sign Flip");
+
+    PID_Controller_t pid;
+    PID_Init(&pid, 10, 0, 8, -350, 350);
+
+    int first = PID_Compute(&pid, 10);   // 10*10 + 8*10 = 180
+    int second = PID_Compute(&pid, -10); // -10*10 + 8*(-20) = -260
+    ASSERT_EQ(first, 180);
+    ASSERT_EQ(second, -260);
+    // Settled at -10 -> delta=0 -> -100
+    ASSERT_EQ(PID_Compute(&pid, -10), -100);
+
+    TEST_PASS();
+}
+
+void test_pid_negative_integral_windup_clamp(void)
+{
+    TEST_CASE("PID Negative Integral Windup Clamping");
+
+    PID_Controller_t pid;
+    PID_Init(&pid, 0, 2, 0, -50, 50); // out_max = 50 -> max_i = 25 (since ki*max_i=50) or integral bounded
+
+    for (int i = 0; i < 200; i++)
+    {
+        int out = PID_Compute(&pid, -500);
+        ASSERT_TRUE(out >= -50);
+    }
+    int out = PID_Compute(&pid, -500);
+    ASSERT_EQ(out, -50);
+
+    TEST_PASS();
+}
+
+void test_pid_zero_gains_safe(void)
+{
+    TEST_CASE("PID Zero Gains Divide-By-Zero Guard");
+
+    PID_Controller_t pid;
+    PID_Init(&pid, 0, 0, 0, -200, 200);
+    ASSERT_EQ(PID_Compute(&pid, 45), 0);
+    ASSERT_EQ(PID_Compute(&pid, -45), 0);
+
+    TEST_PASS();
+}
+
+void test_pid_asymmetric_limits(void)
+{
+    TEST_CASE("PID Asymmetric Output Clamping Bounds");
+
+    PID_Controller_t pid;
+    PID_Init(&pid, 20, 0, 0, -40, 120);
+    ASSERT_EQ(PID_Compute(&pid, 10), 120);  // 200 clamped to +120
+    PID_Reset(&pid);
+    ASSERT_EQ(PID_Compute(&pid, -10), -40); // -200 clamped to -40
+
+    TEST_PASS();
+}
+
 void run_pid_tests(void)
 {
     TEST_SUITE_START("Closed-Loop Heading PID Controller");
@@ -158,4 +251,10 @@ void run_pid_tests(void)
     test_pid_derivative_damping();
     test_pid_output_saturation();
     test_pid_reset();
+    test_pid_exact_180_and_wrap_symmetry();
+    test_pid_equilibrium_zero_error();
+    test_pid_zero_cross_step_reversal();
+    test_pid_negative_integral_windup_clamp();
+    test_pid_zero_gains_safe();
+    test_pid_asymmetric_limits();
 }

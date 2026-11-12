@@ -17,6 +17,7 @@ void run_sensors_i2c_tests(void);
 void run_fsm_tests(void);
 void Run_Serial_Tests(void);
 void run_calibration_tests(void);
+void run_integration_unified_tests(void);
 
 int main(void)
 {
@@ -32,6 +33,7 @@ int main(void)
     run_fsm_tests();
     Run_Serial_Tests();
     run_calibration_tests();
+    run_integration_unified_tests();
 
     printf("\n====================================================================\n");
     printf("  TEST EXECUTION SUMMARY\n");

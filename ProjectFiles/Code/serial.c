@@ -84,17 +84,9 @@ static volatile unsigned char uca1_caret_mode = FALSE;
 static char iot_active_dir               = 'S';
 static unsigned int iot_active_raw_val   = 0;
 static unsigned char iot_imu_turn_active = FALSE;
-static int iot_turn_target_deg           = 0;
-static int iot_turn_rotated_deg          = 0;
-static int iot_turn_target_heading       = 0;
-static unsigned char iot_turn_direct_lock = FALSE;
-static int iot_last_heading_deg          = 0;
 static int iot_lock_heading_deg          = 0;
-static int iot_heading_integral          = 0;
-static unsigned char iot_integral_div    = 0;
-static unsigned char iot_turn_snub_ticks = 0;
-static char          iot_turn_snub_dir   = 0;
-static unsigned char iot_turn_settle_ticks = 0;
+static unsigned int iot_turn_elapsed_ticks = 0;
+static Cal_Turn_Session_t iot_turn_sess;
 static unsigned char iot_home_ap_found   = FALSE;
 static unsigned char iot_scan_complete   = FALSE;
 static unsigned char iot_join_failed     = FALSE;
@@ -718,16 +710,19 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     Stop_Calibration();
                     iot_active_dir = 'S';
                     iot_imu_turn_active = FALSE;
-                    iot_turn_snub_ticks = 0;
-                    iot_turn_settle_ticks = 0;
-                    iot_turn_snub_dir = 0;
+                    iot_turn_elapsed_ticks = 0;
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     iot_cmd_head = 0;
                     iot_cmd_tail = 0;
                     iot_cmd_queue_count = 0;
                     iot_cmd_ticks_left = 0;
+                    if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
+                    {
+                        iot_fsm_state = IOT_STATE_READY;
+                    }
                     strcpy(iot_active_cmd_str, "   STOP   ");
+                    Display_Trigger_Backlight();
                     display_changed = TRUE;
                     p += (2 + IOT_CMD_PIN_LEN);
                     continue;
@@ -737,10 +732,16 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                 {
                     // ^1234C0000: Master Autonomous Calibration
                     All_Motors_Off();
+                    iot_imu_turn_active = FALSE;
+                    iot_turn_elapsed_ticks = 0;
                     iot_cmd_head = 0;
                     iot_cmd_tail = 0;
                     iot_cmd_queue_count = 0;
                     iot_cmd_ticks_left = 0;
+                    if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
+                    {
+                        iot_fsm_state = IOT_STATE_READY;
+                    }
                     Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0);
                     p += (6 + IOT_CMD_PIN_LEN);
                     continue;
@@ -920,6 +921,7 @@ static void Process_UCA0_Line(const char *line)
         iot_join_failed = FALSE;
         iot_state_ticks = 0;
         iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+        Display_Trigger_Backlight();
         display_changed = TRUE;
     }
     else if (strstr(line, "WIFI DISCONNECT") != NULL)
@@ -982,6 +984,7 @@ static void Process_UCA0_Line(const char *line)
         {
             Parse_IPv4_Two_Lines(match + 7);
             P3OUT |= IOT_LINK_CPU;
+            Display_Trigger_Backlight();
         }
     }
 
@@ -1478,64 +1481,54 @@ void Init_Project_9_State(void)
 //------------------------------------------------------------------------------
 static void Apply_IoT_Motion(char dir)
 {
-    unsigned int tl = car_cal.trim_med_left;
-    unsigned int tr = car_cal.trim_med_right;
-    unsigned int pl = (PWM_FULL > tl) ? (PWM_FULL - tl) : PWM_DRIVE_LEFT;
-    unsigned int pr = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_DRIVE_RIGHT;
     int heading = 0;
+    int yaw_rate = 0;
 
-    // Closed-loop 9-DOF PI heading lock on straight F / B moves when BNO055 is present
-    if ((dir == 'F' || dir == 'B') && bno055_present && BNO055_Read_Motion_Telemetry(&heading, 0))
+    if (dir == 'F' || dir == 'B')
     {
-        int err = PID_Compute_Heading_Error(iot_lock_heading_deg, heading);
-        int corr;
-        int net;
-
-        if (++iot_integral_div >= 4)
+        unsigned char is_fwd = (dir == 'F') ? TRUE : FALSE;
+        // Universal closed-loop 9-DOF straight heading lock on ALL non-suite straight moves
+        if (bno055_present && BNO055_Read_Motion_Telemetry(&heading, &yaw_rate))
         {
-            iot_integral_div = 0;
-            iot_heading_integral += err;
-            if (iot_heading_integral > 180)  iot_heading_integral = 180;
-            if (iot_heading_integral < -180) iot_heading_integral = -180;
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, iot_lock_heading_deg,
+                                      heading, yaw_rate, is_fwd);
         }
-
-        corr = (err * 12) + (iot_heading_integral >> 1);
-        if (corr > 250)  corr = 250;
-        if (corr < -250) corr = -250;
-        if (dir == 'B') corr = -corr;
-        net = (int)tl - (int)tr - corr;
-        if (net > 350)  net = 350;
-        if (net < -350) net = -350;
-        pl = (net > 0) ? (PWM_FULL - (unsigned int)net) : PWM_FULL;
-        pr = (net < 0) ? (PWM_FULL - (unsigned int)(-net)) : PWM_FULL;
+        else
+        {
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, is_fwd);
+        }
+        return;
     }
 
-    switch (dir)
+    if (dir == 'R' || dir == 'L')
     {
-        case 'F':
-            Move_Forward(pl, pr);
-            break;
-        case 'B':
-            Move_Reverse(pl, pr);
-            break;
-        case 'R':
+        unsigned int tl = 0;
+        unsigned int tr = 0;
+        unsigned int pl;
+        unsigned int pr;
+        Cal_Get_Tier_Trim(SPEED_TIER_MED, &tl, &tr);
+        pl = (PWM_FULL > tl) ? (PWM_FULL - tl) : PWM_DRIVE_LEFT;
+        pr = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_DRIVE_RIGHT;
+        if (dir == 'R')
+        {
             Spin_Clockwise(pl, pr);
-            break;
-        case 'L':
+        }
+        else
+        {
             Spin_Counterclockwise(pl, pr);
-            break;
-        default:
-            All_Motors_Off();
-            break;
+        }
+        return;
     }
+
+    All_Motors_Off();
 }
 
 //------------------------------------------------------------------------------
 // Function: Start_Next_Queued_Command
 // Description: Dequeues the next motion command from iot_cmd_queue, configures
-//              DAC cruise voltage and wheel H-bridges (with 9-DOF BNO055 closed-
-//              loop turn & heading lock when available), and switches the LCD to
-//              lcd_BIG_mid() per Project 9 Step 63.
+//              Vmin-anchored DAC voltage and wheel H-bridges (with unified 9-DOF
+//              self-correcting turn & straight heading lock when available), and
+//              switches the LCD to lcd_BIG_mid() per Project 9 Step 63.
 //------------------------------------------------------------------------------
 static void Start_Next_Queued_Command(void)
 {
@@ -1544,15 +1537,11 @@ static void Start_Next_Queued_Command(void)
     iot_cmd_tail = (unsigned char)((iot_cmd_tail + 1U) & (IOT_CMD_QUEUE_SIZE - 1U));
     iot_cmd_queue_count--;
 
-    iot_active_dir      = cmd->direction;
-    iot_active_raw_val  = cmd->raw_value;
-    iot_cmd_ticks_left  = cmd->duration_ticks;
-    iot_imu_turn_active = FALSE;
-    iot_turn_snub_ticks = 0;
-    iot_turn_settle_ticks = 0;
-    iot_turn_snub_dir   = 0;
-    iot_heading_integral = 0;
-    iot_integral_div     = 0;
+    iot_active_dir         = cmd->direction;
+    iot_active_raw_val     = cmd->raw_value;
+    iot_cmd_ticks_left     = cmd->duration_ticks;
+    iot_imu_turn_active    = FALSE;
+    iot_turn_elapsed_ticks = 0;
     strcpy(iot_active_cmd_str, cmd->display_text);
 
     // Ensure BNO055 is probed on-demand if battery is ready
@@ -1563,22 +1552,17 @@ static void Start_Next_Queued_Command(void)
 
     if (bno055_present && BNO055_Read_Motion_Telemetry(&h, 0))
     {
-        iot_last_heading_deg = h;
         iot_lock_heading_deg = h;
+        Cal_Reset_Straight_PID(h);
         if ((iot_active_dir == 'R' || iot_active_dir == 'L') &&
             iot_active_raw_val > IOT_SECONDS_MAX_THRESHOLD &&
             iot_active_raw_val <= 360U)
         {
+            int delta = (iot_active_dir == 'R') ?
+                        (int)iot_active_raw_val : -(int)iot_active_raw_val;
             iot_imu_turn_active = TRUE;
-            iot_turn_target_deg = (iot_active_dir == 'R') ?
-                                  (int)iot_active_raw_val : -(int)iot_active_raw_val;
-            iot_turn_rotated_deg = 0;
-            iot_turn_target_heading = (h + iot_turn_target_deg) % 360;
-            if (iot_turn_target_heading < 0)
-            {
-                iot_turn_target_heading += 360;
-            }
-            iot_turn_direct_lock = (iot_active_raw_val <= 170U) ? TRUE : FALSE;
+            Cal_Turn_Start(&iot_turn_sess, h, delta,
+                           (iot_active_raw_val <= 170U) ? TRUE : FALSE, 800U);
 
             // Safety timeout (4.0s = 800 ticks) in case car is held stationary
             if (iot_cmd_ticks_left < 800U)
@@ -1590,28 +1574,16 @@ static void Start_Next_Queued_Command(void)
 
     if (iot_imu_turn_active)
     {
-        unsigned int abs_delta = iot_active_raw_val;
-        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
-                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
-        if (vmin < 1600) vmin = 1850;
-        if (vmin > 2100) vmin = 1850;
-
-        if (abs_delta > 35U)
-        {
-            Set_DAC_Target((vmin > 250) ? (vmin - 250) : 1600);
-        }
-        else
-        {
-            Set_DAC_Target((vmin > 100) ? (vmin - 100) : 1750);
-        }
+        Cal_Turn_Step(&iot_turn_sess, h, 0, 0);
     }
     else
     {
-        Set_DAC_Target(DAC_CRUISE_VALUE);
+        Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
+        Apply_IoT_Motion(iot_active_dir);
     }
-    Apply_IoT_Motion(iot_active_dir);
 
     Ensure_LCD_Big_Mid();
+    Display_Trigger_Backlight();
     iot_fsm_state = IOT_STATE_EXECUTING_CMD;
     display_changed = TRUE;
 }
@@ -1620,6 +1592,7 @@ static void Start_Next_Queued_Command(void)
 // Function: Run_Project_9
 // Description: Non-blocking executive for Project 09 ESP32-WROOM initialization,
 //              AT server setup, and queued Wi-Fi motion command execution.
+//              AT keep-alive and +IPD queue parsing stay active across ALL modes.
 //------------------------------------------------------------------------------
 void Run_Project_9(void)
 {
@@ -1638,159 +1611,78 @@ void Run_Project_9(void)
     {
         unsigned char cmd_done = FALSE;
 
-        if (iot_imu_turn_active)
+        // If an autonomous mode took over motor ownership, pause Wi-Fi motion cleanly
+        if (Is_Calibration_Active())
         {
-            int h = 0;
-            int yaw_rate = 0;
-            if (bno055_present && BNO055_Read_Motion_Telemetry(&h, &yaw_rate))
-            {
-                int err;
-                int abs_err;
-                int abs_yaw = (yaw_rate < 0) ? -yaw_rate : yaw_rate;
-
-                if (iot_turn_direct_lock)
-                {
-                    err = PID_Compute_Heading_Error(iot_turn_target_heading, h);
-                }
-                else
-                {
-                    iot_turn_rotated_deg += PID_Compute_Heading_Error(h, iot_last_heading_deg);
-                    iot_last_heading_deg = h;
-                    err = iot_turn_target_deg - iot_turn_rotated_deg;
-                    if (err >= -120 && err <= 120)
-                    {
-                        iot_turn_direct_lock = TRUE;
-                        err = PID_Compute_Heading_Error(iot_turn_target_heading, h);
-                    }
-                }
-                abs_err = (err < 0) ? -err : err;
-
-                if (iot_turn_snub_ticks > 0)
-                {
-                    // Active counter-torque braking pulse to actively arrest chassis rotation
-                    Apply_IoT_Motion(iot_turn_snub_dir);
-                    if (elapsed >= iot_turn_snub_ticks)
-                    {
-                        iot_turn_snub_ticks = 0;
-                        All_Motors_Off();
-                        Set_DAC_Target(DAC_BRAKE_VALUE);
-                        iot_turn_settle_ticks = 15; // 75ms momentum settling pause
-                    }
-                    else
-                    {
-                        iot_turn_snub_ticks -= elapsed;
-                    }
-                }
-                else if (iot_turn_settle_ticks > 0)
-                {
-                    // Motors are off; wait for residual momentum to dissipate completely
-                    All_Motors_Off();
-                    Set_DAC_Target(DAC_BRAKE_VALUE);
-                    if (elapsed >= iot_turn_settle_ticks)
-                    {
-                        iot_turn_settle_ticks = 0;
-                        cmd_done = TRUE;
-                    }
-                    else
-                    {
-                        iot_turn_settle_ticks -= elapsed;
-                    }
-                }
-                else
-                {
-                    // Predictive stopping lead angle based on current gyro yaw rate
-                    // At 70 deg/s coast lead is ~2 deg; at 140 deg/s coast lead is ~4 deg
-                    int lead_deg = (abs_yaw >> 5); // abs_yaw / 32
-                    if (lead_deg > 4) lead_deg = 4;
-
-                    if (abs_err <= TURN_DEADBAND_DEG || abs_err <= (2 + lead_deg))
-                    {
-                        // Trigger active counter-torque snub pulse (15-20 ms = 3-4 ticks)
-                        iot_turn_snub_ticks = (abs_yaw > 40) ? 4 : 2;
-                        iot_turn_snub_dir = (err > 0) ? 'L' : 'R';
-
-                        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
-                                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
-                        if (vmin < 1600) vmin = 1850;
-                        if (vmin > 2100) vmin = 1850;
-                        Set_DAC_Target((vmin > 50) ? (vmin - 50) : vmin);
-                        Apply_IoT_Motion(iot_turn_snub_dir);
-                    }
-                    else
-                    {
-                        // 3-stage DAC speed profile tied directly to calibrated vmin
-                        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
-                                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
-                        if (vmin < 1600) vmin = 1850;
-                        if (vmin > 2100) vmin = 1850;
-
-                        if (abs_err > 35)
-                        {
-                            unsigned int dac = (vmin > 250) ? (vmin - 250) : 1600;
-                            if (dac < 1500) dac = 1500;
-                            Set_DAC_Target(dac);
-                        }
-                        else if (abs_err > car_cal.turn_decel_deg)
-                        {
-                            unsigned int dac = (vmin > 100) ? (vmin - 100) : 1750;
-                            if (dac < 1600) dac = 1600;
-                            Set_DAC_Target(dac);
-                        }
-                        else
-                        {
-                            // Crawl phase: calibrated vmin with 30-count margin for differential pivot friction
-                            // Never exceeds vmin (never too high DAC / never stalls)
-                            unsigned int crawl_dac = (vmin > 30) ? (vmin - 30) : vmin;
-                            Set_DAC_Target(crawl_dac);
-                        }
-                        Apply_IoT_Motion((err > 0) ? 'R' : 'L');
-                    }
-                }
-            }
-            else
-            {
-                iot_imu_turn_active = FALSE;
-            }
-        }
-
-        if (!cmd_done && iot_cmd_ticks_left > elapsed)
-        {
-            iot_cmd_ticks_left -= elapsed;
-            if (!iot_imu_turn_active)
-            {
-                Apply_IoT_Motion(iot_active_dir);
-            }
+            iot_active_dir = 'S';
+            iot_imu_turn_active = FALSE;
+            iot_turn_elapsed_ticks = 0;
+            iot_cmd_ticks_left = 0;
+            iot_fsm_state = IOT_STATE_READY;
         }
         else
         {
-            iot_cmd_ticks_left = 0;
-            iot_imu_turn_active = FALSE;
-            iot_turn_snub_ticks = 0;
-            iot_turn_settle_ticks = 0;
-            iot_turn_snub_dir = 0;
-
-            if (iot_cmd_queue_count > 0)
+            if (iot_imu_turn_active)
             {
-                // Chain directly into next command so motors.c enforces 25ms
-                // dead-time if wheel polarity reverses between commands
-                Start_Next_Queued_Command();
+                int h = 0;
+                int yaw_rate = 0;
+                iot_turn_elapsed_ticks += elapsed;
+                if (bno055_present && BNO055_Read_Motion_Telemetry(&h, &yaw_rate))
+                {
+                    cmd_done = Cal_Turn_Step(&iot_turn_sess, h, yaw_rate, elapsed);
+                }
+                else
+                {
+                    iot_imu_turn_active = FALSE;
+                    if (iot_cmd_ticks_left > IOT_TURN_90_TICKS)
+                    {
+                        iot_cmd_ticks_left = IOT_TURN_90_TICKS;
+                    }
+                }
+            }
+
+            if (!cmd_done && iot_cmd_ticks_left > elapsed)
+            {
+                iot_cmd_ticks_left -= elapsed;
+                if (!iot_imu_turn_active)
+                {
+                    Apply_IoT_Motion(iot_active_dir);
+                }
             }
             else
             {
-                iot_active_dir = 'S';
-                All_Motors_Off();
-                Set_DAC_Target(DAC_BRAKE_VALUE);
-                iot_hold_ticks_left = IOT_CMD_DISPLAY_HOLD_TICKS;
-                iot_fsm_state = IOT_STATE_READY;
-                display_changed = TRUE;
+                iot_cmd_ticks_left = 0;
+                iot_imu_turn_active = FALSE;
+                iot_turn_elapsed_ticks = 0;
+
+                if (iot_cmd_queue_count > 0)
+                {
+                    // Chain directly into next command so motors.c enforces 25ms
+                    // dead-time if wheel polarity reverses between commands
+                    Start_Next_Queued_Command();
+                }
+                else
+                {
+                    iot_active_dir = 'S';
+                    All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    iot_hold_ticks_left = IOT_CMD_DISPLAY_HOLD_TICKS;
+                    iot_fsm_state = IOT_STATE_READY;
+                    Display_Trigger_Backlight();
+                    display_changed = TRUE;
+                }
             }
+            return;
         }
-        return;
     }
 
-    // 2. If a new motion command was queued, start it immediately
-    if (iot_cmd_queue_count > 0)
+    // 2. If a new motion command was queued and no autonomous mode owns motors, start it
+    if (iot_cmd_queue_count > 0 && (!Is_Calibration_Active() || Is_Calibration_Finished_Hold()))
     {
+        if (Is_Calibration_Finished_Hold())
+        {
+            Stop_Calibration();
+        }
         Start_Next_Queued_Command();
         return;
     }

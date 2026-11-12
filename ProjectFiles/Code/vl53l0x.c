@@ -227,6 +227,8 @@ unsigned char Init_VL53L0X(void)
     VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_SEQUENCE_CONFIG, 0xE8);
 
     vl53l0x_present = TRUE;
+    // Kick initial non-blocking range cycle so first sample is ready without blocking
+    (void)VL53L0X_Start_Range_Async();
     return TRUE;
 }
 
@@ -239,25 +241,22 @@ unsigned char VL53L0X_Is_Connected(void)
     return vl53l0x_present;
 }
 
-//------------------------------------------------------------------------------
-// Function: VL53L0X_Read_Distance_mm
-// Description: Triggers a single measurement cycle, waits for RESULT_INTERRUPT_STATUS
-//              (0x13 bits [2:0] != 0) so the ~30ms laser ranging completes before
-//              reading register 0x1E, and returns distance in mm.
-//------------------------------------------------------------------------------
-unsigned int VL53L0X_Read_Distance_mm(void)
-{
-    unsigned char buf[2];
-    unsigned int raw_dist;
-    unsigned int timeout = 500;
-    unsigned char stat = 0;
+unsigned char vl53l0x_range_pending = FALSE;
+static unsigned char vl53l0x_pending_polls = 0;
 
+//------------------------------------------------------------------------------
+// Function: VL53L0X_Start_Range_Async
+// Description: Triggers a single-shot ToF measurement using the preserved
+//              stop_variable and returns immediately without busy-waiting.
+//------------------------------------------------------------------------------
+unsigned char VL53L0X_Start_Range_Async(void)
+{
     if (!vl53l0x_present)
     {
-        return 0;
+        vl53l0x_range_pending = FALSE;
+        return FALSE;
     }
 
-    // Start single-shot measurement using preserved stop_variable
     if (!VL53L0X_Write_Register(0x80, 0x01) ||
         !VL53L0X_Write_Register(0xFF, 0x01) ||
         !VL53L0X_Write_Register(0x00, 0x00) ||
@@ -268,52 +267,78 @@ unsigned int VL53L0X_Read_Distance_mm(void)
         !VL53L0X_Write_Register(VL53L0X_REG_SYS_RANGE_START, 0x01))
     {
         vl53l0x_present = FALSE;
+        vl53l0x_range_pending = FALSE;
+        vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
+        I2C_Bus_Recover();
+        return FALSE;
+    }
+
+    vl53l0x_range_pending = TRUE;
+    vl53l0x_pending_polls = 0;
+    return TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: VL53L0X_Poll_Distance_mm
+// Description: Non-blocking range check. Starts a range cycle if none pending,
+//              reads interrupt status once without blocking, and when ready
+//              latches distance + automatically kicks the next measurement.
+//------------------------------------------------------------------------------
+unsigned int VL53L0X_Poll_Distance_mm(unsigned char *new_sample)
+{
+    unsigned char buf[2];
+    unsigned int raw_dist;
+    unsigned char stat = 0;
+
+    if (new_sample) *new_sample = FALSE;
+    if (!vl53l0x_present)
+    {
+        vl53l0x_range_pending = FALSE;
+        return 0;
+    }
+
+    if (!vl53l0x_range_pending)
+    {
+        if (!VL53L0X_Start_Range_Async())
+        {
+            return 0;
+        }
+    }
+
+    if (!VL53L0X_Read_Register(VL53L0X_REG_RESULT_INTERRUPT_STATUS, &stat))
+    {
+        vl53l0x_present = FALSE;
+        vl53l0x_range_pending = FALSE;
         vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
         I2C_Bus_Recover();
         return 0;
     }
 
-    // Poll RESULT_INTERRUPT_STATUS (0x13) bits [2:0] until measurement is done
-    while (timeout > 0)
+    if ((stat & 0x07) == 0)
     {
-        if (VL53L0X_Read_Register(VL53L0X_REG_RESULT_INTERRUPT_STATUS, &stat))
+        // Measurement still in flight (~30ms): return cached value non-blockingly
+        if (++vl53l0x_pending_polls >= 15)
         {
-            if ((stat & 0x07) != 0)
-            {
-                break;
-            }
+            vl53l0x_range_pending = FALSE;
+            vl53l0x_pending_polls = 0;
         }
-        else
-        {
-            vl53l0x_present = FALSE;
-            vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
-            I2C_Bus_Recover();
-            return 0;
-        }
-        __delay_cycles(800);
-        timeout--;
-    }
-
-    if (timeout == 0)
-    {
-        vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
-        return 0;
+        return vl53l0x_last_distance_mm;
     }
 
     if (VL53L0X_Read_Multi(0x1E, buf, 2))
     {
         raw_dist = ((unsigned int)buf[0] << 8) | buf[1];
         VL53L0X_Write_Register(VL53L0X_REG_SYSTEM_INTERRUPT_CLEAR, 0x01);
+        vl53l0x_range_pending = FALSE;
+        vl53l0x_pending_polls = 0;
 
         if (raw_dist > 2000)
         {
-            // Open corridor exceeding sensor physical measurement envelope (~2.0m)
             vl53l0x_range_status = VL53L0X_RANGE_OUT_OF_BOUNDS;
             vl53l0x_last_distance_mm = 8190;
         }
         else if (raw_dist < 20)
         {
-            // Immediate close proximity (< 20mm bumper touch)
             vl53l0x_range_status = VL53L0X_RANGE_OUT_OF_BOUNDS;
             vl53l0x_last_distance_mm = raw_dist;
         }
@@ -322,11 +347,26 @@ unsigned int VL53L0X_Read_Distance_mm(void)
             vl53l0x_range_status = VL53L0X_RANGE_VALID;
             vl53l0x_last_distance_mm = raw_dist;
         }
+
+        if (new_sample) *new_sample = TRUE;
+        // Kick next range cycle immediately so subsequent poll is ready on time
+        (void)VL53L0X_Start_Range_Async();
         return vl53l0x_last_distance_mm;
     }
 
     vl53l0x_present = FALSE;
+    vl53l0x_range_pending = FALSE;
     vl53l0x_range_status = VL53L0X_RANGE_HARDWARE_FAIL;
     I2C_Bus_Recover();
     return 0;
+}
+
+//------------------------------------------------------------------------------
+// Function: VL53L0X_Read_Distance_mm
+// Description: Compatibility wrapper using non-blocking VL53L0X_Poll_Distance_mm
+//              so foreground control loops never stall in __delay_cycles.
+//------------------------------------------------------------------------------
+unsigned int VL53L0X_Read_Distance_mm(void)
+{
+    return VL53L0X_Poll_Distance_mm(0);
 }

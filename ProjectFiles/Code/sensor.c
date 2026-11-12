@@ -46,6 +46,12 @@ unsigned int thresh_black_right = BLACK_LINE_THRESHOLD_R;
 unsigned int thresh_gray_left   = GRAY_LINE_THRESHOLD_L;
 unsigned int thresh_gray_right  = GRAY_LINE_THRESHOLD_R;
 
+volatile unsigned int ir_cal_delay_ticks = 0;
+static unsigned int ir_cal_last_tick     = 0;
+
+extern volatile unsigned int time_ticks_5ms;
+extern volatile unsigned char display_changed;
+
 void Init_ADC(void)
 {
     ADCCTL0 &= ~ADCENC;
@@ -229,7 +235,8 @@ void Emitter_Toggle(void)
 
 void Init_Calibration(void)
 {
-    cal_step          = CAL_STEP_LIVE;
+    ir_cal_delay_ticks = 0;
+    cal_step           = CAL_STEP_LIVE;
     cal_ambient_left  = DEFAULT_AMBIENT_L;
     cal_ambient_right = DEFAULT_AMBIENT_R;
     cal_white_left    = DEFAULT_WHITE_L;
@@ -311,6 +318,52 @@ void Advance_Calibration_Step(void)
             Emitter_On();
             cal_step = CAL_STEP_LIVE;
             break;
+    }
+}
+
+void Request_IR_Calibration_Step_Delayed(void)
+{
+    if (cal_step == CAL_STEP_SUMMARY)
+    {
+        ir_cal_delay_ticks = 0;
+        Advance_Calibration_Step();
+        Display_Trigger_Backlight();
+        return;
+    }
+    if (ir_cal_delay_ticks > 0)
+    {
+        return; // Already counting down
+    }
+    ir_cal_delay_ticks = 300U; // 1.5s (300 x 5ms) hand-clearance delay
+    ir_cal_last_tick   = time_ticks_5ms;
+    Display_Trigger_Backlight();
+}
+
+void Cancel_IR_Calibration_Delay(void)
+{
+    ir_cal_delay_ticks = 0;
+}
+
+void Run_IR_Cal_Tick(void)
+{
+    unsigned int now = time_ticks_5ms;
+    unsigned int elapsed = now - ir_cal_last_tick;
+    ir_cal_last_tick = now;
+
+    if (ir_cal_delay_ticks == 0 || elapsed == 0)
+    {
+        return;
+    }
+    if (ir_cal_delay_ticks > elapsed)
+    {
+        ir_cal_delay_ticks -= elapsed;
+    }
+    else
+    {
+        ir_cal_delay_ticks = 0;
+        Advance_Calibration_Step();
+        Display_Trigger_Backlight();
+        display_changed = TRUE;
     }
 }
 

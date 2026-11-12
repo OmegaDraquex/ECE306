@@ -98,11 +98,49 @@
 
 // Precision Turn Parameters
 #define TURN_DECEL_ANGLE_DEG         (25)    // Begin deceleration when within 25 degrees
-#define TURN_DEADBAND_DEG            (2)     // Stop within +/- 2 degrees
+#define TURN_DEADBAND_DEG            (2)     // Stop/snub trigger threshold (+/- 2 deg)
+#define TURN_SETTLE_TOL_DEG          (2)     // Post-settle overshoot tolerance (+/- 2 deg)
+#define TURN_SETTLE_TICKS            (20)    // 100ms stationary settle before error check
+#define TURN_MAX_CORR_ATTEMPTS       (2)     // Max overshoot micro-correction passes
+#define CAL_PRE_START_TICKS          (300)   // 1.5s hands-off delay after button press
+
+// Unified Speed Tier System (all DAC voltages derived dynamically from Vmin)
+typedef enum {
+    SPEED_TIER_CRAWL = 0, // Minimum guaranteed motion over caster/wheel stiction
+    SPEED_TIER_SLOW  = 1, // Controlled slow speed (strictly above breakaway)
+    SPEED_TIER_MED   = 2, // Default cruise speed
+    SPEED_TIER_FAST  = 3  // High-speed sprint / calibration fast sweep
+} Cal_Speed_Tier_t;
+
+// Unified 2-Phase Self-Correcting Turn Session
+typedef enum {
+    TURN_PHASE_SPIN = 0,
+    TURN_PHASE_SNUB,
+    TURN_PHASE_SETTLE,
+    TURN_PHASE_CORRECT,
+    TURN_PHASE_DONE
+} Cal_Turn_Phase_t;
+
+typedef struct {
+    Cal_Turn_Phase_t phase;
+    int              target_heading;
+    int              rotated_deg;
+    int              last_heading;
+    unsigned char    direct_lock;
+    unsigned int     phase_ticks;
+    unsigned char    snub_ticks_target;
+    unsigned char    snub_cw;
+    unsigned char    corr_attempts;
+    unsigned int     total_ticks;
+    unsigned int     timeout_ticks;
+    int              first_settle_err;
+    int              final_err_deg;
+} Cal_Turn_Session_t;
 
 // Calibration State Machine Identifiers
 typedef enum {
     CAL_STATE_IDLE = 0,
+    CAL_STATE_PRE_START_DELAY,
     CAL_STATE_VMIN_INIT,
     CAL_STATE_VMIN_RAMP_LEFT,
     CAL_STATE_VMIN_HOLD_LEFT,
@@ -274,9 +312,25 @@ typedef struct {
     unsigned int step_index;          // Current step index (1..4)
     unsigned int step_tof_mm;         // Held ToF reading at step pause
     long         step_flow_y;         // Held Flow Y count at step pause
+    unsigned int pre_start_ticks_left;// Countdown ticks remaining in pre-start delay
+    Cal_State_t  pre_start_next_state;// Target state once pre-start delay completes
 } Cal_Display_Snapshot_t;
 
 void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out);
+
+//------------------------------------------------------------------------------
+// Unified Speed, Steering & Self-Correcting Turn Helpers
+//------------------------------------------------------------------------------
+unsigned int Cal_Get_Vmin_Effective(void);
+unsigned int Cal_Get_Speed_DAC(Cal_Speed_Tier_t tier);
+void Cal_Get_Tier_Trim(Cal_Speed_Tier_t tier, unsigned int *trim_l, unsigned int *trim_r);
+void Cal_Drive_Straight_OpenLoop(Cal_Speed_Tier_t tier, unsigned char is_forward);
+void Cal_Reset_Straight_PID(int target_heading);
+void Cal_Drive_Straight_Locked(Cal_Speed_Tier_t tier, int target_heading, int cur_heading, int yaw_rate, unsigned char is_forward);
+void Cal_Turn_Start(Cal_Turn_Session_t *s, int start_heading, int delta_deg, unsigned char direct_lock, unsigned int timeout_ticks);
+unsigned char Cal_Turn_Step(Cal_Turn_Session_t *s, int cur_heading, int yaw_rate, unsigned int elapsed_ticks);
+unsigned char Is_Calibration_Finished_Hold(void);
+unsigned char Cal_Accessed_I2C_This_Tick(void);
 
 //------------------------------------------------------------------------------
 // Calibration Function Prototypes

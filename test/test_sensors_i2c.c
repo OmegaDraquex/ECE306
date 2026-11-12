@@ -15,7 +15,9 @@
 #include "Include/bno055.h"
 #include "Include/vl53l0x.h"
 #include "Include/optical_flow.h"
+#include "Include/calibration.h"
 #include "test/mocks/mock_i2c.h"
+#include <string.h>
 
 extern volatile unsigned int DAC_data;
 extern unsigned char left_bridge_dir;
@@ -176,6 +178,216 @@ void test_i2c_bus_scanner_and_pin_states(void)
     TEST_PASS();
 }
 
+void test_flow_8byte_squal_low_qual_fault(void)
+{
+    TEST_CASE("Optical Flow 8-Byte Low SQUAL (<20) Fault & Formatter");
+
+    char line[11];
+    Mock_I2C_Reset();
+    Init_Flow_Sensor();
+    DAC_data = 1800; left_bridge_dir = MOTOR_DIR_FWD; right_bridge_dir = MOTOR_DIR_FWD;
+
+    // Healthy SQUAL=85, valid SPI
+    Mock_I2C_Set_Flow_Bridge(TRUE, 5, 40);
+    Mock_I2C_Set_Flow_Health(85, FLOW_HEALTH_FLAG_SPI_OK | FLOW_HEALTH_FLAG_SQUAL, 500);
+    ASSERT_TRUE(Flow_Update_Odometry());
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_OK);
+    Flow_Format_Health_Line(line);
+    ASSERT_EQ(strncmp(line, "OK  SQ:085", 10), 0);
+
+    // Drop SQUAL to 12 (< FLOW_SQUAL_MIN) -> FLOW_HEALTH_LOW_QUAL
+    Mock_I2C_Set_Flow_Health(12, FLOW_HEALTH_FLAG_SPI_OK, 500);
+    Flow_Update_Odometry();
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_LOW_QUAL);
+    Flow_Format_Health_Line(line);
+    ASSERT_EQ(strncmp(line, "LOW SQ:012", 10), 0);
+
+    TEST_PASS();
+}
+
+void test_flow_8byte_spi_err_fault(void)
+{
+    TEST_CASE("Optical Flow 8-Byte XIAO SPI Hardware Fault Flag");
+
+    char line[11];
+    Mock_I2C_Reset();
+    Init_Flow_Sensor();
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 0);
+    Mock_I2C_Set_Flow_Health(0, 0x00, 0); // Bit 0 (SPI_OK) cleared
+    Flow_Update_Odometry();
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_SPI_ERR);
+    Flow_Format_Health_Line(line);
+    ASSERT_EQ(strncmp(line, "SPI ERROR ", 10), 0);
+
+    TEST_PASS();
+}
+
+void test_flow_linear_stall_detection(void)
+{
+    TEST_CASE("Optical Flow Linear Drive Stall Detection (Zero Deltas While Driving)");
+
+    char line[11];
+    Mock_I2C_Reset();
+    Init_Flow_Sensor();
+    DAC_data = 1800; // Driving active
+    left_bridge_dir = MOTOR_DIR_FWD;
+    right_bridge_dir = MOTOR_DIR_FWD;
+
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 0);
+    Mock_I2C_Set_Flow_Health(90, FLOW_HEALTH_FLAG_SPI_OK | FLOW_HEALTH_FLAG_SQUAL, 400);
+    for (int i = 0; i < FLOW_STALL_POLL_LIMIT; i++)
+    {
+        Flow_Update_Odometry();
+    }
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_STALL);
+    Flow_Format_Health_Line(line);
+    ASSERT_EQ(strncmp(line, "FLOW STALL", 10), 0);
+
+    // Resume motion -> stall clears automatically
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 50);
+    Flow_Update_Odometry();
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_OK);
+
+    TEST_PASS();
+}
+
+void test_flow_spin_exempt_from_linear_stall(void)
+{
+    TEST_CASE("Optical Flow In-Place Spin Exempt From False Linear Stall");
+
+    Mock_I2C_Reset();
+    Init_Flow_Sensor();
+    DAC_data = 1800; // Active spin voltage!
+    left_bridge_dir = MOTOR_DIR_FWD;
+    right_bridge_dir = MOTOR_DIR_REV; // Spinning CW in place -> linear delta ~0 is normal!
+
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 0);
+    Mock_I2C_Set_Flow_Health(90, FLOW_HEALTH_FLAG_SPI_OK | FLOW_HEALTH_FLAG_SQUAL, 400);
+    for (int i = 0; i < FLOW_STALL_POLL_LIMIT + 5; i++)
+    {
+        Flow_Update_Odometry();
+    }
+    // Must NEVER false-trip linear stall during in-place pivot!
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_OK);
+
+    TEST_PASS();
+}
+
+void test_flow_stationary_drift_detection(void)
+{
+    TEST_CASE("Optical Flow Stationary Noise Drift Error Classification");
+
+    char line[11];
+    Mock_I2C_Reset();
+    Init_Flow_Sensor();
+    DAC_data = 2725; left_bridge_dir = MOTOR_DIR_OFF; right_bridge_dir = MOTOR_DIR_OFF;
+
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 6); // >3 counts while stopped!
+    Mock_I2C_Set_Flow_Health(90, FLOW_HEALTH_FLAG_SPI_OK | FLOW_HEALTH_FLAG_SQUAL, 400);
+    Flow_Update_Odometry();
+    ASSERT_TRUE(flow_drift_error);
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_DRIFT);
+    Flow_Format_Health_Line(line);
+    ASSERT_EQ(strncmp(line, "DRIFT ERR ", 10), 0);
+
+    Flow_Reset_Origin();
+    ASSERT_FALSE(flow_drift_error);
+
+    TEST_PASS();
+}
+
+void test_flow_accum_to_cm_division_free(void)
+{
+    TEST_CASE("Optical Flow Accum-To-Cm Signed Division-Free Conversion");
+
+    Init_Vehicle_Calibration();
+    car_cal.flow_counts_per_cm = 800;
+    ASSERT_EQ(Flow_Accum_To_Cm(0), 0);
+    ASSERT_EQ(Flow_Accum_To_Cm(1600), 2);
+    ASSERT_EQ(Flow_Accum_To_Cm(-2400), -3);
+    ASSERT_EQ(Flow_Accum_To_Cm(12000), 15);
+
+    car_cal.flow_counts_per_cm = 400; // Custom floor scale
+    ASSERT_EQ(Flow_Accum_To_Cm(2000), 5);
+
+    TEST_PASS();
+}
+
+void test_vl53l0x_non_blocking_async_polling(void)
+{
+    TEST_CASE("VL53L0X Non-Blocking Async Polling & Cached Value Preservation");
+
+    unsigned char fresh = TRUE;
+    Mock_I2C_Reset();
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 412);
+    Mock_I2C_Set_VL53L0X_Ready(TRUE);
+    ASSERT_TRUE(Init_VL53L0X());
+
+    // First ready poll returns raw 412mm, new_sample = TRUE
+    unsigned int d = VL53L0X_Poll_Distance_mm(&fresh);
+    ASSERT_TRUE(fresh);
+    ASSERT_EQ(d, 412U);
+
+    // Not ready -> returns immediately with fresh = FALSE and preserves cached 412mm!
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 999);
+    Mock_I2C_Set_VL53L0X_Ready(FALSE);
+    d = VL53L0X_Poll_Distance_mm(&fresh);
+    ASSERT_FALSE(fresh);
+    ASSERT_EQ(d, 412U);
+
+    // Becomes ready -> updates to 999mm
+    Mock_I2C_Set_VL53L0X_Ready(TRUE);
+    d = VL53L0X_Poll_Distance_mm(&fresh);
+    ASSERT_TRUE(fresh);
+    ASSERT_EQ(d, 999U);
+
+    TEST_PASS();
+}
+
+void test_vl53l0x_out_of_range_and_disconnect_async(void)
+{
+    TEST_CASE("VL53L0X Async Out-Of-Range (8190mm) & Disconnect Fault");
+
+    unsigned char fresh = FALSE;
+    Mock_I2C_Reset();
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 8190);
+    Mock_I2C_Set_VL53L0X_Ready(TRUE);
+    ASSERT_TRUE(Init_VL53L0X());
+
+    unsigned int d = VL53L0X_Poll_Distance_mm(&fresh);
+    ASSERT_TRUE(fresh);
+    ASSERT_EQ(d, 8190U);
+    ASSERT_EQ(vl53l0x_range_status, VL53L0X_RANGE_OUT_OF_BOUNDS);
+
+    // Simulate physical unplug
+    Mock_I2C_Set_VL53L0X_Present(FALSE, 0);
+    d = VL53L0X_Poll_Distance_mm(&fresh);
+    ASSERT_FALSE(fresh);
+    ASSERT_FALSE(vl53l0x_present);
+    ASSERT_EQ(vl53l0x_range_status, VL53L0X_RANGE_HARDWARE_FAIL);
+
+    TEST_PASS();
+}
+
+void test_flow_disconnect_health_reporting(void)
+{
+    TEST_CASE("Optical Flow Disconnect Health & 10-Char Line Format");
+
+    char line[11];
+    Mock_I2C_Reset();
+    Init_Flow_Sensor();
+    ASSERT_TRUE(flow_sensor_present);
+
+    Mock_I2C_Set_Flow_Bridge(FALSE, 0, 0);
+    ASSERT_FALSE(Flow_Update_Odometry());
+    ASSERT_FALSE(flow_sensor_present);
+    ASSERT_EQ(Flow_Get_Health(), FLOW_HEALTH_DISCONN);
+    Flow_Format_Health_Line(line);
+    ASSERT_EQ(strncmp(line, "NO SENSOR ", 10), 0);
+
+    TEST_PASS();
+}
+
 void run_sensors_i2c_tests(void)
 {
     TEST_SUITE_START("I2C Sensors (BNO055, VL53L0X, Optical Flow) & Bus Scanner");
@@ -184,4 +396,13 @@ void run_sensors_i2c_tests(void)
     test_vl53l0x_tof_driver();
     test_optical_flow_odometry();
     test_i2c_bus_scanner_and_pin_states();
+    test_flow_8byte_squal_low_qual_fault();
+    test_flow_8byte_spi_err_fault();
+    test_flow_linear_stall_detection();
+    test_flow_spin_exempt_from_linear_stall();
+    test_flow_stationary_drift_detection();
+    test_flow_accum_to_cm_division_free();
+    test_vl53l0x_non_blocking_async_polling();
+    test_vl53l0x_out_of_range_and_disconnect_async();
+    test_flow_disconnect_health_reporting();
 }

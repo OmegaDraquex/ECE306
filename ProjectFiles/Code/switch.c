@@ -72,6 +72,7 @@ void switch_control(void)
         return;
     }
 
+    Display_Trigger_Backlight();
     mode = Get_Selected_Test_Mode();
 
     // Handle Switch 1 actuation
@@ -105,7 +106,7 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_IR_CAL:
-                Advance_Calibration_Step();
+                Request_IR_Calibration_Step_Delayed();
                 break;
 
             case TEST_MODE_MOTOR_SUITE:
@@ -185,6 +186,7 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_IR_CAL:
+                Cancel_IR_Calibration_Delay();
                 Init_Calibration();
                 break;
 

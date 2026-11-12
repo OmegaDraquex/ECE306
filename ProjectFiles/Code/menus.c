@@ -26,6 +26,7 @@ void Ensure_LCD_4Line(void)
     {
         lcd_4line();
         lcd_is_big_mid = FALSE;
+        Display_Trigger_Backlight();
     }
 }
 
@@ -35,6 +36,7 @@ void Ensure_LCD_Big_Mid(void)
     {
         lcd_BIG_mid();
         lcd_is_big_mid = TRUE;
+        Display_Trigger_Backlight();
     }
 }
 

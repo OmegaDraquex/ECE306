@@ -139,10 +139,10 @@ Use `Set_DAC_Target(val)` to dynamically change physical vehicle speed.
   - `DEFAULT_DAC_VMIN_LEFT = 1950` (~4.65V)
   - `DEFAULT_DAC_VMIN_RIGHT = 1850` (~4.85V)
 
-### 3.4 LCD Backlight PWM Dimming (P6.0 / Timer B3.1)
-- **Pin & Timer:** `P6.0` connects to DOGS104 LCD backlight, multiplexed with `TB3.1`.
-- **PWM Configuration:** Runs at 8 kHz (shared with Timer B3 motor carrier).
-- **Power Conservation:** Default duty cycle is set to **25%** (`TB3CCR1 = LCD_BACKLITE_DIM = 250`), reducing backlight current draw by 75% while maintaining clean readability.
+### 3.4 LCD Backlight Smart Auto-Off Power Policy (`P6.0` / Timer B3.1)
+- **Pin & Timer:** `P6.0` connects to DOGS104 LCD backlight, multiplexed with `TB3.1` at 8 kHz (shared with Timer B3 motor carrier).
+- **Power Conservation (5.0s Auto-Off):** Active level is **25%** (`TB3CCR1 = LCD_BACKLITE_DIM = 250`). `Timer0_B0_ISR` decrements `backlight_timer_ticks` every 5 ms and sets `TB3CCR1 = LCD_BACKLITE_OFF` (0) after 5.0 seconds (`LCD_BACKLITE_TIMEOUT_TICKS = 1000`).
+- **Wakeup Triggers (`Display_Trigger_Backlight()`):** Re-enables `LCD_BACKLITE_DIM` and resets the 1000-tick countdown on boot, SW1/SW2 presses, thumbwheel mode changes, `Ensure_LCD_Big_Mid()`/`4Line` transitions, valid Wi-Fi IP updates/commands, and calibration `*_DONE` completion states.
 
 ---
 
@@ -171,38 +171,48 @@ Use `Set_DAC_Target(val)` to dynamically change physical vehicle speed.
 
 ---
 
-## 5. Autonomous Master Calibration & Spatial Clearance Engine
+## 5. Unified Vmin-Anchored Motion, Closed-Loop Steering & Safety Architecture
 
-Implemented in `ProjectFiles/Code/calibration.c` and header `calibration.h`.
+Implemented in `ProjectFiles/Code/calibration.c` (`calibration.h`) and shared by `serial.c`, `sensor.c`, and `test_modes.c`.
 
-### 5.1 The Master Autonomous Sequence (`^1234C0000` / `^C`)
-1. **Queue Purge:** Instantly aborts any driving motion, flushes the motion FIFO queue, and sets DAC to 2725.
-2. **360° Panoramic Clearance Scan (`CAL_STATE_SCAN360_INIT` & `RUN`):**
-   - Regulates DAC motor rail voltage at gentle breakaway speed ($V_{min}$ / `2450`, ~2.9V - 3.2V) with full trimmed PWM (`PWM_DRIVE_LEFT`, `PWM_DRIVE_RIGHT`).
-   - Slowly spins clockwise in place for 3.75s (750 ticks of 5ms).
-   - Samples VL53L0X ToF rangefinder every 20ms.
-   - Filters out sensor errors: only readings between $120\text{ mm}$ and $2500\text{ mm}$ are accepted.
-   - Tracks `scan360_max_dist_mm` and records the exact BNO055 heading (`scan360_best_heading`) offering the greatest open clearance.
-3. **Closed-Loop Corridor Alignment (`CAL_STATE_SCAN360_ALIGN`):**
-   - Calculates heading error using `cur_err = PID_Compute_Heading_Error(turn_target_heading, heading)`.
-   - Dynamic DAC Deceleration: Sets DAC to `DAC_CREEP_VALUE` (2400) when $|err| > 25^\circ$, and drops to crawl speed (2550) when within $25^\circ$.
-   - Stops within a stable $\pm 3^\circ$ deadband and requires 150ms (30 ticks) in-window settling.
-4. **Straight-Line PWM Trim Optimization (`CAL_STATE_TRIM_INIT` $\to$ `DONE`):**
-   - **Active Safety Guard:** Reads ToF distance directly ahead before moving. If obstacle $< 200\text{ mm}$, **refuses forward drive** and transitions to reverse pause.
-   - **Active Collision Abort:** While moving forward, samples ToF every 50ms. If distance drops below $150\text{ mm}$ (`TOF_COLLISION_ABORT_MM`), immediately kills motors and aborts early.
-   - Runs 2.5s forward, pauses 50ms (H-bridge dead-time), and runs 2.5s reverse.
-   - Evaluates heading drift via BNO055 and adjusts steering trim `pwm_trim_left` / `pwm_trim_right` until drift $\le 1.0^\circ$.
+### 5.1 Unified Speed Tier & Uneven L/R Suspension Compensation
+- **No Arbitrary DAC Magic Numbers:** Never hardcode `1800` / `2050` / `1400` in motion state machines. All driving and turning DAC targets derive dynamically from FRAM-persisted `Vmin` via `Cal_Get_Vmin_Effective()` and `Cal_Get_Speed_DAC(Cal_Speed_Tier_t tier)`.
+- **Rigid Chassis Suspension Rule:** Because the chassis lacks independent L/R suspension, one drive wheel often carries less normal force and stalls earlier than the other. `Cal_Get_Vmin_Effective()` returns `min(car_cal.dac_vmin_left, car_cal.dac_vmin_right)` (the **stronger/higher voltage** of the two wheels, lower DAC count), guaranteeing both motors overcome static friction reliably on uneven floors:
+  - `SPEED_TIER_CRAWL`: `vmin_eff - 120` (clamped `[1600, 1980]`) — overcome rear plastic caster & wheel stiction during turn micro-corrections.
+  - `SPEED_TIER_SLOW`: `vmin_eff - 150` (clamped `[1550, 1950]`) — precision decel / reverse back-off.
+  - `SPEED_TIER_MED`: `vmin_eff - 250` (clamped `[1400, 1850]`) — default Wi-Fi & navigator cruise.
+  - `SPEED_TIER_FAST`: `vmin_eff - 350` (clamped `[1250, 1700]`) — Roomba / fast straight legs (respecting ~6.2V booster cap).
+
+### 5.2 9-DOF Closed-Loop Straight Drive vs. Motor Calibration Suite Exemption
+- **`Cal_Drive_Straight_Locked(tier, target_heading, cur_heading, yaw_rate, is_forward)`:** Active in **ALL** straight driving modes (`Shuttle` Fwd & Rev, `Slalom` Fwd & Rev, `Roomba` Fwd & Rev, and Wi-Fi `^1234F`/`^1234B`). Sets `Set_DAC_Target(Cal_Get_Speed_DAC(tier))`, applies calibrated feedforward `Cal_Get_Tier_Trim()`, and layers BNO055 heading PI + gyro yaw-rate D damping (inverting correction sign automatically when `is_forward == FALSE`).
+- **`Cal_Drive_Straight_OpenLoop(tier, is_forward)`:** Used **strictly** inside the Motor Calibration Suite (`CAL_STATE_SUITE_*`) forward/reverse trim discovery legs so 9-DOF feedback never masks raw wheel/chassis skew while measuring motor trim offsets.
+- **Start-Heading Motor Suite (No 360° Scan):** `CAL_STATE_SUITE_INIT` captures `suite_start_heading`, runs Left/Right `Vmin` breakaway discovery (`current_dac <= 2400`, `|yaw_rate| >= 4 dps` for 2 samples, 500 ms settle), aligns **back to `suite_start_heading`** via `Cal_Turn_Start`/`Cal_Turn_Step`, checks non-blocking VL53L0X forward clearance (`< 220 mm` aborts cleanly, whereas `8190 mm` / `VL53L0X_RANGE_OUT_OF_BOUNDS` is treated as open clear room), runs 3-speed open-loop trims, and persists to FRAM (`0xA55A` magic + `dac_vmin_*`/`trim_*` bounds validation in `Init_Vehicle_Calibration()`).
+
+### 5.3 2-Phase Self-Correcting Precision Turns (`Cal_Turn_Start` / `Cal_Turn_Step`)
+- **Delta Ticks Contract:** `Cal_Turn_Step(s, heading, yaw_rate, delta_ticks)` expects **incremental ticks since the prior call** (e.g., `1U` in 5 ms `Run_Calibration_Tick()`, `elapsed` in `Run_Project_9()`), NOT cumulative timers.
+- **Phase Flow:**
+  1. `TURN_PHASE_SPIN`: Decelerates from `SPEED_TIER_MED` -> `SLOW` (inside `turn_decel_deg`) -> `CRAWL` (rear caster friction compensation) with dynamic yaw-rate lead trigger (`2 + (abs_yaw >> 5)` deg).
+  2. `TURN_PHASE_SNUB`: Fires a brief counter-torque pulse (`CRAWL` DAC, 2–4 ticks) to arrest rotational inertia.
+  3. `TURN_PHASE_SETTLE`: Waits 100 ms (`TURN_SETTLE_TICKS = 20`) with motors off (`DAC_BRAKE_VALUE`), recording `first_settle_err` on the first settle.
+  4. `TURN_PHASE_CORRECT`: If `|err| > TURN_SETTLE_TOL_DEG` (`2` deg), performs up to `TURN_MAX_CORR_ATTEMPTS` (`2`) closed-loop `SPEED_TIER_CRAWL` micro-correction pulses (capped at 300 ms each) to eliminate overshoot/undershoot on worn rear casters.
+
+### 5.4 Standardized 1.5s Pre-Start Delays & Non-Locking Mode Exits
+- **Hands-Off Pre-Start (`CAL_STATE_PRE_START_DELAY`, `300` ticks = 1.5s):** Modes 3, 5, 6, 7, and 9 hold all motors off (`DAC_BRAKE_VALUE`), display `WAIT x.xs` / `HANDS OFF` / `SW2: ABORT`, and start cleanly only after 1.5s.
+- **Mode 4 IR Calibration Delay (`Request_IR_Calibration_Step_Delayed()`):** Waits 1.5s (`300` ticks) without touching emitters until capture fires, letting the user clear their hand before sampling ambient/black/white thresholds.
+- **Instant Dial Dismissal:** `Run_Test_Modes()` checks thumbwheel dial movement **before** `Is_Calibration_Active()`, immediately cancelling passive `*_DONE` holds (`Is_Calibration_Finished_Hold()`) or `CAL_STATE_PRE_START_DELAY` countdowns. Wi-Fi commands in `Run_Project_9()` likewise preempt passive `*_DONE` holds once finished.
 
 ---
 
-## 6. Optical Flow Odometry & Stability Architecture
+## 6. Optical Flow 8-Byte Health, Non-Blocking ToF & Timing Budget
 
-Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
+Implemented in `ProjectFiles/Code/optical_flow.c` (`optical_flow.h`), `vl53l0x.c`, and `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge/`.
 
-- **Hardware:** PMW3901 sensor interfaced to Seeed Studio XIAO SAMD21 over SPI; XIAO communicates with MSP430 over I2C at address `0x30`.
-- **Stationary Gating:** Odometry counts are only accumulated while motors are actively driven (`DAC_data < 2650` and H-bridge active).
-- **Post-Halt Freeze & Auto-Zero:** When motors stop, the final reading is frozen on the LCD for 3.0 seconds (600 ticks of 5ms), allowing the user to read distance, then automatically clears to 0.
-- **Drift Error Detection:** If $> 3$ counts arrive while the car is stationary, `flow_drift_error = TRUE` is flagged and `DRIFT ERR` is displayed on the LCD.
+- **8-Byte XIAO I2C Frame (`0x30`):** `[dX_H, dX_L, dY_H, dY_L, SQUAL, health_flags, shutter_H, shutter_L]`. `health_flags` bit `0x01` confirms live PMW3901 SPI PID (`0x49`) readback on the SAMD21 bridge; bit `0x02` indicates `SQUAL >= 20`. **Important:** Flash `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge` via `arduino-cli` after firmware updates.
+- **Composite Health Classifier (`Flow_Get_Health()`):** Classifies `FLOW_HEALTH_DISCONN`, `FLOW_HEALTH_SPI_ERR`, `FLOW_HEALTH_DRIFT` (`> 3` spurious counts while stationary), `FLOW_HEALTH_STALL` ($\ge 5$ consecutive polls with `0` movement during **linear** driving; in-place spins `left_bridge_dir != right_bridge_dir` are exempt), `FLOW_HEALTH_LOW_QUAL` (`SQUAL < 20`), or `FLOW_HEALTH_OK`. `Flow_Reset_Origin()` clears latched drift/stall flags along with accumulators.
+- **Zero-Blocking Polling & Timing Discipline:**
+  - `VL53L0X_Poll_Distance_mm(&fresh)` replaces busy waits with async register status checks (`0x13` ready bit) and cached distance fallback.
+  - `Run_Calibration_Tick()` polls BNO055 at **100 Hz** (every 10 ms) in active motion/turns and downshifts to **10 Hz** (100 ms) during waits/holds. `Cal_Accessed_I2C_This_Tick()` prevents duplicate `Ensure_Sensors_Initialized()` I2C probes on the same tick.
+  - All hot math (`TICKS_5MS_TO_TENTHS`, `Flow_Accum_To_Cm`, `HEXtoBCD` / `Format_Battery_Line`) avoids runtime `%` and `/` on MSP430.
 
 ---
 
@@ -267,41 +277,45 @@ Implemented in `ProjectFiles/Code/optical_flow.c` and header `optical_flow.h`.
   - Line 2: Live IMU heading `HDG: xxxxD`.
   - Line 3: Live secondary telemetry (`ERR`, `DRF`, `X: +xxxx`, `BUMP: xxxx`).
   - Line 4: Live tertiary telemetry (`DAC`, `Y: +xxxx`, `WIFI 10HZ`).
-- **Sensors & Speed Architecture:** BNO055, VL53L0X, and PMW3901 are active on shared bit-bang I2C bus (`P2.0`/`P3.4`). Timer B3 PWM is strictly 100% minus trim. Speed is strictly governed by SAC3 DAC motor rail voltage. LCD backlight runs on TB3.1 PWM at 25% duty cycle to conserve battery power.
+- **Sensors & Speed Architecture:** BNO055, VL53L0X (non-blocking async ranging), and XIAO PMW3901 (8-byte SPI/SQUAL/drift/stall health packet) stay initialized across all modes; Wi-Fi `Run_Project_9()` executes in the background across all modes. Timer B3 PWM is strictly 100% minus feedforward trim + 9-DOF PID steering lock (`Cal_Drive_Straight_Locked`), while speed is 100% governed by `Vmin`-anchored SAC3 DAC tiers. LCD backlight (`TB3.1` at 25% duty) auto-dims to 0% after 5.0s idle and wakes on buttons, dial turns, `BigMid` swaps, Wi-Fi events, and completion holds.
 
-### 8.2 Testing & Flashing Procedure
-1. **Build Firmware:**
+### 8.2 Host Verification Suite (`run_tests.ps1`)
+Run the 114-test desktop GCC hardware-emulation verification suite (PID math, sensor/BCD/MPY32, H-bridge dead-time & unified DAC/trim tiers, 8-byte flow & async ToF I2C mocks, 10-mode FSM & backlight lifecycle, ESP32/UART parser & 9-DOF Wi-Fi turns/straight lock, calibration/FRAM persistence, and 25 multi-module edge-case integration tests):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\run_tests.ps1
+```
+
+### 8.3 Hardware Testing & Flashing Procedure (macOS)
+1. **Build MSP430 Firmware:**
    ```bash
    /Applications/ti/ccs1281/ccs/utils/bin/gmake -C ProjectFiles/Release all
    ```
-2. **Flash Firmware via DSLite:**
+2. **Flash MSP430 via DSLite:**
    ```bash
    /Applications/ti/ccs1281/ccs/ccs_base/DebugServer/bin/DSLite load \
      --config="/Users/ajbianchi/Documents/ECE306/ESP32/IOT_Program_compiled/IOT Program Compiled/targetConfigs/MSP430FR2355.ccxml" \
      "/Users/ajbianchi/Documents/ECE306/ProjectFiles/Release/ProjectFiles.out"
    ```
-3. **Power Cycle:**
-   - Turn the car battery switch OFF, wait 2 seconds, turn ON to re-energize the LT1935 5V booster rail and I2C sensors.
-4. **Floor Execution:**
-   - Turn thumbwheel to Mode 6: Press SW1 to run Master Autonomous Calibration (Vmin -> 360 scan -> align -> back-and-forth trim -> FRAM save).
-   - Turn thumbwheel to Mode 7 (fully clockwise): Press SW1 for Square; press SW2 for Circle.
+3. **Flash Seeed XIAO SAMD21 Optical Flow Bridge (8-Byte Health Firmware):**
+   ```bash
+   /Applications/Arduino\ IDE.app/Contents/Resources/app/lib/backend/resources/arduino-cli upload \
+     -p /dev/cu.usbmodem101 --fqbn Seeeduino:samd:seeed_XIAO_m0 \
+     Arduino_Bridge/XIAO_PMW3901_I2C_Bridge
+   ```
+4. **Power Cycle:** Turn battery switch OFF (2s) then ON so LT1935 5V rail powers I2C sensors cleanly after USB insertion.
+5. **Floor Execution:** Select Mode 5 (`SUITE`) -> press SW1 (hands off for 1.5s countdown) to calibrate FRAM `Vmin` & 3-speed trims along your starting corridor, then Mode 6 (`ADAPT TURN`) -> SW1 to tune `turn_decel_deg` for the floor surface.
 
 ---
 
-## 9. Key Areas for Future Improvement & Investigation
+## 9. Solved Architecture Items & Remaining Mechanical Notes
 
-Any incoming agent should look toward these targeted domains for architectural improvement:
+### 9.1 Implemented & Verified Solutions
+- **FRAM Vmin + 3-Speed Trim + Bounds Validation (`SOLVED`):** Persisted in FRAM (`#pragma PERSISTENT(fram_cal)`, `0xA55A` magic) with strict bounds checks on `dac_vmin_*`, `trim_*`, `flow_counts_per_cm`, `tof_offset_mm`, and `turn_decel_deg`.
+- **Self-Correcting Precision Turns (`SOLVED`):** `Cal_Turn_Step()` performs predictive lead braking, counter-torque snub, 100 ms settle, and up to 2 `SPEED_TIER_CRAWL` micro-corrections across overshoot/undershoot and 0°/360° wraparound boundaries.
+- **Universal 9-DOF Straight Lock + Always-On Wi-Fi/Sensors (`SOLVED`):** All straight drives outside Motor Suite calibration legs use `Cal_Drive_Straight_Locked()`, while `Run_Project_9()` and background sensor health polling stay alive in every thumbwheel mode.
+- **Smart Power & Latency Budget (`SOLVED`):** 5.0s auto-off LCD backlight (`TB3.1`), non-blocking async VL53L0X ranging, 100 Hz / 10 Hz dynamic BNO055 polling, zero runtime `%`/`/`, and zero `__delay_cycles` in motion loops.
 
-### 9.1 Sensor Calibration & Trust Harmonization
-- **ToF Rangefinder Empirical Curve (SOLVED):** Verified flat $+6\text{ mm}$ systematic offset across $14.6\text{ cm} - 56.2\text{ cm}$. Embedded in firmware as `DEFAULT_TOF_OFFSET_MM = 6` with FRAM persistence.
-- **Optical Flow Surface Scaling (SOLVED):** Discovered `800 counts/cm` ($R^2 = 0.9527$) on low-pile carpet via 4-step ladder back-off. Embedded in firmware as `DEFAULT_FLOW_COUNTS_PER_CM = 800` with FRAM persistence.
-- **ToF Reflection & Outlier Filtering:** Optical reflections off glossy surfaces or deep voids produce out-of-range readings. Handled by explicit bounds checks (`raw_dist >= 2000` / `8190mm` indicates clear path).
-
-### 9.2 Kinematic & Speed Profile Tuning
-- **Dynamic Vmin Storage in FRAM:** Currently, $V_{min}$ is discovered in RAM. Storing the left and right breakaway DAC counts into non-volatile FRAM (`#pragma PERSISTENT`) would allow instant breakaway starts without recalibrating every boot.
-- **Closed-Loop Speed Maintenance:** Because battery voltage sags over time, low-speed DAC voltage drops. Use the battery ADC (`V_BAT`) and BNO055 accelerometer/gyro readings to adjust the DAC target dynamically to maintain constant linear velocity.
-
-### 9.3 Command Parser Robustness
-- **Payload Framing:** Current parser in `serial.c` handles raw byte streams. Migrating toward explicit delimiter-framed packets with length checks will prevent any edge-case command desynchronization.
-- **Bidirectional Telemetry Feedback:** After executing `^1234C` or motion pulses, stream completion and obstacle event JSON back over TCP socket `8181` so the client UI has instant status feedback.
+### 9.2 Physical Hardware Mitigations & Future Upgrades
+- **Uneven L/R Wheel Normal Force (Rigid Suspension):** Compensated in software via `Cal_Get_Vmin_Effective()` (`min(vmin_l, vmin_r)`) + speed-tiered trims + 9-DOF closed-loop steering; adding compliant springs/Shims or mass balancing helps equalize physical traction.
+- **High-Friction Worn Rear Plastic Caster:** Compensated via `Vmin`-anchored `SPEED_TIER_CRAWL` pulses and closed-loop post-snub micro-correction; replacing the plastic skid with a clean ball transfer caster reduces stiction variance.
 

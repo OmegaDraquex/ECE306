@@ -4,11 +4,16 @@
 //              atomic sensor snapshotting, and line evaluation.
 //==============================================================================
 
+#include <limits.h>
 #include "test/test_framework.h"
 #include "Include/macros.h"
 #include "Include/ports.h"
 #include "Include/sensor.h"
 #include "Include/functions.h"
+
+extern volatile unsigned int time_ticks_5ms;
+extern volatile unsigned int backlight_timer_ticks;
+extern void Timer0_B0_ISR(void);
 
 void test_hextobcd_conversions(void)
 {
@@ -240,6 +245,176 @@ void test_battery_voltage_scaling_and_filter(void)
     TEST_PASS();
 }
 
+void test_sensor_cal_degenerate_span_fallback(void)
+{
+    TEST_CASE("IR Calibration Degenerate Span & Inverted Safety Fallback");
+
+    Init_Calibration();
+    cal_white_left = 400;
+    cal_black_left = 405; // Too narrow (< MIN_CAL_SPAN)
+    cal_white_right = 800;
+    cal_black_right = 200; // Inverted
+    Compute_Calibration_Thresholds();
+
+    ASSERT_EQ(thresh_gray_left, GRAY_LINE_THRESHOLD_L);
+    ASSERT_EQ(thresh_black_left, BLACK_LINE_THRESHOLD_L);
+    ASSERT_EQ(thresh_gray_right, GRAY_LINE_THRESHOLD_R);
+    ASSERT_EQ(thresh_black_right, BLACK_LINE_THRESHOLD_R);
+
+    TEST_PASS();
+}
+
+void test_sensor_delayed_ir_calibration_steps(void)
+{
+    TEST_CASE("Delayed IR Calibration 1.5s Capture Countdown & Cancel");
+
+    Mock_Reset_All_Registers();
+    time_ticks_5ms = 500;
+    Init_Calibration();
+    Advance_Calibration_Step(); // Enter CAL_STEP_AMBIENT preview
+
+    ADC_Left_Det = 110;
+    ADC_Right_Det = 115;
+    Request_IR_Calibration_Step_Delayed();
+    ASSERT_EQ(ir_cal_delay_ticks, 300U);
+    ASSERT_EQ(cal_step, CAL_STEP_AMBIENT); // Must NOT capture yet!
+
+    // Advance 299 ticks -> still waiting
+    for (int i = 0; i < 299; i++)
+    {
+        time_ticks_5ms++;
+        Run_IR_Cal_Tick();
+    }
+    ASSERT_EQ(cal_step, CAL_STEP_AMBIENT);
+
+    // Tick 300 -> captures ambient & advances to CAL_STEP_WHITE with emitter ON
+    time_ticks_5ms++;
+    Run_IR_Cal_Tick();
+    ASSERT_EQ(ir_cal_delay_ticks, 0U);
+    ASSERT_EQ(cal_step, CAL_STEP_WHITE);
+    ASSERT_EQ(cal_ambient_left, 110);
+    ASSERT_EQ(emitter_state, EMITTER_ON);
+
+    // Trigger next step delay then cancel mid-countdown
+    Request_IR_Calibration_Step_Delayed();
+    ASSERT_TRUE(ir_cal_delay_ticks > 0U);
+    Cancel_IR_Calibration_Delay();
+    ASSERT_EQ(ir_cal_delay_ticks, 0U);
+    time_ticks_5ms += 400;
+    Run_IR_Cal_Tick();
+    ASSERT_EQ(cal_step, CAL_STEP_WHITE);
+
+    TEST_PASS();
+}
+
+void test_sensor_ir_summary_immediate_exit(void)
+{
+    TEST_CASE("IR Calibration Summary Immediate Exit on SW1");
+
+    Init_Calibration();
+    cal_step = CAL_STEP_SUMMARY;
+    Request_IR_Calibration_Step_Delayed();
+    ASSERT_EQ(ir_cal_delay_ticks, 0U);
+    ASSERT_EQ(cal_step, CAL_STEP_LIVE);
+    ASSERT_EQ(emitter_state, EMITTER_ON);
+
+    TEST_PASS();
+}
+
+void test_sensor_backlight_5s_auto_off_isr(void)
+{
+    TEST_CASE("Smart 5.0s LCD Backlight Auto-Off & Retrigger via Timer0_B0_ISR");
+
+    Mock_Reset_All_Registers();
+    Display_Trigger_Backlight();
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
+    ASSERT_EQ(backlight_timer_ticks, LCD_BACKLITE_TIMEOUT_TICKS);
+
+    // Count down 999 ticks via ISR -> backlight stays dimmed ON
+    for (unsigned int i = 0; i < LCD_BACKLITE_TIMEOUT_TICKS - 1U; i++)
+    {
+        Timer0_B0_ISR();
+    }
+    ASSERT_EQ(backlight_timer_ticks, 1U);
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
+
+    // Final tick (1000th) shuts backlight off completely
+    Timer0_B0_ISR();
+    ASSERT_EQ(backlight_timer_ticks, 0U);
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_OFF);
+    ASSERT_EQ((P6OUT & LCD_BACKLITE), 0);
+
+    // Re-trigger restores full 5.0s window
+    Display_Trigger_Backlight();
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
+    ASSERT_EQ(backlight_timer_ticks, LCD_BACKLITE_TIMEOUT_TICKS);
+
+    TEST_PASS();
+}
+
+void test_sensor_backlight_rollover_safe(void)
+{
+    TEST_CASE("Backlight Countdown Safe Across time_ticks_5ms Rollover");
+
+    Mock_Reset_All_Registers();
+    time_ticks_5ms = UINT_MAX - 0x7FU;
+    Display_Trigger_Backlight();
+    for (unsigned int i = 0; i < LCD_BACKLITE_TIMEOUT_TICKS; i++)
+    {
+        Timer0_B0_ISR();
+    }
+    ASSERT_EQ(backlight_timer_ticks, 0U);
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_OFF);
+    ASSERT_TRUE(time_ticks_5ms < 0x0500U); // Wrapped cleanly past UINT_MAX -> 0
+
+    TEST_PASS();
+}
+
+void test_sensor_emitter_toggle_and_init(void)
+{
+    TEST_CASE("IR Emitter Hardware Bit & State Synchronized Toggle");
+
+    Mock_Reset_All_Registers();
+    Emitter_Off();
+    ASSERT_EQ(emitter_state, EMITTER_OFF);
+    ASSERT_EQ((P2OUT & IR_LED), 0);
+
+    Emitter_Toggle();
+    ASSERT_EQ(emitter_state, EMITTER_ON);
+    ASSERT_TRUE((P2OUT & IR_LED) != 0);
+
+    Emitter_Toggle();
+    ASSERT_EQ(emitter_state, EMITTER_OFF);
+    ASSERT_EQ((P2OUT & IR_LED), 0);
+
+    TEST_PASS();
+}
+
+void test_sensor_line_gray_boundaries(void)
+{
+    TEST_CASE("IR Line Gray vs Black Threshold Exact Edges");
+
+    Init_Calibration();
+    thresh_gray_left   = 250;
+    thresh_black_left  = 500;
+    thresh_gray_right  = 260;
+    thresh_black_right = 520;
+
+    ADC_Left_Det = 249; ADC_Right_Det = 200; // Strictly below >= gray threshold -> NONE
+    ASSERT_EQ(Evaluate_Line_Position(), LINE_NONE);
+
+    ADC_Left_Det = 250; ADC_Right_Det = 200; // Inclusive == gray -> LINE_GRAY_LEFT
+    ASSERT_EQ(Evaluate_Line_Position(), LINE_GRAY_LEFT);
+
+    ADC_Left_Det = 200; ADC_Right_Det = 261; // Right just over gray
+    ASSERT_EQ(Evaluate_Line_Position(), LINE_GRAY_RIGHT);
+
+    ADC_Left_Det = 501; ADC_Right_Det = 521; // Both strictly over black -> CENTER
+    ASSERT_EQ(Evaluate_Line_Position(), LINE_CENTER);
+
+    TEST_PASS();
+}
+
 void run_sensor_tests(void)
 {
     TEST_SUITE_START("Sensor Math, Calibration & Telemetry");
@@ -250,4 +425,11 @@ void run_sensor_tests(void)
     test_evaluate_line_position();
     test_atomic_sensor_accessors();
     test_battery_voltage_scaling_and_filter();
+    test_sensor_cal_degenerate_span_fallback();
+    test_sensor_delayed_ir_calibration_steps();
+    test_sensor_ir_summary_immediate_exit();
+    test_sensor_backlight_5s_auto_off_isr();
+    test_sensor_backlight_rollover_safe();
+    test_sensor_emitter_toggle_and_init();
+    test_sensor_line_gray_boundaries();
 }

@@ -18,12 +18,16 @@ static int mock_heading_deg = 90;
 static int mock_yaw_dps = 0;
 
 static unsigned char mock_vl53l0x_present = TRUE;
+static unsigned char mock_vl53l0x_ready   = TRUE;
 static unsigned int mock_distance_mm = 250;
 static unsigned char mock_vl53l0x_stop_var = 0x5A;
 
 static unsigned char mock_flow_present = TRUE;
 static int mock_flow_dx = 15;
 static int mock_flow_dy = -8;
+static unsigned char mock_flow_squal = 64;
+static unsigned char mock_flow_health = (FLOW_HEALTH_FLAG_SPI_OK | FLOW_HEALTH_FLAG_MOTION | FLOW_HEALTH_FLAG_SQUAL | FLOW_HEALTH_FLAG_EXPOSURE);
+static unsigned int  mock_flow_shutter = 1200;
 
 static unsigned char expect_addr = 1;
 static unsigned char active_slave_addr = 0;
@@ -41,12 +45,16 @@ void Mock_I2C_Reset(void)
     mock_yaw_dps = 0;
 
     mock_vl53l0x_present = TRUE;
+    mock_vl53l0x_ready = TRUE;
     mock_distance_mm = 250;
     mock_vl53l0x_stop_var = 0x5A;
 
     mock_flow_present = TRUE;
     mock_flow_dx = 15;
     mock_flow_dy = -8;
+    mock_flow_squal = 64;
+    mock_flow_health = (FLOW_HEALTH_FLAG_SPI_OK | FLOW_HEALTH_FLAG_MOTION | FLOW_HEALTH_FLAG_SQUAL | FLOW_HEALTH_FLAG_EXPOSURE);
+    mock_flow_shutter = 1200;
 
     expect_addr = 1;
     active_slave_addr = 0;
@@ -88,11 +96,23 @@ void Mock_I2C_Set_VL53L0X_Present(unsigned char present, unsigned int distance_m
     mock_distance_mm = distance_mm;
 }
 
+void Mock_I2C_Set_VL53L0X_Ready(unsigned char ready)
+{
+    mock_vl53l0x_ready = ready;
+}
+
 void Mock_I2C_Set_Flow_Bridge(unsigned char present, int dx, int dy)
 {
     mock_flow_present = present;
     mock_flow_dx = dx;
     mock_flow_dy = dy;
+}
+
+void Mock_I2C_Set_Flow_Health(unsigned char squal, unsigned char health_flags, unsigned int shutter)
+{
+    mock_flow_squal = squal;
+    mock_flow_health = health_flags;
+    mock_flow_shutter = shutter;
 }
 
 unsigned char I2C_Start(void)
@@ -219,7 +239,7 @@ unsigned char I2C_Read_Byte(unsigned char ack)
         }
         else if (active_reg == VL53L0X_REG_RESULT_INTERRUPT_STATUS)
         {
-            val = 0x07;
+            val = mock_vl53l0x_ready ? 0x07 : 0x00;
         }
         else if (active_reg == VL53L0X_REG_RESULT_RANGE_STATUS)
         {
@@ -245,6 +265,10 @@ unsigned char I2C_Read_Byte(unsigned char ack)
             case 1: val = (unsigned char)((mock_flow_dx >> 8) & 0xFF); break;
             case 2: val = (unsigned char)(mock_flow_dy & 0xFF); break;
             case 3: val = (unsigned char)((mock_flow_dy >> 8) & 0xFF); break;
+            case 4: val = mock_flow_squal; break;
+            case 5: val = mock_flow_health; break;
+            case 6: val = (unsigned char)(mock_flow_shutter & 0xFF); break;
+            case 7: val = (unsigned char)((mock_flow_shutter >> 8) & 0xFF); break;
             default: val = 0; break;
         }
     }

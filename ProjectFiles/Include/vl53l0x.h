@@ -49,6 +49,8 @@
 // Driver interface functions
 unsigned char Init_VL53L0X(void);
 unsigned char VL53L0X_Is_Connected(void);
+unsigned char VL53L0X_Start_Range_Async(void);
+unsigned int VL53L0X_Poll_Distance_mm(unsigned char *new_sample);
 unsigned int VL53L0X_Read_Distance_mm(void);
 unsigned char VL53L0X_Write_Register(unsigned char reg, unsigned char val);
 unsigned char VL53L0X_Read_Register(unsigned char reg, unsigned char *val);
@@ -59,5 +61,6 @@ extern unsigned char vl53l0x_present;
 extern unsigned char vl53l0x_model_id;
 extern unsigned int vl53l0x_last_distance_mm;
 extern unsigned char vl53l0x_range_status;
+extern unsigned char vl53l0x_range_pending;
 
 #endif /* VL53L0X_H_ */

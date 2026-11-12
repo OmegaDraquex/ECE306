@@ -38,6 +38,7 @@ extern volatile unsigned char display_changed;
 extern volatile unsigned int DAC_data;
 extern volatile unsigned int DAC_target;
 extern volatile unsigned int update_display_count;
+extern volatile unsigned int backlight_timer_ticks;
 
 //------------------------------------------------------------------------------
 // Function: Timer0_B0_ISR (Fires every 5 ms)
@@ -52,6 +53,16 @@ __interrupt void Timer0_B0_ISR(void)
 
     time_ticks_5ms++;
     time_change = TIMECHANGEINIT;
+
+    // Smart LCD Backlight auto-off countdown (5ms per tick -> 5.0s inactivity off)
+    if (backlight_timer_ticks > 0)
+    {
+        if (--backlight_timer_ticks == 0)
+        {
+            TB3CCR1 = LCD_BACKLITE_OFF;
+            P6OUT &= ~LCD_BACKLITE;
+        }
+    }
 
     // Trigger a 4-channel ADC sweep (Thumb -> Left -> Right -> Bat) every 10 ms
     if (++adc_sample_divider >= ADC_SAMPLE_TICKS)
@@ -124,6 +135,7 @@ __interrupt void Timer0_B1_ISR(void)
 
                     if (!sw2_debounce_active)
                     {
+                        backlight_timer_ticks = LCD_BACKLITE_TIMEOUT_TICKS;
                         P6OUT |= LCD_BACKLITE;
                         TB3CCR1 = LCD_BACKLITE_DIM;
                     }
@@ -146,6 +158,7 @@ __interrupt void Timer0_B1_ISR(void)
 
                     if (!sw1_debounce_active)
                     {
+                        backlight_timer_ticks = LCD_BACKLITE_TIMEOUT_TICKS;
                         P6OUT |= LCD_BACKLITE;
                         TB3CCR1 = LCD_BACKLITE_DIM;
                     }

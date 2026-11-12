@@ -148,18 +148,36 @@ description: Authoritative firmware conventions, target hardware constraints, co
 
 ---
 
+### 4.6 Unified `Vmin`-Anchored Architecture, Closed-Loop Control & Power Policy
+* **Non-Locking Mode Transitions (`*_DONE` Dismiss):** `Run_Test_Modes()` MUST evaluate thumbwheel dial movement **before** `Is_Calibration_Active()` so passive `*_DONE` holds (`Is_Calibration_Finished_Hold()`) and `CAL_STATE_PRE_START_DELAY` countdowns exit cleanly without blocking the dial.
+* **Standardized 1.5s Pre-Start Delays:** Modes 3, 5, 6, 7, and 9 must enter `CAL_STATE_PRE_START_DELAY` (`300` ticks = 1.5s, motors off at `DAC_BRAKE_VALUE`), and Mode 4 IR calibration must use `Request_IR_Calibration_Step_Delayed()` (1.5s without touching emitters early) so hands clear before actuation or sampling.
+* **Always-On Background Executive:** `Run_Project_9()` (AT keep-alive/reconnect & `+IPD` queue) and `Ensure_Sensors_Initialized()` stay active across all 10 modes. Skip redundant I2C probes when `Cal_Accessed_I2C_This_Tick()` is set.
+* **Unified `Vmin`-Anchored Speed Tiers & Suspension Compensation:**
+  - Never hardcode arbitrary speed DAC constants (`1400`, `1800`, `2050`) in motion logic. Derive DAC targets via `Cal_Get_Speed_DAC(Cal_Speed_Tier_t)` (`CRAWL`, `SLOW`, `MED`, `FAST`), anchored on `Cal_Get_Vmin_Effective() = min(dac_vmin_left, dac_vmin_right)` to handle uneven L/R wheel loading without suspension.
+  - All straight driving (Fwd & Rev across `Shuttle`, `Slalom`, `Roomba`, Wi-Fi `^1234F`/`^1234B`) MUST call `Cal_Drive_Straight_Locked()`. Only the Motor Calibration Suite's forward/reverse trim discovery legs may call `Cal_Drive_Straight_OpenLoop()`.
+  - Precision turns MUST use `Cal_Turn_Start()` + `Cal_Turn_Step(..., delta_ticks)` passing **incremental** `delta_ticks` (`1U` or `elapsed`, never cumulative timers) so counter-torque snub, 100 ms settle, and up to 2 `SPEED_TIER_CRAWL` micro-corrections fight worn rear caster friction consistently.
+* **Smart 5.0s LCD Backlight Policy (`P6.0` / `TB3.1`):** Keep backlight at `LCD_BACKLITE_DIM` (25%) for `LCD_BACKLITE_TIMEOUT_TICKS` (`1000` ticks = 5.0s) decremented in `Timer0_B0_ISR`; call `Display_Trigger_Backlight()` on boot, SW1/SW2, dial moves, `BigMid`/`4Line` swaps, valid Wi-Fi IP/commands, and `*_DONE` completion.
+* **Non-Blocking ToF & 8-Byte Flow Health:** Poll VL53L0X via `VL53L0X_Poll_Distance_mm(&fresh)` (no `__delay_cycles`), poll BNO055 at 100 Hz active / 10 Hz waits, and use `Flow_Get_Health()` across `DISCONN`, `SPI_ERR`, `DRIFT`, `STALL` (linear drive only; spins exempt), and `LOW_QUAL`. Flash `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge` via `arduino-cli` when updating the 8-byte bridge frame.
+* **Host Verification (`run_tests.ps1`):** Validate changes with `powershell -ExecutionPolicy Bypass -File .\run_tests.ps1` (**0 warnings, 100% pass**). Remember host `sizeof(unsigned int) == 4` vs MSP430 `2`.
+
+---
+
 ## 5. Architectural Anti-Patterns to Avoid
 
 | Anti-Pattern | Failure Mode | Required Practice |
 | :--- | :--- | :--- |
-| **Using `__delay_cycles` in navigation** | Blocks cooperative loop, drops button events, freezes LCD refresh. | Use non-blocking timer ticks (`test_timer += elapsed`). |
-| **Runtime `%` or `/` in hot loops** | Invokes 140-cycle software divider on divider-less MSP430 core. | Use MPY32 fixed-point multiplication (`TICKS_5MS_TO_TENTHS`) or branch subtraction. |
+| **Using `__delay_cycles` in navigation** | Blocks cooperative loop, drops button events, freezes LCD refresh. | Use non-blocking timer ticks (`test_timer += elapsed`) & `VL53L0X_Poll_Distance_mm()`. |
+| **Hardcoding arbitrary DAC speed values** | Bypasses empirically discovered motor stiction/suspension floor ($V_{min}$). | Use `Cal_Get_Speed_DAC(SPEED_TIER_*)` anchored to `Cal_Get_Vmin_Effective()`. |
+| **Passing cumulative timer to `Cal_Turn_Step()`** | Causes $O(N^2)$ `total_ticks` overflow and premature phase/timeout exits. | Pass incremental `delta_ticks` (`1U` per 5ms tick or `elapsed`). |
+| **9-DOF PID inside Motor Suite trim legs** | Masks raw mechanical motor trim skew, preventing trim convergence. | Use `Cal_Drive_Straight_OpenLoop()` in Suite trim legs; `Cal_Drive_Straight_Locked()` everywhere else. |
+| **Runtime `%` or `/` in hot loops** | Invokes 140-cycle software divider on divider-less MSP430 core. | Use MPY32 fixed-point multiplication (`TICKS_5MS_TO_TENTHS`), shifts, or branch subtraction. |
 | **Reading dual line detectors asynchronously** | Preemption between left and right ADC samples creates false edge detection skew. | Use `Get_Line_Sensors_Atomic(&left, &right)`. |
-| **Using PWM for speed control** | Violates robot design invariant; starves motor torque at low duty cycles. | Modulate SAC3 DAC motor supply rail voltage; hold PWM at 100% minus trim. |
+| **Using PWM for speed control** | Violates robot design invariant; starves motor torque at low duty cycles. | Modulate SAC3 DAC motor supply rail voltage; hold PWM at 100% minus trim + PID delta. |
 | **Delayed Watchdog Timer Disable** | Microcontroller resets in hardware initialization before main starts. | `WDTCTL = WDTPW \| WDTHOLD;` must be line 1 of `main()`. |
 | **Indiscriminate Watchdog Kicking** | Masking infinite hangs by clearing watchdog inside ISRs or loops. | Service watchdog only at the top of the validated cooperative foreground loop. |
-| **Assuming `int` is 32-bit** | Code fails on MSP430 target where `sizeof(int) == 2`. | Use `int16_t` / `uint16_t` / `uint32_t` or explicit typedef assertions. |
+| **Assuming `int` is 32-bit** | Code fails on MSP430 target where `sizeof(int) == 2`. | Use `int16_t` / `uint16_t` / `uint32_t` or explicit `UINT_MAX` wrap-safe math. |
 | **Non-power-of-two ring buffer size** | Forces compiler to emit expensive modulo software division on every enqueue/dequeue. | Allocate ring buffers strictly as powers of two ($2^k$) with bitmask `& (N - 1)`. |
 | **Unguarded Vmin Gyro Breakaway** | Resting gyro noise trips breakaway at 0V/brake DAC before motor moves. | Require `DAC <= 2400`, $|\omega_z| \ge 4^\circ/\text{s}$ for $\ge 2$ samples, and 500 ms settling between wheels. |
-| **Unbounded Closed-Loop Turn Tuning** | High-friction floors or strict deadbands cause infinite back-and-forth cycling. | Hard-cap iteration count ($\le 6$ turns), dynamically calculate crawl voltage from $V_{min}$, and clamp lead angles ($8^\circ\text{–}30^\circ$). |
-| **Reversing Without Zeroing Odometry** | Previous forward counts satisfy reverse exit conditions instantly on tick 0. | Reset origin in settling pause; evaluate absolute relative counts against target. |
+| **Unbounded Closed-Loop Turn Tuning** | High-friction floors or strict deadbands cause infinite back-and-forth cycling. | Cap iteration count ($\le 6$ turns) and `Cal_Turn_Step` micro-corrections (`<= 2`), and clamp lead angles ($5^\circ\text{–}60^\circ$). |
+| **Reversing Without Zeroing Odometry** | Previous forward counts satisfy reverse exit conditions instantly on tick 0. | Reset origin (`Flow_Reset_Origin()`) in settling pause; evaluate absolute relative counts against target. |
+| **Locking thumbwheel inside `*_DONE` holds** | Forces user to wait out 3.0s passive banner after finishing a mode. | Process thumbwheel mode changes before `Is_Calibration_Active()` so dial exits holds immediately. |

@@ -319,14 +319,8 @@ void Run_Selected_Test_Mode(void)
 {
     unsigned char mode = Get_Selected_Test_Mode();
 
-    if (Is_Calibration_Active())
-    {
-        Run_Calibration_Tick();
-        return;
-    }
-
-    Ensure_Sensors_Initialized();
-
+    // Check thumbwheel transitions FIRST so dial turns are never locked out
+    // during *_DONE hold screens or a pre-start countdown (#8)
     if (mode != current_test_mode)
     {
         current_test_mode = mode;
@@ -334,28 +328,48 @@ void Run_Selected_Test_Mode(void)
         test_timer = 0;
         reprobe_timer = 0;
         mode_last_ticks = time_ticks_5ms;
-        Ensure_LCD_4Line();
+        Cancel_IR_Calibration_Delay();
+        Display_Trigger_Backlight();
 
-        // Initialize mode resources on switch
-        if (mode == TEST_MODE_MOTOR_SUITE || mode == TEST_MODE_TURN_CAL ||
-            mode == TEST_MODE_SLALOM || mode == TEST_MODE_ROOMBA_MAP)
+        if (Is_Calibration_Finished_Hold() || cal_state == CAL_STATE_PRE_START_DELAY)
         {
-            Start_Test_Mode_Cal();
+            Stop_Calibration();
+        }
+
+        if (!Is_Calibration_Active())
+        {
+            Ensure_LCD_4Line();
+
+            // Initialize mode resources on switch
+            if (mode == TEST_MODE_MOTOR_SUITE || mode == TEST_MODE_TURN_CAL ||
+                mode == TEST_MODE_SLALOM || mode == TEST_MODE_ROOMBA_MAP)
+            {
+                Start_Test_Mode_Cal();
+            }
         }
 
         display_changed = TRUE;
     }
 
-    // Always maintain background ESP32 Wi-Fi / IoT connection and TCP server
-    if (mode != TEST_MODE_PROJECT_9)
+    // Always maintain background ESP32 Wi-Fi, ICMP keep-alive, and +IPD parser across ALL modes (#11)
+    Run_Project_9();
+
+    if (Is_Calibration_Active())
     {
-        Run_Project_9();
+        Run_Calibration_Tick();
+        // Avoid redundant I2C probes on ticks where calibration already used the bus (#10)
+        if (!Cal_Accessed_I2C_This_Tick())
+        {
+            Ensure_Sensors_Initialized();
+        }
+        return;
     }
+
+    Ensure_Sensors_Initialized();
 
     switch (mode)
     {
         case TEST_MODE_PROJECT_9:
-            Run_Project_9();
             break;
 
         case TEST_MODE_TOF_DIAG:
@@ -371,7 +385,7 @@ void Run_Selected_Test_Mode(void)
             break;
 
         case TEST_MODE_IR_CAL:
-            Start_ADC_Sequence();
+            Run_IR_Cal_Tick();
             break;
 
         case TEST_MODE_MOTOR_SUITE:
@@ -383,7 +397,6 @@ void Run_Selected_Test_Mode(void)
 
         case TEST_MODE_SYS_STATUS:
         default:
-            Start_ADC_Sequence();
             break;
     }
 }
@@ -682,6 +695,7 @@ static const char * Cal_State_Label(Cal_State_t state)
 {
     switch (state)
     {
+        case CAL_STATE_PRE_START_DELAY:  return "PRE-START ";
         case CAL_STATE_VMIN_INIT:
         case CAL_STATE_VMIN_RAMP_LEFT:
         case CAL_STATE_VMIN_HOLD_LEFT:   return "VMIN L RMP";
@@ -786,6 +800,25 @@ static void Cal_Process_Display(void)
 
     Get_Cal_Display_Snapshot(&snap);
     Ensure_LCD_4Line();
+
+    if (state == CAL_STATE_PRE_START_DELAY)
+    {
+        unsigned int t = snap.pre_start_ticks_left;
+        unsigned char tenths = 0;
+        while (t >= 20U && tenths < 99U)
+        {
+            t -= 20U;
+            tenths++;
+        }
+        strcpy(display_line[LINE_1], "WAIT  . s ");
+        display_line[LINE_1][5] = (tenths >= 10U) ? ('0' + (char)(tenths >= 20U ? 2 : 1)) : '0';
+        display_line[LINE_1][7] = '0' + (char)(tenths >= 20U ? tenths - 20U : (tenths >= 10U ? tenths - 10U : tenths));
+        strcpy(display_line[LINE_2], "HANDS OFF ");
+        strcpy(display_line[LINE_3], Cal_State_Label(snap.pre_start_next_state));
+        strcpy(display_line[LINE_4], "SW2: ABORT");
+        display_changed = TRUE;
+        return;
+    }
 
     if (state == CAL_STATE_STEP_BACK_PAUSE)
     {
@@ -1188,14 +1221,7 @@ void Test_Modes_Process_Display(void)
                 }
                 display_line[LINE_3][10] = '\0';
 
-                if (flow_drift_error)
-                {
-                    strcpy(display_line[LINE_4], "DRIFT ERR ");
-                }
-                else
-                {
-                    strcpy(display_line[LINE_4], "SW1: 15cm ");
-                }
+                Flow_Format_Health_Line(display_line[LINE_4]);
             }
             break;
 
@@ -1231,6 +1257,19 @@ void Test_Modes_Process_Display(void)
                     strcpy(display_line[LINE_1], "IR CALIB  ");
                     strcpy(display_line[LINE_2], "SW1: START");
                     break;
+            }
+            if (ir_cal_delay_ticks > 0U)
+            {
+                unsigned int t = ir_cal_delay_ticks;
+                unsigned char tenths = 0;
+                while (t >= 20U && tenths < 99U)
+                {
+                    t -= 20U;
+                    tenths++;
+                }
+                strcpy(display_line[LINE_2], "WAIT  . s ");
+                display_line[LINE_2][5] = (tenths >= 10U) ? ('0' + (char)(tenths >= 20U ? 2 : 1)) : '0';
+                display_line[LINE_2][7] = '0' + (char)(tenths >= 20U ? tenths - 20U : (tenths >= 10U ? tenths - 10U : tenths));
             }
             display_line[LINE_3][0] = 'L';
             display_line[LINE_3][1] = ':';
@@ -1280,15 +1319,28 @@ void Test_Modes_Process_Display(void)
             strcpy(display_line[LINE_1], "SYS STATUS");
             {
                 unsigned int v = Get_Battery_Voltage_Atomic();
+                unsigned char ones_v = 0;
+                unsigned char tenths_v = 0;
+                while (v >= 100U && ones_v < 9U)
+                {
+                    v -= 100U;
+                    ones_v++;
+                }
+                while (v >= 10U && tenths_v < 9U)
+                {
+                    v -= 10U;
+                    tenths_v++;
+                }
+                if (v > 9U) v = 9U;
                 display_line[LINE_2][0] = 'V';
                 display_line[LINE_2][1] = 'B';
                 display_line[LINE_2][2] = 'A';
                 display_line[LINE_2][3] = 'T';
                 display_line[LINE_2][4] = ':';
-                display_line[LINE_2][5] = '0' + (char)(v / 100);
+                display_line[LINE_2][5] = '0' + (char)ones_v;
                 display_line[LINE_2][6] = '.';
-                display_line[LINE_2][7] = '0' + (char)((v / 10) % 10);
-                display_line[LINE_2][8] = '0' + (char)(v % 10);
+                display_line[LINE_2][7] = '0' + (char)tenths_v;
+                display_line[LINE_2][8] = '0' + (char)v;
                 display_line[LINE_2][9] = 'V';
                 display_line[LINE_2][10] = '\0';
             }

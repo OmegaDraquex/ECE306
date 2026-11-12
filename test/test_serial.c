@@ -22,8 +22,12 @@
 #include "Include/LCD.h"
 #include "Include/bno055.h"
 #include "Include/calibration.h"
+#include "Include/test_modes.h"
 #include "test/mocks/mock_i2c.h"
 #include <string.h>
+
+extern volatile Cal_State_t cal_state;
+extern volatile unsigned int DAC_target;
 
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
 extern volatile unsigned char display_changed;
@@ -215,9 +219,16 @@ void test_project9_esp32_reset_and_at_startup(void)
 
     time_ticks_5ms += IOT_AT_STEP_TICKS;
     Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_WAIT_SCAN);
+
+    // Respond with home AP present in scan + OK -> enters IOT_STATE_JOIN_HOME
+    Inject_UCA0_String("+CWLAP:(3,\"groovy wifi\",-55)\r\nOK\r\n");
+    Process_Serial_IO();
+    time_ticks_5ms += 1;
+    Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_JOIN_HOME);
 
-    time_ticks_5ms += IOT_AT_STEP_TICKS;
+    time_ticks_5ms += 40; // 200ms inter-command gap
     Run_Project_9();
     ASSERT_EQ(iot_fsm_state, IOT_STATE_WAIT_HOME);
 
@@ -286,7 +297,9 @@ void test_project9_ipd_motion_commands(void)
 
     Mock_Reset_All_Registers();
     Mock_I2C_Reset();
-    bno055_present = FALSE; // Test timed open-loop fallback first
+    Mock_I2C_Set_BNO055_Present(FALSE, 0, 0);
+    bno055_present = FALSE; // Test timed open-loop fallback cleanly
+    bat_voltage_hundredths = 0;
     time_ticks_5ms = 100;
     Init_Menus();
     Init_Motors_PWM();
@@ -395,11 +408,15 @@ void test_project9_imu_governed_turns(void)
     ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
     ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
 
-    // Once BNO055 reports heading reaches 99 deg (within TURN_DEADBAND_DEG of +90 delta),
-    // the car brakes immediately!
+    // Once BNO055 reports heading reaches 99 deg (within TURN_SETTLE_TOL_DEG of +90 delta),
+    // Cal_Turn_Step applies counter-torque snub (2 ticks for 5 dps) + settle (20 ticks)
+    // and re-checks error before completing cleanly!
     Mock_I2C_Set_BNO055_Present(TRUE, 99, 5);
-    time_ticks_5ms += 1;
-    Run_Project_9();
+    for (int i = 0; i < 30 && iot_fsm_state == IOT_STATE_EXECUTING_CMD; i++)
+    {
+        time_ticks_5ms += 1;
+        Run_Project_9();
+    }
     ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
     ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
     ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
@@ -407,9 +424,254 @@ void test_project9_imu_governed_turns(void)
     TEST_PASS();
 }
 
-//------------------------------------------------------------------------------
-// Master Test Runner for Serial & Project 9 Subsystem
-//------------------------------------------------------------------------------
+void test_project9_turn_overshoot_self_correction(void)
+{
+    TEST_CASE("Project 9 Turn Overshoot Active Micro-Correction Back to Target (#1)");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_BNO055();
+    Mock_I2C_Set_BNO055_Present(TRUE, 0, 0);
+    time_ticks_5ms = 200;
+    Init_Menus();
+    Init_Motors_PWM();
+    Init_Vehicle_Calibration();
+    Init_Serial();
+    iot_fsm_state = IOT_STATE_READY;
+
+    // Command +90 CW turn (target = 90 deg)
+    Inject_UCA0_String("+IPD,0,10:^1234R0090\r\n");
+    Process_Serial_IO();
+    time_ticks_5ms += 1;
+    Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+
+    // Hit 90 deg with fast yaw_rate -> enters SNUB (4 ticks)
+    Mock_I2C_Set_BNO055_Present(TRUE, 90, 60);
+    time_ticks_5ms += 1; Run_Project_9();
+
+    // Momentum carries chassis to 98 deg (8 deg CW overshoot)!
+    Mock_I2C_Set_BNO055_Present(TRUE, 98, 0);
+    for (int i = 0; i < 4 + TURN_SETTLE_TICKS; i++)
+    {
+        time_ticks_5ms += 1;
+        Run_Project_9();
+    }
+    // Must STILL be EXECUTING_CMD because 98 is outside +/-2 deg deadband -> enters CORRECT CCW!
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_EQ(DAC_target, Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
+    ASSERT_TRUE(LEFT_REVERSE_SPEED > 0 || RIGHT_FORWARD_SPEED > 0); // Spinning CCW back toward 90!
+
+    // Car crawls back to 90 deg and settles
+    Mock_I2C_Set_BNO055_Present(TRUE, 90, 0);
+    for (int i = 0; i < 30 && iot_fsm_state == IOT_STATE_EXECUTING_CMD; i++)
+    {
+        time_ticks_5ms += 1;
+        Run_Project_9();
+    }
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+
+    TEST_PASS();
+}
+
+void test_project9_turn_undershoot_self_correction(void)
+{
+    TEST_CASE("Project 9 Turn Undershoot Micro-Correction Finishing to Target (#1)");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_BNO055();
+    Mock_I2C_Set_BNO055_Present(TRUE, 10, 0); // Start 10 -> CCW 90 -> target 280 deg
+    time_ticks_5ms = 200;
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    iot_fsm_state = IOT_STATE_READY;
+
+    Inject_UCA0_String("+IPD,0,10:^1234L0090\r\n");
+    Process_Serial_IO();
+    time_ticks_5ms += 1; Run_Project_9();
+
+    // Reaches 282 (within lead window at 70 dps -> snubs), but stops short at 286 (-6 deg undershoot)
+    Mock_I2C_Set_BNO055_Present(TRUE, 282, -70);
+    time_ticks_5ms += 1; Run_Project_9();
+    Mock_I2C_Set_BNO055_Present(TRUE, 286, 0);
+    for (int i = 0; i < 4 + TURN_SETTLE_TICKS; i++)
+    {
+        time_ticks_5ms += 1; Run_Project_9();
+    }
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD); // Must re-correct CCW from 286 -> 280!
+
+    Mock_I2C_Set_BNO055_Present(TRUE, 280, 0);
+    for (int i = 0; i < 30 && iot_fsm_state == IOT_STATE_EXECUTING_CMD; i++)
+    {
+        time_ticks_5ms += 1; Run_Project_9();
+    }
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+
+    TEST_PASS();
+}
+
+void test_project9_180_deg_wraparound_turn(void)
+{
+    TEST_CASE("Project 9 180-Deg Turn Across 350->170 Wraparound Boundary");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_BNO055();
+    Mock_I2C_Set_BNO055_Present(TRUE, 350, 0);
+    time_ticks_5ms = 200;
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    iot_fsm_state = IOT_STATE_READY;
+
+    Inject_UCA0_String("+IPD,0,10:^1234R0180\r\n");
+    Process_Serial_IO();
+    time_ticks_5ms += 1; Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+
+    // Mid-rotation past 360 wraparound (now at 90 deg -> 100 deg rotated, 80 left)
+    Mock_I2C_Set_BNO055_Present(TRUE, 90, 20);
+    time_ticks_5ms += 1; Run_Project_9();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+
+    // Arrives at target 170 deg
+    Mock_I2C_Set_BNO055_Present(TRUE, 170, 0);
+    for (int i = 0; i < 30 && iot_fsm_state == IOT_STATE_EXECUTING_CMD; i++)
+    {
+        time_ticks_5ms += 1; Run_Project_9();
+    }
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+
+    TEST_PASS();
+}
+
+void test_project9_9dof_straight_lock_forward_and_reverse(void)
+{
+    TEST_CASE("Project 9 Closed-Loop 9-DOF Straight Lock on ^1234F & ^1234B (#12)");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_BNO055();
+    Mock_I2C_Set_BNO055_Present(TRUE, 100, 0);
+    time_ticks_5ms = 300;
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    car_cal.trim_med_left = 0; car_cal.trim_med_right = 0;
+    iot_fsm_state = IOT_STATE_READY;
+
+    // Forward lock at 100 deg; drift +12 deg right (112) -> Left slows to steer back CCW
+    Inject_UCA0_String("+IPD,0,10:^1234F0002\r\n");
+    Process_Serial_IO();
+    time_ticks_5ms += 1; Run_Project_9();
+    Mock_I2C_Set_BNO055_Present(TRUE, 112, 0);
+    time_ticks_5ms += 1; Run_Project_9();
+    ASSERT_TRUE(LEFT_FORWARD_SPEED < RIGHT_FORWARD_SPEED);
+
+    // Emergency stop then Reverse lock at 100 deg; drift +12 deg -> reverse differential flips!
+    Inject_UCA0_String("+IPD,0,10:^1234S0000\r\n");
+    Process_Serial_IO();
+    time_ticks_5ms += 10;
+    Mock_I2C_Set_BNO055_Present(TRUE, 100, 0);
+    Inject_UCA0_String("+IPD,0,10:^1234B0002\r\n");
+    Process_Serial_IO();
+    time_ticks_5ms += 1; Run_Project_9();
+    Mock_I2C_Set_BNO055_Present(TRUE, 112, 0);
+    time_ticks_5ms += 1; Run_Project_9();
+    ASSERT_TRUE(LEFT_REVERSE_SPEED > RIGHT_REVERSE_SPEED);
+
+    TEST_PASS();
+}
+
+void test_project9_parser_rejects_bad_pin_and_consumes_full_cmd(void)
+{
+    TEST_CASE("Parser Invalid PIN Rejection & Full 10-Char ^1234C0000 Consumption");
+
+    Mock_Reset_All_Registers();
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    Stop_Calibration();
+    iot_fsm_state = IOT_STATE_READY;
+
+    // Wrong PIN ignored
+    Inject_UCA0_String("+IPD,0,10:^9999F0005\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(iot_cmd_queue_count, 0);
+
+    // ^1234C0000 starts calibration and does NOT leave trailing 0000 as forward command!
+    Inject_UCA0_String("+IPD,0,10:^1234C0000\r\n");
+    Process_Serial_IO();
+    ASSERT_TRUE(Is_Calibration_Active());
+    ASSERT_EQ(iot_cmd_queue_count, 0);
+    Stop_Calibration();
+
+    TEST_PASS();
+}
+
+void test_project9_wifi_active_in_all_modes_and_disconnect_reconnect(void)
+{
+    TEST_CASE("Wi-Fi AT Keep-Alive & Disconnect Reconnect Alive in Slalom/Roomba (#11)");
+
+    Mock_Reset_All_Registers();
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    current_test_mode = TEST_MODE_PROJECT_9;
+    test_mode_running = FALSE;
+    Stop_Calibration();
+    iot_fsm_state = IOT_STATE_READY;
+    P3OUT |= IOT_LINK_CPU;
+
+    // Dial rotated to Mode 9 (Roomba Map)
+    ADC_Thumb = 980;
+    time_ticks_5ms = 100;
+    Run_Selected_Test_Mode();
+    ASSERT_EQ(current_test_mode, TEST_MODE_ROOMBA_MAP);
+
+    // ESP32 reports WIFI DISCONNECT while robot is in Mode 9 -> FSM must transition to QUERY_WIFI!
+    Inject_UCA0_String("WIFI DISCONNECT\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_QUERY_WIFI);
+    ASSERT_EQ((P3OUT & IOT_LINK_CPU), 0);
+
+    // Advancing ticks in Mode 9 progresses ESP32 AT scan automatically!
+    time_ticks_5ms += IOT_AT_STEP_TICKS + 1;
+    Run_Selected_Test_Mode();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_WAIT_SCAN);
+
+    TEST_PASS();
+}
+
+void test_project9_multi_mixed_queue_with_emergency_preemption(void)
+{
+    TEST_CASE("Project 9 Mixed 3-Command Queue Preempted Mid-Run by ^1234S0000");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Mock_I2C_Set_BNO055_Present(FALSE, 0, 0);
+    bno055_present = FALSE; bat_voltage_hundredths = 0;
+    time_ticks_5ms = 100;
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    iot_fsm_state = IOT_STATE_READY;
+
+    Inject_UCA0_String("+IPD,0,30:^1234F0001^1234R0001^1234B0001\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(iot_cmd_queue_count, 3);
+
+    // Dequeue cmd 1 (^1234F0001 = 200 ticks)
+    time_ticks_5ms += 1; Run_Project_9();
+    ASSERT_EQ(iot_cmd_queue_count, 2);
+
+    // Advance into cmd 2
+    time_ticks_5ms += 200; Run_Project_9();
+    ASSERT_EQ(iot_cmd_queue_count, 1);
+
+    // Preempt everything immediately with emergency stop
+    Inject_UCA0_String("^1234S0000\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(iot_cmd_queue_count, 0);
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+
+    TEST_PASS();
+}
+
 void Run_Serial_Tests(void)
 {
     TEST_SUITE_START("Dual-UART Driver & Project 09 ESP32-WROOM IoT Engine");
@@ -421,4 +683,11 @@ void Run_Serial_Tests(void)
     test_project9_ssid_and_ip_parsing();
     test_project9_ipd_motion_commands();
     test_project9_imu_governed_turns();
+    test_project9_turn_overshoot_self_correction();
+    test_project9_turn_undershoot_self_correction();
+    test_project9_180_deg_wraparound_turn();
+    test_project9_9dof_straight_lock_forward_and_reverse();
+    test_project9_parser_rejects_bad_pin_and_consumes_full_cmd();
+    test_project9_wifi_active_in_all_modes_and_disconnect_reconnect();
+    test_project9_multi_mixed_queue_with_emergency_preemption();
 }

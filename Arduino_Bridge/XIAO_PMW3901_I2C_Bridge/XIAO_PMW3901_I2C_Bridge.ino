@@ -13,6 +13,13 @@
 #define PIN_GND_VIRTUAL    0   // D0 driven LOW as virtual ground for PMW3901
 #define PIN_CS             7
 
+#define PMW3901_PROD_ID    0x49
+#define FLOW_SQUAL_MIN     20
+#define HEALTH_SPI_OK      0x01
+#define HEALTH_MOTION_BIT  0x02
+#define HEALTH_SQUAL_OK    0x04
+#define HEALTH_EXPOSURE_OK 0x08
+
 typedef struct __attribute__((packed)) {
   uint8_t  motion;
   uint8_t  observation;
@@ -25,8 +32,12 @@ typedef struct __attribute__((packed)) {
   uint16_t shutter;
 } motionBurst_t;
 
-volatile int16_t accumulated_dx = 0;
-volatile int16_t accumulated_dy = 0;
+volatile int16_t  accumulated_dx    = 0;
+volatile int16_t  accumulated_dy    = 0;
+volatile uint8_t  latest_squal      = 0;
+volatile uint8_t  latest_health     = 0;
+volatile uint16_t latest_shutter    = 0;
+static   uint8_t  spi_chip_ok       = 0;
 
 uint8_t registerRead(uint8_t reg) {
   reg &= ~0x80u;
@@ -118,6 +129,9 @@ void setup() {
 
   initRegisters();
 
+  uint8_t prod_id = registerRead(0x00);
+  spi_chip_ok = (prod_id == PMW3901_PROD_ID) ? 1 : 0;
+
   Wire.begin(I2C_SLAVE_ADDRESS);
   Wire.onRequest(requestEvent);
   Wire.onReceive(receiveEvent);
@@ -144,18 +158,25 @@ void readBurst(motionBurst_t *burst) {
 
 void requestEvent() {
   noInterrupts();
-  int16_t send_x = accumulated_dx;
-  int16_t send_y = accumulated_dy;
+  int16_t  send_x       = accumulated_dx;
+  int16_t  send_y       = accumulated_dy;
+  uint8_t  send_squal   = latest_squal;
+  uint8_t  send_health  = latest_health;
+  uint16_t send_shutter = latest_shutter;
   accumulated_dx = 0;
   accumulated_dy = 0;
   interrupts();
 
-  uint8_t payload[4];
+  uint8_t payload[8];
   payload[0] = (uint8_t)(send_x & 0xFF);
   payload[1] = (uint8_t)((send_x >> 8) & 0xFF);
   payload[2] = (uint8_t)(send_y & 0xFF);
   payload[3] = (uint8_t)((send_y >> 8) & 0xFF);
-  Wire.write(payload, 4);
+  payload[4] = send_squal;
+  payload[5] = send_health;
+  payload[6] = (uint8_t)(send_shutter & 0xFF);
+  payload[7] = (uint8_t)((send_shutter >> 8) & 0xFF);
+  Wire.write(payload, 8);
 }
 
 void receiveEvent(int howMany) {
@@ -166,15 +187,31 @@ void loop() {
   motionBurst_t burst;
   readBurst(&burst);
 
-  // If motion occurred and valid data
+  uint8_t health = 0;
+  if (spi_chip_ok && burst.motion != 0xFF) {
+    health |= HEALTH_SPI_OK;
+  }
+  if (burst.motion & 0x80) {
+    health |= HEALTH_MOTION_BIT;
+  }
+  if (burst.squal >= FLOW_SQUAL_MIN) {
+    health |= HEALTH_SQUAL_OK;
+  }
+  if (burst.shutter > 0 && burst.shutter < 0xFFF0u && burst.rawDataSum > 10) {
+    health |= HEALTH_EXPOSURE_OK;
+  }
+
+  noInterrupts();
+  latest_squal   = burst.squal;
+  latest_health  = health;
+  latest_shutter = burst.shutter;
   if ((burst.motion & 0x80) && (burst.motion != 0xFF)) {
     if (burst.deltaX != 0 || burst.deltaY != 0) {
-      noInterrupts();
       accumulated_dx += burst.deltaX;
       accumulated_dy += burst.deltaY;
-      interrupts();
     }
   }
+  interrupts();
 
   delay(10);
 }

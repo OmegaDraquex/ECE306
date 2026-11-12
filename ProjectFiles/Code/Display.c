@@ -9,7 +9,9 @@
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
+#include "msp430.h"
 #include "Include/macros.h"
+#include "Include/ports.h"
 #include "Include/LCD.h"
 #include "Include/functions.h"
 #include "Include/sensor.h"
@@ -26,6 +28,48 @@ extern volatile unsigned char update_display;
 extern volatile unsigned int update_display_count;
 extern volatile unsigned int Time_Sequence;
 extern volatile char one_time;
+
+volatile unsigned int backlight_timer_ticks = LCD_BACKLITE_TIMEOUT_TICKS;
+
+//------------------------------------------------------------------------------
+// Function: Display_Trigger_Backlight
+// Description: Turns LCD backlight ON (25% dim PWM) and resets the 5.0s
+//              inactivity auto-off timer. Safe to call from foreground or ISR.
+//------------------------------------------------------------------------------
+void Display_Trigger_Backlight(void)
+{
+    unsigned short sr = __get_SR_register();
+    __bic_SR_register(GIE);
+    backlight_timer_ticks = LCD_BACKLITE_TIMEOUT_TICKS;
+    P6OUT |= LCD_BACKLITE;
+    TB3CCR1 = LCD_BACKLITE_DIM;
+    __bis_SR_register(sr & GIE);
+}
+
+//------------------------------------------------------------------------------
+// Function: Display_Tick_Backlight
+// Description: Advances the non-blocking backlight auto-off countdown cleanly
+//              by elapsed 5ms ticks and turns PWM OFF when expired.
+//------------------------------------------------------------------------------
+void Display_Tick_Backlight(unsigned int elapsed_ticks)
+{
+    unsigned short sr = __get_SR_register();
+    __bic_SR_register(GIE);
+    if (backlight_timer_ticks > 0)
+    {
+        if (backlight_timer_ticks > elapsed_ticks)
+        {
+            backlight_timer_ticks -= elapsed_ticks;
+        }
+        else
+        {
+            backlight_timer_ticks = 0;
+            TB3CCR1 = LCD_BACKLITE_OFF;
+            P6OUT &= ~LCD_BACKLITE;
+        }
+    }
+    __bis_SR_register(sr & GIE);
+}
 
 //------------------------------------------------------------------------------
 // Function: Display_Text
@@ -117,6 +161,7 @@ void Init_Display(void)
     display[LINE_4] = &display_line[LINE_4][FIRST_CHAR];
 
     update_display = FALSE;
+    Display_Trigger_Backlight();
 }
 
 void Format_Battery_Line(char *line_buf, unsigned int hundredths_val)

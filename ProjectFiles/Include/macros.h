@@ -265,10 +265,12 @@ STATIC_ASSERT(TB0CCR0_INTERVAL == 2500, tb0_tick_interval_is_5ms);
 #define PWM_FULL               (1000)  // 100% duty cycle (Full DC rail voltage)
 
 // LCD Backlight PWM Dimming (Timer B3.1 on P6.0, 8 kHz PWM)
-// Conserves battery power by running backlight at quarter brightness (25%)
+// Conserves battery power by lighting at 25% brightness for 5.0s on events,
+// then automatically powering off when idle.
 #define LCD_BACKLITE_FULL      (PWM_PERIOD)       // 1000 counts (100% full brightness)
 #define LCD_BACKLITE_DIM       (250)              // 250 counts (25% quarter brightness)
 #define LCD_BACKLITE_OFF       (0)                // 0 counts (Backlight completely OFF)
+#define LCD_BACKLITE_TIMEOUT_TICKS (1000)         // 5.0s auto-off (1000 * 5ms)
 
 // Straight-Line Steering Trim (ONLY place PWM differs from 100% or OFF):
 // Calibrated from empirical multi-speed tests: Low R39, Med R49, High R53

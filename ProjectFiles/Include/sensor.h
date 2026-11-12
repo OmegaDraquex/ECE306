@@ -50,6 +50,7 @@ extern unsigned int thresh_gray_right;
 
 extern volatile unsigned int ADC_Bat;
 extern volatile unsigned int bat_voltage_hundredths;
+extern volatile unsigned int ir_cal_delay_ticks;
 
 //------------------------------------------------------------------------------
 // Sensor, Calibration & ADC Function Prototypes
@@ -63,6 +64,9 @@ void Emitter_Toggle(void);
 
 void Init_Calibration(void);
 void Advance_Calibration_Step(void);
+void Request_IR_Calibration_Step_Delayed(void);
+void Cancel_IR_Calibration_Delay(void);
+void Run_IR_Cal_Tick(void);
 void Compute_Calibration_Thresholds(void);
 unsigned char Evaluate_Line_Position(void);
 

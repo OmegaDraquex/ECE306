@@ -19,6 +19,8 @@
 #include "Include/optical_flow.h"
 #include "Include/test_modes.h"
 #include "Include/menus.h"
+#include "Include/serial.h"
+#include "Include/calibration.h"
 #include "Include/functions.h"
 #include <string.h>
 
@@ -30,7 +32,18 @@ extern volatile unsigned char sw1_debounce_active;
 extern volatile unsigned char sw2_debounce_active;
 extern volatile unsigned int sw1_debounce_count;
 extern volatile unsigned int sw2_debounce_count;
+extern volatile unsigned int backlight_timer_ticks;
 extern unsigned char mock_lcd_is_big_mid;
+extern volatile Cal_State_t cal_state;
+extern volatile unsigned int DAC_data;
+extern unsigned char left_bridge_dir;
+extern unsigned char right_bridge_dir;
+
+static void fsm_reset_modes(void)
+{
+    current_test_mode = TEST_MODE_PROJECT_9;
+    test_mode_running = FALSE;
+}
 
 //------------------------------------------------------------------------------
 // Test 1: 10-Mode Thumbwheel Potentiometer ADC Decoding
@@ -172,10 +185,215 @@ void test_switch_hardware_debounce_fsm(void)
     TEST_PASS();
 }
 
+void test_fsm_dial_exits_suite_done_unlocks_thumbwheel(void)
+{
+    TEST_CASE("Dial Rotation Dismisses *_DONE Passive Hold Without Delay (#8)");
+
+    Mock_Reset_All_Registers();
+    Init_Motors_PWM();
+    Init_Vehicle_Calibration();
+    fsm_reset_modes();
+    Stop_Calibration();
+    time_ticks_5ms = 100;
+
+    // Enter Motor Suite mode (band 5 = ADC 550) and place it in CAL_STATE_SUITE_DONE
+    ADC_Thumb = 550;
+    Run_Selected_Test_Mode();
+    ASSERT_EQ(current_test_mode, TEST_MODE_MOTOR_SUITE);
+    cal_state = CAL_STATE_SUITE_DONE;
+    ASSERT_TRUE(Is_Calibration_Finished_Hold());
+
+    // User rotates thumbwheel to Mode 8 (Sys Status, ADC 850)
+    // Must immediately dismiss SUITE_DONE hold and switch modes!
+    ADC_Thumb = 850;
+    ADC_Bat = 800; bat_voltage_hundredths = 780;
+    Run_Selected_Test_Mode();
+    ASSERT_FALSE(Is_Calibration_Active());
+    ASSERT_EQ(cal_state, CAL_STATE_IDLE);
+    ASSERT_EQ(current_test_mode, TEST_MODE_SYS_STATUS);
+
+    TEST_PASS();
+}
+
+void test_fsm_dial_cancels_pre_start_delay(void)
+{
+    TEST_CASE("Dial Rotation Safely Cancels CAL_STATE_PRE_START_DELAY Countdown");
+
+    Mock_Reset_All_Registers();
+    Init_Motors_PWM();
+    Init_Vehicle_Calibration();
+    fsm_reset_modes();
+    time_ticks_5ms = 200;
+
+    ADC_Thumb = 550;
+    Run_Selected_Test_Mode();
+    sw1_pressed_flag = TRUE;
+    Switches_Process(); // Triggers 1.5s PRE_START_DELAY for Motor Suite
+    ASSERT_EQ(cal_state, CAL_STATE_PRE_START_DELAY);
+
+    // Rotate thumbwheel off to Mode 1 (ToF) before motors engage
+    ADC_Thumb = 150;
+    Run_Selected_Test_Mode();
+    ASSERT_EQ(cal_state, CAL_STATE_IDLE);
+    ASSERT_EQ(current_test_mode, TEST_MODE_TOF_DIAG);
+
+    TEST_PASS();
+}
+
+void test_fsm_backlight_triggers_on_dial_sw_and_bigmid(void)
+{
+    TEST_CASE("LCD Backlight Auto-Trigger on Dial, SW1/SW2 & BigMid Swap (#9)");
+
+    Mock_Reset_All_Registers();
+    Display_Trigger_Backlight();
+    fsm_reset_modes();
+
+    // Expire backlight manually
+    backlight_timer_ticks = 0; TB3CCR1 = LCD_BACKLITE_OFF;
+    // Dial rotation wakes backlight for 5.0s
+    ADC_Thumb = 850;
+    Run_Selected_Test_Mode();
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
+    ASSERT_EQ(backlight_timer_ticks, LCD_BACKLITE_TIMEOUT_TICKS);
+
+    // Expire again; SW1 wakes backlight
+    backlight_timer_ticks = 0; TB3CCR1 = LCD_BACKLITE_OFF;
+    sw1_pressed_flag = TRUE;
+    Switches_Process();
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
+    ASSERT_EQ(backlight_timer_ticks, LCD_BACKLITE_TIMEOUT_TICKS);
+
+    // Expire again; Ensure_LCD_Big_Mid and Ensure_LCD_4Line wake backlight
+    backlight_timer_ticks = 0; TB3CCR1 = LCD_BACKLITE_OFF;
+    Ensure_LCD_Big_Mid();
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
+    backlight_timer_ticks = 0; TB3CCR1 = LCD_BACKLITE_OFF;
+    Ensure_LCD_4Line();
+    ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
+
+    TEST_PASS();
+}
+
+void test_fsm_sw1_ir_cal_1500ms_and_sw2_reset(void)
+{
+    TEST_CASE("Mode 4 IR Cal SW1 1.5s Delay Countdown & SW2 Reset (#3)");
+
+    Mock_Reset_All_Registers();
+    Init_Calibration();
+    fsm_reset_modes();
+    time_ticks_5ms = 300;
+
+    ADC_Thumb = 450; // Mode 4 (TEST_MODE_IR_CAL)
+    Run_Selected_Test_Mode();
+    Advance_Calibration_Step(); // Enter CAL_STEP_AMBIENT preview
+
+    sw1_pressed_flag = TRUE;
+    Switches_Process();
+    ASSERT_EQ(ir_cal_delay_ticks, 300U);
+    ASSERT_EQ(cal_step, CAL_STEP_AMBIENT);
+
+    // SW2 cancels pending countdown and resets to LIVE
+    sw2_pressed_flag = TRUE;
+    Switches_Process();
+    ASSERT_EQ(ir_cal_delay_ticks, 0U);
+    ASSERT_EQ(cal_step, CAL_STEP_LIVE);
+
+    TEST_PASS();
+}
+
+void test_fsm_sw1_and_sw2_calibration_modes_toggle(void)
+{
+    TEST_CASE("SW1 Toggle & SW2 Emergency Stop Across Modes 3/5/6/7/9");
+
+    unsigned int bands[5] = { 350, 550, 650, 750, 980 };
+    for (int i = 0; i < 5; i++)
+    {
+        Mock_Reset_All_Registers();
+        Init_Motors_PWM();
+        Init_Vehicle_Calibration();
+        fsm_reset_modes();
+        Stop_Calibration();
+        ADC_Thumb = bands[i];
+        Run_Selected_Test_Mode();
+
+        sw1_pressed_flag = TRUE;
+        Switches_Process();
+        ASSERT_TRUE(Is_Calibration_Active());
+        ASSERT_EQ(cal_state, CAL_STATE_PRE_START_DELAY);
+
+        sw2_pressed_flag = TRUE;
+        Switches_Process();
+        ASSERT_FALSE(Is_Calibration_Active());
+        ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+        ASSERT_EQ(RIGHT_FORWARD_SPEED, WHEEL_OFF);
+    }
+
+    TEST_PASS();
+}
+
+void test_fsm_sys_status_vbat_division_free_format(void)
+{
+    TEST_CASE("Mode 8 Sys Status Division-Free VBAT Display Across 0.00V..8.42V");
+
+    Mock_Reset_All_Registers();
+    fsm_reset_modes();
+    Stop_Calibration();
+    ADC_Thumb = 850; // Mode 8
+    Run_Selected_Test_Mode();
+
+    bat_voltage_hundredths = 0;
+    Test_Modes_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_2], "VBAT:0.00V"), 0);
+
+    bat_voltage_hundredths = 500;
+    Test_Modes_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_2], "VBAT:5.00V"), 0);
+
+    bat_voltage_hundredths = 842;
+    Test_Modes_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_2], "VBAT:8.42V"), 0);
+
+    TEST_PASS();
+}
+
+void test_fsm_flow_diag_displays_composite_health(void)
+{
+    TEST_CASE("Mode 3 Flow Diag LCD Renders 8-Byte Composite Health Status");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_Flow_Sensor();
+    fsm_reset_modes();
+    Stop_Calibration();
+    ADC_Thumb = 350; // Mode 3
+    Run_Selected_Test_Mode();
+
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 12);
+    Mock_I2C_Set_Flow_Health(95, FLOW_HEALTH_FLAG_SPI_OK | FLOW_HEALTH_FLAG_SQUAL, 300);
+    DAC_data = 1800; left_bridge_dir = MOTOR_DIR_FWD; right_bridge_dir = MOTOR_DIR_FWD;
+    Flow_Update_Odometry();
+    Test_Modes_Process_Display();
+    ASSERT_EQ(strncmp(display_line[LINE_4], "OK  SQ:095", 10), 0);
+
+    Mock_I2C_Set_Flow_Health(8, FLOW_HEALTH_FLAG_SPI_OK, 300);
+    Flow_Update_Odometry();
+    Test_Modes_Process_Display();
+    ASSERT_EQ(strncmp(display_line[LINE_4], "LOW SQ:008", 10), 0);
+
+    TEST_PASS();
+}
+
 void run_fsm_tests(void)
 {
     TEST_SUITE_START("10-Mode Dispatcher, Non-Locking Transitions & Switch Debounce");
     test_thumbwheel_mode_decoding();
     test_non_locking_sensor_mode_switching();
     test_switch_hardware_debounce_fsm();
+    test_fsm_dial_exits_suite_done_unlocks_thumbwheel();
+    test_fsm_dial_cancels_pre_start_delay();
+    test_fsm_backlight_triggers_on_dial_sw_and_bigmid();
+    test_fsm_sw1_ir_cal_1500ms_and_sw2_reset();
+    test_fsm_sw1_and_sw2_calibration_modes_toggle();
+    test_fsm_sys_status_vbat_division_free_format();
+    test_fsm_flow_diag_displays_composite_health();
 }

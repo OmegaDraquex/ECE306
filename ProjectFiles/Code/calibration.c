@@ -93,6 +93,21 @@ static unsigned char adapt_turn_cons_ok = 0;
 static int           adapt_start_heading = 0;
 static unsigned int  roomba_map_ticks = 0;
 static int           slalom_start_heading = 0;
+static int           suite_start_heading = 0;
+static int           shuttle_start_heading = 0;
+static int           roomba_lock_heading = 0;
+static Cal_State_t   pre_start_next_state = CAL_STATE_IDLE;
+static Cal_Turn_Session_t cal_turn_sess;
+static int           cal_straight_integral = 0;
+static unsigned char cal_straight_div = 0;
+static unsigned char cal_accessed_i2c = FALSE;
+static int           cached_cal_heading = 0;
+static int           cached_cal_yaw = 0;
+static unsigned char imu_poll_div = 0;
+static unsigned char flow_poll_div = 0;
+static unsigned char tof_poll_div = 0;
+static unsigned char map_stream_div = 0;
+static unsigned int  roomba_map_decisec = 0;
 
 extern volatile unsigned int time_ticks_5ms;
 extern volatile unsigned char display_changed;
@@ -135,23 +150,143 @@ static void Serial_Print_Hex_Word_Port(unsigned char port, unsigned int val)
 
 
 //------------------------------------------------------------------------------
-// Helper: Apply Left & Right Motor Drive with Steering Trim
-// PWM is strictly 100% (PWM_FULL) minus steering trim (pwm_trim_left / right).
-// Speed is NEVER controlled by PWM!
+// Helper: Unified Speed Tier & Trim Accessors (Zero arbitrary DAC constants)
 //------------------------------------------------------------------------------
-static void Apply_Trimmed_Drive(unsigned char is_forward)
+unsigned int Cal_Get_Vmin_Effective(void)
 {
-    unsigned int eff_l = (PWM_FULL > car_cal.pwm_trim_left) ? (PWM_FULL - car_cal.pwm_trim_left) : PWM_FULL;
-    unsigned int eff_r = (PWM_FULL > car_cal.pwm_trim_right) ? (PWM_FULL - car_cal.pwm_trim_right) : PWM_FULL;
+    unsigned int vl = car_cal.dac_vmin_left;
+    unsigned int vr = car_cal.dac_vmin_right;
+    if (vl < 1500U || vl > 2300U) vl = DEFAULT_DAC_VMIN_LEFT;
+    if (vr < 1500U || vr > 2300U) vr = DEFAULT_DAC_VMIN_RIGHT;
+    // Lower DAC = higher rail voltage: select higher-voltage wheel so neither stalls
+    return (vl < vr) ? vl : vr;
+}
 
-    if (is_forward)
+unsigned int Cal_Get_Speed_DAC(Cal_Speed_Tier_t tier)
+{
+    unsigned int vmin = Cal_Get_Vmin_Effective();
+    unsigned int dac;
+    switch (tier)
     {
-        Move_Forward(eff_l, eff_r);
+        case SPEED_TIER_CRAWL:
+            dac = (vmin > 30U) ? (vmin - 30U) : vmin;
+            if (dac < 1500U) dac = 1500U;
+            if (dac > 2250U) dac = 2250U;
+            break;
+
+        case SPEED_TIER_SLOW:
+            dac = (vmin > 120U) ? (vmin - 120U) : vmin;
+            if (dac < 1400U) dac = 1400U;
+            if (dac > 2150U) dac = 2150U;
+            break;
+
+        case SPEED_TIER_FAST:
+            dac = (vmin > 450U) ? (vmin - 450U) : DAC_TARGET_6V;
+            if (dac < DAC_TARGET_6V) dac = DAC_TARGET_6V;
+            if (dac > 1750U) dac = 1750U;
+            break;
+
+        case SPEED_TIER_MED:
+        default:
+            dac = (vmin > 250U) ? (vmin - 250U) : DAC_TARGET_6V;
+            if (dac < DAC_TARGET_6V) dac = DAC_TARGET_6V;
+            if (dac > 1950U) dac = 1950U;
+            break;
+    }
+    return dac;
+}
+
+void Cal_Get_Tier_Trim(Cal_Speed_Tier_t tier, unsigned int *trim_l, unsigned int *trim_r)
+{
+    unsigned int tl, tr;
+    switch (tier)
+    {
+        case SPEED_TIER_FAST:
+            tl = car_cal.trim_fast_left;
+            tr = car_cal.trim_fast_right;
+            break;
+        case SPEED_TIER_MED:
+            tl = car_cal.trim_med_left;
+            tr = car_cal.trim_med_right;
+            break;
+        case SPEED_TIER_SLOW:
+        case SPEED_TIER_CRAWL:
+        default:
+            tl = car_cal.trim_slow_left;
+            tr = car_cal.trim_slow_right;
+            break;
+    }
+    if (trim_l) *trim_l = tl;
+    if (trim_r) *trim_r = tr;
+}
+
+// Open-loop drive strictly for Motor Calibration Suite feedforward discovery
+void Cal_Drive_Straight_OpenLoop(Cal_Speed_Tier_t tier, unsigned char is_forward)
+{
+    unsigned int tl = 0, tr = 0;
+    unsigned int eff_l, eff_r;
+    Set_DAC_Target(Cal_Get_Speed_DAC(tier));
+    Cal_Get_Tier_Trim(tier, &tl, &tr);
+    eff_l = (PWM_FULL > tl) ? (PWM_FULL - tl) : PWM_FULL;
+    eff_r = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_FULL;
+    if (is_forward) Move_Forward(eff_l, eff_r);
+    else Move_Reverse(eff_l, eff_r);
+}
+
+void Cal_Reset_Straight_PID(int target_heading)
+{
+    (void)target_heading;
+    cal_straight_integral = 0;
+    cal_straight_div      = 0;
+}
+
+// Universal 9-DOF Closed-Loop Straight Drive (Forward & Reverse)
+// Feedforward speed-tier trim + BNO055 heading PI + gyro yaw-rate damping
+void Cal_Drive_Straight_Locked(Cal_Speed_Tier_t tier, int target_heading,
+                               int cur_heading, int yaw_rate, unsigned char is_forward)
+{
+    unsigned int tl = 0, tr = 0;
+    unsigned int eff_l, eff_r;
+    Set_DAC_Target(Cal_Get_Speed_DAC(tier));
+    Cal_Get_Tier_Trim(tier, &tl, &tr);
+
+    if (bno055_present)
+    {
+        int err = PID_Compute_Heading_Error(target_heading, cur_heading);
+        int corr;
+        int net;
+
+        if (++cal_straight_div >= 4)
+        {
+            cal_straight_div = 0;
+            if (err > 1 || err < -1)
+            {
+                cal_straight_integral += err;
+                if (cal_straight_integral > 160)  cal_straight_integral = 160;
+                if (cal_straight_integral < -160) cal_straight_integral = -160;
+            }
+        }
+
+        // Heading error P + I minus gyro yaw-rate D damping
+        corr = (err * 12) + (cal_straight_integral >> 1) - yaw_rate;
+        if (corr > 250)  corr = 250;
+        if (corr < -250) corr = -250;
+        if (!is_forward) corr = -corr;
+
+        net = (int)tl - (int)tr - corr;
+        if (net > 350)  net = 350;
+        if (net < -350) net = -350;
+        eff_l = (net > 0) ? (PWM_FULL - (unsigned int)net) : PWM_FULL;
+        eff_r = (net < 0) ? (PWM_FULL - (unsigned int)(-net)) : PWM_FULL;
     }
     else
     {
-        Move_Reverse(eff_l, eff_r);
+        eff_l = (PWM_FULL > tl) ? (PWM_FULL - tl) : PWM_FULL;
+        eff_r = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_FULL;
     }
+
+    if (is_forward) Move_Forward(eff_l, eff_r);
+    else Move_Reverse(eff_l, eff_r);
 }
 
 static void Apply_Trimmed_Spin_CW(void)
@@ -168,48 +303,188 @@ static void Apply_Trimmed_Spin_CCW(void)
     Spin_Counterclockwise(eff_l, eff_r);
 }
 
-
-static void Apply_Speed_Trimmed_Drive(unsigned int dac_target, unsigned char is_forward)
+//------------------------------------------------------------------------------
+// Unified 2-Phase Self-Correcting Closed-Loop Turn Controller
+// Phase A: Vmin-anchored Fast/Slow/Crawl spin + predictive lead trigger
+// Phase B: Counter-torque snub pulse -> 100ms Settle -> Overshoot Self-Correction
+//------------------------------------------------------------------------------
+void Cal_Turn_Start(Cal_Turn_Session_t *s, int start_heading, int delta_deg,
+                    unsigned char direct_lock, unsigned int timeout_ticks)
 {
-    unsigned int trim_l, trim_r;
-    if (dac_target <= 1500)
+    int target;
+    int abs_delta = (delta_deg < 0) ? -delta_deg : delta_deg;
+    if (!s) return;
+
+    target = start_heading + delta_deg;
+    while (target >= 360) target -= 360;
+    while (target < 0)    target += 360;
+
+    s->phase             = TURN_PHASE_SPIN;
+    s->target_heading    = target;
+    s->rotated_deg       = 0;
+    s->last_heading      = start_heading;
+    s->direct_lock       = (direct_lock || abs_delta <= 170) ? TRUE : FALSE;
+    s->phase_ticks       = 0;
+    s->snub_ticks_target = 0;
+    s->snub_cw           = 0;
+    s->corr_attempts     = 0;
+    s->total_ticks       = 0;
+    s->timeout_ticks     = (timeout_ticks > 0) ? timeout_ticks : 800U;
+    s->first_settle_err  = 0;
+    s->final_err_deg     = 0;
+
+    turn_target_heading  = target;
+
+    if (abs_delta > 35)
     {
-        trim_l = car_cal.trim_fast_left;
-        trim_r = car_cal.trim_fast_right;
-    }
-    else if (dac_target <= 1800)
-    {
-        trim_l = car_cal.trim_med_left;
-        trim_r = car_cal.trim_med_right;
+        Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
     }
     else
     {
-        trim_l = car_cal.trim_slow_left;
-        trim_r = car_cal.trim_slow_right;
+        Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
     }
-    unsigned int eff_l = (PWM_FULL > trim_l) ? (PWM_FULL - trim_l) : PWM_FULL;
-    unsigned int eff_r = (PWM_FULL > trim_r) ? (PWM_FULL - trim_r) : PWM_FULL;
-    if (is_forward) Move_Forward(eff_l, eff_r);
-    else Move_Reverse(eff_l, eff_r);
 }
 
-// Closed-loop straight drive referencing target_hdg with speed-matched base trim
-static void Apply_Locked_Speed_Drive(unsigned int dac_target, int target_hdg, int cur_hdg)
+unsigned char Cal_Turn_Step(Cal_Turn_Session_t *s, int cur_heading, int yaw_rate, unsigned int elapsed_ticks)
 {
-    unsigned int trim_l = (dac_target <= 1500) ? car_cal.trim_fast_left :
-                          ((dac_target <= 1800) ? car_cal.trim_med_left : car_cal.trim_slow_left);
-    unsigned int trim_r = (dac_target <= 1500) ? car_cal.trim_fast_right :
-                          ((dac_target <= 1800) ? car_cal.trim_med_right : car_cal.trim_slow_right);
-    int err = PID_Compute_Heading_Error(target_hdg, cur_hdg);
-    int corr = err * 10;
-    int net;
-    if (corr > 200)  corr = 200;
-    if (corr < -200) corr = -200;
-    net = (int)trim_l - (int)trim_r - corr;
-    if (net > 350)  net = 350;
-    if (net < -350) net = -350;
-    Move_Forward((net > 0) ? (PWM_FULL - (unsigned int)net) : PWM_FULL,
-                 (net < 0) ? (PWM_FULL - (unsigned int)(-net)) : PWM_FULL);
+    int err;
+    int abs_err;
+    int abs_yaw = (yaw_rate < 0) ? -yaw_rate : yaw_rate;
+
+    if (!s) return TRUE;
+    if (s->phase == TURN_PHASE_DONE) return TRUE;
+
+    s->total_ticks += elapsed_ticks;
+    s->phase_ticks += elapsed_ticks;
+    if (s->total_ticks >= s->timeout_ticks)
+    {
+        err = PID_Compute_Heading_Error(s->target_heading, cur_heading);
+        s->final_err_deg = err;
+        All_Motors_Off();
+        Set_DAC_Target(DAC_BRAKE_VALUE);
+        s->phase = TURN_PHASE_DONE;
+        return TRUE;
+    }
+
+    if (s->direct_lock)
+    {
+        err = PID_Compute_Heading_Error(s->target_heading, cur_heading);
+    }
+    else
+    {
+        int step_d = PID_Compute_Heading_Error(cur_heading, s->last_heading);
+        s->rotated_deg += step_d;
+        s->last_heading = cur_heading;
+        err = PID_Compute_Heading_Error(s->target_heading, cur_heading);
+        if (s->rotated_deg >= 60 || s->rotated_deg <= -60)
+        {
+            if (err >= -120 && err <= 120)
+            {
+                s->direct_lock = TRUE;
+            }
+        }
+    }
+    abs_err = (err < 0) ? -err : err;
+
+    switch (s->phase)
+    {
+        case TURN_PHASE_SPIN:
+        {
+            int lead_deg = (abs_yaw >> 5);
+            if (lead_deg > 4) lead_deg = 4;
+
+            if (abs_err <= TURN_DEADBAND_DEG || abs_err <= (2 + lead_deg))
+            {
+                s->snub_ticks_target = (abs_yaw > 40) ? 4 : 2;
+                s->snub_cw           = (err < 0) ? 1 : 0; // Counter-torque opposes error side
+                s->phase_ticks       = 0;
+                s->phase             = TURN_PHASE_SNUB;
+                Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
+                if (s->snub_cw) Apply_Trimmed_Spin_CW();
+                else Apply_Trimmed_Spin_CCW();
+            }
+            else
+            {
+                if (abs_err > 35)
+                {
+                    Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
+                }
+                else if (abs_err > car_cal.turn_decel_deg)
+                {
+                    Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
+                }
+                else
+                {
+                    Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
+                }
+                if (err > 0) Apply_Trimmed_Spin_CW();
+                else Apply_Trimmed_Spin_CCW();
+            }
+            break;
+        }
+
+        case TURN_PHASE_SNUB:
+            if (s->phase_ticks >= s->snub_ticks_target)
+            {
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                s->phase_ticks = 0;
+                s->phase = TURN_PHASE_SETTLE;
+            }
+            else
+            {
+                if (s->snub_cw) Apply_Trimmed_Spin_CW();
+                else Apply_Trimmed_Spin_CCW();
+            }
+            break;
+
+        case TURN_PHASE_SETTLE:
+            All_Motors_Off();
+            Set_DAC_Target(DAC_BRAKE_VALUE);
+            if (s->phase_ticks >= TURN_SETTLE_TICKS)
+            {
+                if (s->corr_attempts == 0)
+                {
+                    s->first_settle_err = err;
+                }
+                if (abs_err <= TURN_SETTLE_TOL_DEG || s->corr_attempts >= TURN_MAX_CORR_ATTEMPTS)
+                {
+                    s->final_err_deg = err;
+                    s->phase = TURN_PHASE_DONE;
+                    return TRUE;
+                }
+                // Overshoot or undershoot outside deadband -> active CRAWL self-correction pass
+                s->corr_attempts++;
+                s->phase_ticks = 0;
+                s->phase = TURN_PHASE_CORRECT;
+                Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
+                if (err > 0) Apply_Trimmed_Spin_CW();
+                else Apply_Trimmed_Spin_CCW();
+            }
+            break;
+
+        case TURN_PHASE_CORRECT:
+            if (abs_err <= 1 || s->phase_ticks >= 60) // Stop inside +/-1 deg or 300ms pulse cap
+            {
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                s->phase_ticks = 0;
+                s->phase = TURN_PHASE_SETTLE;
+            }
+            else
+            {
+                Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
+                if (err > 0) Apply_Trimmed_Spin_CW();
+                else Apply_Trimmed_Spin_CCW();
+            }
+            break;
+
+        case TURN_PHASE_DONE:
+        default:
+            return TRUE;
+    }
+
+    return FALSE;
 }
 
 // Updates & normalizes speed-specific trim based on forward yaw error
@@ -239,6 +514,13 @@ static void Apply_Trim_Update(unsigned int *trim_l, unsigned int *trim_r, int he
     }
 }
 
+static long Cal_Flow_Target_Cm(int cm)
+{
+    unsigned int cpc = car_cal.flow_counts_per_cm;
+    if (cpc < 100U) cpc = DEFAULT_FLOW_COUNTS_PER_CM;
+    return (long)cpc * (long)cm;
+}
+
 //------------------------------------------------------------------------------
 // Function: Init_Vehicle_Calibration
 // Description: Loads persistent calibration from FRAM if valid magic exists;
@@ -260,6 +542,39 @@ void Init_Vehicle_Calibration(void)
         if (car_cal.turn_decel_deg < 5 || car_cal.turn_decel_deg > 60)
         {
             car_cal.turn_decel_deg = DEFAULT_TURN_DECEL_DEG;
+        }
+        if (car_cal.dac_vmin_left < 1600 || car_cal.dac_vmin_left > 2100)
+        {
+            car_cal.dac_vmin_left = DEFAULT_DAC_VMIN_LEFT;
+        }
+        if (car_cal.dac_vmin_right < 1600 || car_cal.dac_vmin_right > 2100)
+        {
+            car_cal.dac_vmin_right = DEFAULT_DAC_VMIN_RIGHT;
+        }
+        if (car_cal.trim_fast_left > 400 || car_cal.trim_fast_right > 400)
+        {
+            car_cal.trim_fast_left  = DEFAULT_TRIM_FAST_LEFT;
+            car_cal.trim_fast_right = DEFAULT_TRIM_FAST_RIGHT;
+        }
+        if (car_cal.trim_med_left > 400 || car_cal.trim_med_right > 400)
+        {
+            car_cal.trim_med_left  = DEFAULT_TRIM_MED_LEFT;
+            car_cal.trim_med_right = DEFAULT_TRIM_MED_RIGHT;
+        }
+        if (car_cal.trim_slow_left > 400 || car_cal.trim_slow_right > 400)
+        {
+            car_cal.trim_slow_left  = DEFAULT_TRIM_SLOW_LEFT;
+            car_cal.trim_slow_right = DEFAULT_TRIM_SLOW_RIGHT;
+        }
+        if (car_cal.pwm_trim_left > 400 || car_cal.pwm_trim_right > 400)
+        {
+            car_cal.pwm_trim_left  = DEFAULT_PWM_TRIM_LEFT;
+            car_cal.pwm_trim_right = DEFAULT_PWM_TRIM_RIGHT;
+        }
+        if (car_cal.crawl_trim_left > 400 || car_cal.crawl_trim_right > 400)
+        {
+            car_cal.crawl_trim_left  = DEFAULT_CRAWL_TRIM_LEFT;
+            car_cal.crawl_trim_right = DEFAULT_CRAWL_TRIM_RIGHT;
         }
     }
     else
@@ -317,14 +632,54 @@ void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out)
     out->step_index          = step_index;
     out->step_tof_mm         = step_tof_mm;
     out->step_flow_y         = step_flow_y;
+    out->pre_start_ticks_left = (cal_state == CAL_STATE_PRE_START_DELAY && CAL_PRE_START_TICKS > cal_sub_timer) ?
+                                (CAL_PRE_START_TICKS - cal_sub_timer) : 0;
+    out->pre_start_next_state = pre_start_next_state;
 }
 
 //------------------------------------------------------------------------------
-// Function: Is_Calibration_Active
+// Function: Is_Calibration_Active / Is_Calibration_Finished_Hold
 //------------------------------------------------------------------------------
 unsigned char Is_Calibration_Active(void)
 {
     return (cal_state != CAL_STATE_IDLE);
+}
+
+unsigned char Is_Calibration_Finished_Hold(void)
+{
+    return (cal_state == CAL_STATE_SUITE_DONE ||
+            cal_state == CAL_STATE_SHUTTLE_DONE ||
+            cal_state == CAL_STATE_ADAPT_TURN_DONE ||
+            cal_state == CAL_STATE_ROOMBA_MAP_DONE ||
+            cal_state == CAL_STATE_TRIM_DONE ||
+            cal_state == CAL_STATE_TURN_DONE ||
+            cal_state == CAL_STATE_DIST_DONE ||
+            cal_state == CAL_STATE_TOF_TEST_DONE ||
+            cal_state == CAL_STATE_SHAPE_DONE);
+}
+
+unsigned char Cal_Accessed_I2C_This_Tick(void)
+{
+    unsigned char v = cal_accessed_i2c;
+    cal_accessed_i2c = FALSE;
+    return v;
+}
+
+static void Start_With_Pre_Delay(Cal_State_t next_state, unsigned char target_serial_port)
+{
+    cal_output_port = target_serial_port;
+    All_Motors_Off();
+    Set_DAC_Target(DAC_BRAKE_VALUE);
+    pre_start_next_state = next_state;
+    cal_ticks            = 0;
+    cal_sub_timer        = 0;
+    imu_poll_div         = 0;
+    flow_poll_div        = 0;
+    tof_poll_div         = 0;
+    map_stream_div       = 0;
+    cal_state            = CAL_STATE_PRE_START_DELAY;
+    Display_Trigger_Backlight();
+    display_changed      = TRUE;
 }
 
 //------------------------------------------------------------------------------
@@ -335,25 +690,22 @@ void Stop_Calibration(void)
     All_Motors_Off();
     Set_DAC_Target(DAC_BRAKE_VALUE);
     cal_state = CAL_STATE_IDLE;
+    pre_start_next_state = CAL_STATE_IDLE;
     cal_ticks = 0;
+    cal_sub_timer = 0;
     master_auto_mode = FALSE;
 }
 
 //------------------------------------------------------------------------------
 // Function: Start_Vmin_Discovery
 // Description: Initiates tabletop-safe minimum start voltage ramp using BNO055
-//              gyro breakaway sensing.
+//              gyro breakaway sensing after a 1.5s hands-off safety delay.
 //------------------------------------------------------------------------------
 void Start_Vmin_Discovery(unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
     current_dac = DAC_INIT_VALUE;
-    Set_DAC_Target(current_dac);
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_VMIN_INIT;
-    Cal_Puts("\r\n[CAL] Starting Tabletop Vmin Discovery...\r\n");
+    Start_With_Pre_Delay(CAL_STATE_VMIN_INIT, target_serial_port);
+    Cal_Puts("\r\n[CAL] Starting Tabletop Vmin Discovery (1.5s delay)...\r\n");
 }
 
 //------------------------------------------------------------------------------
@@ -371,54 +723,41 @@ void Start_Scan360_Clear_Path(unsigned char target_serial_port)
     scan360_best_heading = cur_hdg;
     scan360_max_dist_mm = 0;
 
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_SCAN360_INIT;
+    Start_With_Pre_Delay(CAL_STATE_SCAN360_INIT, target_serial_port);
     Cal_Puts("\r\n[CAL] Starting 360-Degree Panoramic Clearance Scan...\r\n");
 }
 
 //------------------------------------------------------------------------------
 // Function: Start_Master_Autonomous_Calibration
-// Description: Runs Vmin -> 360 Scan -> Turn into Open Corridor -> Straight Trim.
+// Description: Chains unified start-heading calibration suite (Vmin + align to
+//              start heading + 3-speed trims + FRAM save) after 1.5s delay.
 //------------------------------------------------------------------------------
 void Start_Master_Autonomous_Calibration(unsigned char target_serial_port)
 {
     master_auto_mode = TRUE;
-    Start_Vmin_Discovery(target_serial_port);
+    Start_Motor_Suite(target_serial_port);
 }
-// Description: Initiates autonomous 3s forward / 3s reverse straight-line PWM
+// Description: Initiates autonomous forward/reverse straight-line PWM
 //              trim optimization loop.
 //------------------------------------------------------------------------------
 void Start_Straight_Trim(unsigned char target_serial_port, unsigned int speed_pct)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
     target_speed_pct = (speed_pct > 0 && speed_pct <= 100) ? speed_pct : 80;
     trim_iteration = 0;
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_TRIM_INIT;
+    Start_With_Pre_Delay(CAL_STATE_TRIM_INIT, target_serial_port);
     Cal_Puts("\r\n[CAL] Starting Straight-Line PWM Trim Optimization...\r\n");
 }
 
 //------------------------------------------------------------------------------
 // Function: Start_Precision_Turn
-// Description: Initiates closed-loop in-place turn to a target signed angle.
+// Description: Initiates closed-loop self-correcting turn to a signed angle.
 //------------------------------------------------------------------------------
 void Start_Precision_Turn(unsigned char target_serial_port, int target_delta_deg)
 {
-    int cur_heading = 0;
     cal_output_port = target_serial_port;
     All_Motors_Off();
-    BNO055_Read_Motion_Telemetry(&cur_heading, 0);
-
     turn_target_delta = target_delta_deg;
-    turn_target_heading = cur_heading + target_delta_deg;
-    while (turn_target_heading >= 360) turn_target_heading -= 360;
-    while (turn_target_heading < 0)    turn_target_heading += 360;
-
-    cal_ticks = 0;
-    cal_state = CAL_STATE_TURN_INIT;
+    Start_With_Pre_Delay(CAL_STATE_TURN_INIT, target_serial_port);
 }
 
 //------------------------------------------------------------------------------
@@ -427,15 +766,10 @@ void Start_Precision_Turn(unsigned char target_serial_port, int target_delta_deg
 //------------------------------------------------------------------------------
 void Start_Precision_Distance(unsigned char target_serial_port, unsigned int distance_cm, unsigned int speed_pct)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
     target_speed_pct = (speed_pct > 0 && speed_pct <= 100) ? speed_pct : 80;
-
-    // Approximate 30cm per second at 80% cruise (6 ticks per cm at 5ms per tick)
-    dist_target_ticks = (unsigned int)(((unsigned long)distance_cm * 200UL) / 30UL);
-
-    cal_ticks = 0;
-    cal_state = CAL_STATE_DIST_INIT;
+    // MPY32 approximation: ticks = cm * 6.67 (200 ticks/sec @ 30cm/s)
+    dist_target_ticks = (unsigned int)(((unsigned long)distance_cm * 43691UL) >> 12);
+    Start_With_Pre_Delay(CAL_STATE_DIST_INIT, target_serial_port);
 }
 
 //------------------------------------------------------------------------------
@@ -444,12 +778,9 @@ void Start_Precision_Distance(unsigned char target_serial_port, unsigned int dis
 //------------------------------------------------------------------------------
 void Start_ToF_Obstacle_Test(unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
     tof_initial_dist = 0;
     tof_final_dist = 0;
-    cal_ticks = 0;
-    cal_state = CAL_STATE_TOF_TEST_INIT;
+    Start_With_Pre_Delay(CAL_STATE_TOF_TEST_INIT, target_serial_port);
     Cal_Puts("\r\n[CAL] Starting VL53L0X Target Obstacle Accuracy Test...\r\n");
 }
 
@@ -515,86 +846,63 @@ unsigned char Is_Step_Back_Paused(void)
 
 void Start_Flow_15cm_Shuttle(unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
-    Set_DAC_Target(DAC_BRAKE_VALUE);
     Flow_Reset_Origin();
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_SHUTTLE_FWD_INIT;
-    Cal_Puts("\r\n[SHUTTLE] 15cm Start\r\n");
+    Start_With_Pre_Delay(CAL_STATE_SHUTTLE_FWD_INIT, target_serial_port);
+    Cal_Puts("\r\n[SHUTTLE] 15cm Start (1.5s delay)\r\n");
 }
 
 void Start_Motor_Suite(unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
-    Set_DAC_Target(DAC_BRAKE_VALUE);
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_SUITE_INIT;
-    Cal_Puts("\r\n[SUITE] 3-Speed Start\r\n");
+    Start_With_Pre_Delay(CAL_STATE_SUITE_INIT, target_serial_port);
+    Cal_Puts("\r\n[SUITE] 3-Speed Start (1.5s delay)\r\n");
 }
 
 void Start_Adaptive_Turn_Cal(unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
-    Set_DAC_Target(DAC_BRAKE_VALUE);
     adapt_turn_idx = 0;
     adapt_turn_cons_ok = 0;
     adapt_turn_total = 0;
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_ADAPT_TURN_INIT;
-    Cal_Puts("\r\n[TURN_CAL] Start\r\n");
+    Start_With_Pre_Delay(CAL_STATE_ADAPT_TURN_INIT, target_serial_port);
+    Cal_Puts("\r\n[TURN_CAL] Start (1.5s delay)\r\n");
 }
 
 void Start_Slalom_Navigator(unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
-    Set_DAC_Target(DAC_BRAKE_VALUE);
     Flow_Reset_Origin();
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_SLALOM_INIT;
-    Cal_Puts("\r\n[SLALOM] Start\r\n");
+    Start_With_Pre_Delay(CAL_STATE_SLALOM_INIT, target_serial_port);
+    Cal_Puts("\r\n[SLALOM] Start (1.5s delay)\r\n");
 }
 
 void Start_Roomba_15s_Map(unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
-    All_Motors_Off();
-    Set_DAC_Target(DAC_BRAKE_VALUE);
     Flow_Reset_Origin();
     roomba_bump_count = 0;
     roomba_map_ticks = 0;
-    cal_ticks = 0;
-    cal_sub_timer = 0;
-    cal_state = CAL_STATE_ROOMBA_MAP_INIT;
-    Cal_Puts("\r\n[ROOMBA_MAP] 15s Start\r\n");
+    Start_With_Pre_Delay(CAL_STATE_ROOMBA_MAP_INIT, target_serial_port);
+    Cal_Puts("\r\n[ROOMBA_MAP] 15s Start (1.5s delay)\r\n");
 }
 
 //------------------------------------------------------------------------------
 // Function: Run_Calibration_Tick
 // Description: Non-blocking calibration state machine executed once per 5ms tick.
+//              Polls BNO055 IMU at 100 Hz (10ms) during active motion/turns and
+//              10 Hz (100ms) during static pauses/holds to preserve interrupt latency.
 //------------------------------------------------------------------------------
 void Run_Calibration_Tick(void)
 {
     static unsigned int last_cal_tick = 0;
     unsigned int current_tick = time_ticks_5ms;
-    int heading = 0;
-    int yaw_rate = 0;
+    int heading;
+    int yaw_rate;
     int cur_err;
     unsigned int vbat;
+    unsigned char imu_interval;
 
     if (cal_state == CAL_STATE_IDLE)
     {
         return;
     }
 
-    // Strictly synchronize to the hardware 5ms timer tick
     if (current_tick == last_cal_tick)
     {
         return;
@@ -604,10 +912,48 @@ void Run_Calibration_Tick(void)
     cal_ticks++;
     cal_sub_timer++;
 
-    BNO055_Read_Motion_Telemetry(&heading, &yaw_rate);
+    // Smart IMU polling cadence: 100ms (20 ticks) in static waits/done holds, 10ms (2 ticks) in active control
+    if (cal_state == CAL_STATE_PRE_START_DELAY || Is_Calibration_Finished_Hold())
+    {
+        imu_interval = (cal_state == CAL_STATE_PRE_START_DELAY && cal_sub_timer >= (CAL_PRE_START_TICKS - 3)) ? 1 : 20;
+    }
+    else
+    {
+        imu_interval = 2; // 100 Hz native BNO055 fusion rate
+    }
+
+    if (++imu_poll_div >= imu_interval || cal_sub_timer <= 1)
+    {
+        imu_poll_div = 0;
+        cal_accessed_i2c = TRUE;
+        if (BNO055_Read_Motion_Telemetry(&cached_cal_heading, &cached_cal_yaw))
+        {
+            // Cached heading/yaw updated
+        }
+    }
+    heading  = cached_cal_heading;
+    yaw_rate = cached_cal_yaw;
 
     switch (cal_state)
     {
+        //----------------------------------------------------------------------
+        // Standardized 1.5s Hands-Off Pre-Start Safety Countdown
+        //----------------------------------------------------------------------
+        case CAL_STATE_PRE_START_DELAY:
+            All_Motors_Off();
+            Set_DAC_Target(DAC_BRAKE_VALUE);
+            if (cal_sub_timer >= CAL_PRE_START_TICKS)
+            {
+                cal_sub_timer = 0;
+                imu_poll_div  = 0;
+                flow_poll_div = 0;
+                tof_poll_div  = 0;
+                map_stream_div = 0;
+                cal_state = pre_start_next_state;
+                Display_Trigger_Backlight();
+                display_changed = TRUE;
+            }
+            break;
         //----------------------------------------------------------------------
         // Vmin Discovery: Left Wheel
         // PWM is full 100% trimmed drive. Voltage is stepped up via DAC.
@@ -623,8 +969,8 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_VMIN_RAMP_LEFT:
             Move_Forward(PWM_DRIVE_LEFT, WHEEL_OFF);
-            // Require motor to actually ramp (>= 20 ticks / 100ms) and yaw_rate >= 4 deg/s to reject resting sensor noise
-            if (cal_sub_timer >= 20 && (yaw_rate >= 4 || yaw_rate <= -4))
+            // Require motor to settle (>= 18 ticks / 90ms) so a 100 Hz IMU sample lands before step reset
+            if (cal_sub_timer >= 18 && (yaw_rate >= 4 || yaw_rate <= -4))
             {
                 // Breakaway detected!
                 car_cal.dac_vmin_left = current_dac;
@@ -676,8 +1022,8 @@ void Run_Calibration_Tick(void)
         //----------------------------------------------------------------------
         case CAL_STATE_VMIN_RAMP_RIGHT:
             Move_Forward(WHEEL_OFF, PWM_DRIVE_RIGHT);
-            // Require motor to actually ramp (>= 20 ticks / 100ms) and yaw_rate >= 4 deg/s to reject residual stop bounce
-            if (cal_sub_timer >= 20 && (yaw_rate >= 4 || yaw_rate <= -4))
+            // Require motor to settle (>= 18 ticks / 90ms) so a 100 Hz IMU sample lands before step reset
+            if (cal_sub_timer >= 18 && (yaw_rate >= 4 || yaw_rate <= -4))
             {
                 car_cal.dac_vmin_right = current_dac;
                 cal_sub_timer = 0;
@@ -761,13 +1107,14 @@ void Run_Calibration_Tick(void)
         case CAL_STATE_SCAN360_RUN:
             Apply_Trimmed_Spin_CW();
 
-            // Sample ToF distance periodically
-            if ((cal_sub_timer % 4) == 0) // every 20ms
+            // Sample ToF distance periodically (every 20ms, zero % and non-blocking)
+            if ((cal_sub_timer & 0x03) == 0)
             {
-                unsigned int dist = 0;
+                unsigned char tof_fresh = FALSE;
                 if (vl53l0x_present)
                 {
-                    dist = VL53L0X_Read_Distance_mm();
+                    unsigned int dist = VL53L0X_Poll_Distance_mm(&tof_fresh);
+                    cal_accessed_i2c = TRUE;
                     // Open corridor exceeding sensor physical measurement envelope (~2.0m / 8190mm)
                     // is the clearest possible path (out-of-range signature)
                     if (dist >= 2000 || vl53l0x_range_status == VL53L0X_RANGE_OUT_OF_BOUNDS)
@@ -816,7 +1163,6 @@ void Run_Calibration_Tick(void)
             cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
             {
                 int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                // Aligned within +/- 4 degree deadband OR 3.0s hard timeout (600 ticks)
                 if (abs_err <= 4 || cal_sub_timer >= 600)
                 {
                     All_Motors_Off();
@@ -828,32 +1174,15 @@ void Run_Calibration_Tick(void)
                 }
                 else
                 {
-                    // Use effective pivot voltage: DAC 2150 (~4.2V)
-                    if (abs_err > 20)
-                    {
-                        Set_DAC_Target(2150); // ~4.2V
-                    }
-                    else
-                    {
-                        Set_DAC_Target(2250); // ~4.0V
-                    }
-
-                    if (cur_err > 0)
-                    {
-                        Apply_Trimmed_Spin_CW();
-                    }
-                    else
-                    {
-                        Apply_Trimmed_Spin_CCW();
-                    }
+                    Set_DAC_Target(Cal_Get_Speed_DAC((abs_err > 20) ? SPEED_TIER_SLOW : SPEED_TIER_CRAWL));
+                    if (cur_err > 0) Apply_Trimmed_Spin_CW();
+                    else Apply_Trimmed_Spin_CCW();
                 }
             }
             break;
 
         //----------------------------------------------------------------------
-        // Straight-Line PWM Trim Optimization (Exact Linear Debt Payback)
-        // Drives forward, evaluates heading drift, and reverses for the EXACT
-        // same duration to return precisely to origin on the stovetop.
+        // Straight-Line PWM Trim Optimization (Open-Loop Feedforward Discovery)
         //----------------------------------------------------------------------
         case CAL_STATE_TRIM_INIT:
             trim_iteration++;
@@ -862,52 +1191,48 @@ void Run_Calibration_Tick(void)
             trim_fwd_ticks_accum = 0;
             trim_motion_completed = FALSE;
 
-            // Set motor voltage rail to cruise speed BEFORE evaluating obstacle guard
-            Set_DAC_Target(DAC_CRUISE_VALUE);
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
 
-            // Pre-Drive Obstacle Check: Confirm with 2 samples before refusing drive.
-            // 20-30mm is the physical sensor reading when bumper touches an obstacle.
             if (vl53l0x_present)
             {
                 unsigned int init_d = VL53L0X_Read_Distance_mm();
+                cal_accessed_i2c = TRUE;
                 if (init_d > 0 && init_d <= 35)
                 {
-                    __delay_cycles(80000); // 10ms re-check
-                    init_d = VL53L0X_Read_Distance_mm();
-                    if (init_d > 0 && init_d <= 35)
-                    {
-                        Cal_Puts("[WARN] Obstacle touching bumper (<=35mm)! Skipping forward drive.\r\n");
-                        cal_state = CAL_STATE_TRIM_EVALUATE;
-                        break;
-                    }
+                    Cal_Puts("[WARN] Obstacle touching bumper (<=35mm)! Skipping forward drive.\r\n");
+                    cal_state = CAL_STATE_TRIM_EVALUATE;
+                    break;
                 }
             }
 
-            Apply_Trimmed_Drive(TRUE);
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, TRUE);
             cal_state = CAL_STATE_TRIM_DRIVE_FWD;
             break;
 
         case CAL_STATE_TRIM_DRIVE_FWD:
-            Apply_Trimmed_Drive(TRUE);
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, TRUE);
             trim_fwd_ticks_accum = cal_sub_timer;
 
-            // Active ToF Obstacle Guard (only after 25 ticks / 125ms of forward motion)
-            if (vl53l0x_present && (cal_sub_timer >= 25) && (cal_sub_timer % 10 == 0))
+            if (++tof_poll_div >= 10)
             {
-                unsigned int dist = VL53L0X_Read_Distance_mm();
-                // Collision abort if real obstacle detected (< 150mm, but not out-of-range 8190)
-                if (dist >= 15 && dist < TOF_COLLISION_ABORT_MM)
+                tof_poll_div = 0;
+                if (vl53l0x_present && (cal_sub_timer >= 25))
                 {
-                    All_Motors_Off();
-                    Cal_Puts("[WARN] Obstacle ahead! Halting forward drive early.\r\n");
-                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
-                    if (cal_sub_timer >= 60)
+                    unsigned int dist = VL53L0X_Read_Distance_mm();
+                    cal_accessed_i2c = TRUE;
+                    if (dist >= 15 && dist < TOF_COLLISION_ABORT_MM)
                     {
-                        trim_motion_completed = TRUE;
+                        All_Motors_Off();
+                        Cal_Puts("[WARN] Obstacle ahead! Halting forward drive early.\r\n");
+                        trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
+                        if (cal_sub_timer >= 60)
+                        {
+                            trim_motion_completed = TRUE;
+                        }
+                        cal_sub_timer = 0;
+                        cal_state = CAL_STATE_TRIM_PAUSE_REV;
+                        break;
                     }
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_TRIM_PAUSE_REV;
-                    break;
                 }
             }
 
@@ -926,14 +1251,13 @@ void Run_Calibration_Tick(void)
             if (cal_sub_timer >= TRIM_DEADTIME_TICKS)
             {
                 cal_sub_timer = 0;
-                Apply_Trimmed_Drive(FALSE);
+                Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, FALSE);
                 cal_state = CAL_STATE_TRIM_DRIVE_REV;
             }
             break;
 
         case CAL_STATE_TRIM_DRIVE_REV:
-            Apply_Trimmed_Drive(FALSE);
-            // Reverse for EXACTLY the number of ticks we drove forward (exact debt repayment!)
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, FALSE);
             if (cal_sub_timer >= trim_fwd_ticks_accum)
             {
                 All_Motors_Off();
@@ -1050,42 +1374,18 @@ void Run_Calibration_Tick(void)
             break;
 
         //----------------------------------------------------------------------
-        // Precision Angle Turn (Closed-Loop BNO055)
-        // Voltage-regulated via DAC. Full trimmed PWM.
+        // Precision Angle Turn (Unified 2-Phase Self-Correcting BNO055)
         //----------------------------------------------------------------------
         case CAL_STATE_TURN_INIT:
-            Set_DAC_Target(DAC_CREEP_VALUE);
+            Cal_Turn_Start(&cal_turn_sess, heading, turn_target_delta,
+                           (turn_target_delta >= -170 && turn_target_delta <= 170), 600U);
             cal_state = CAL_STATE_TURN_RUNNING;
             break;
 
         case CAL_STATE_TURN_RUNNING:
-            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
-            if (cur_err > -TURN_DEADBAND_DEG && cur_err < TURN_DEADBAND_DEG)
+            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
             {
-                All_Motors_Off();
-                Set_DAC_Target(DAC_BRAKE_VALUE);
                 cal_state = CAL_STATE_TURN_DONE;
-            }
-            else
-            {
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err > TURN_DECEL_ANGLE_DEG)
-                {
-                    Set_DAC_Target(DAC_CREEP_VALUE); // ~3.6V
-                }
-                else
-                {
-                    Set_DAC_Target(2550);            // ~2.9V approach crawl
-                }
-
-                if (cur_err > 0)
-                {
-                    Apply_Trimmed_Spin_CW();
-                }
-                else
-                {
-                    Apply_Trimmed_Spin_CCW();
-                }
             }
             break;
 
@@ -1102,11 +1402,12 @@ void Run_Calibration_Tick(void)
             break;
 
         //----------------------------------------------------------------------
-        // Precision Distance Move (Kinematics + IMU Heading Lock)
+        // Precision Distance Move (9-DOF Closed-Loop Heading Lock)
         //----------------------------------------------------------------------
         case CAL_STATE_DIST_INIT:
-            Set_DAC_Target(DAC_CRUISE_VALUE);
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
             trim_start_heading = heading;
+            Cal_Reset_Straight_PID(trim_start_heading);
             cal_sub_timer = 0;
             cal_state = CAL_STATE_DIST_RUNNING;
             break;
@@ -1119,7 +1420,6 @@ void Run_Calibration_Tick(void)
             }
             else
             {
-                // Safety check: if obstacle < 150mm detected, stop early!
                 if (vl53l0x_present && vl53l0x_last_distance_mm > 0 && vl53l0x_last_distance_mm < 150)
                 {
                     All_Motors_Off();
@@ -1127,10 +1427,7 @@ void Run_Calibration_Tick(void)
                     cal_state = CAL_STATE_DIST_DONE;
                     break;
                 }
-
-                // Heading lock adjustment
-                cur_err = PID_Compute_Heading_Error(trim_start_heading, heading);
-                Apply_Trimmed_Drive(TRUE);
+                Cal_Drive_Straight_Locked(SPEED_TIER_MED, trim_start_heading, heading, yaw_rate, TRUE);
             }
             break;
 
@@ -1149,35 +1446,37 @@ void Run_Calibration_Tick(void)
         //----------------------------------------------------------------------
         case CAL_STATE_TOF_TEST_INIT:
             VL53L0X_Read_Distance_mm();
+            cal_accessed_i2c = TRUE;
             tof_initial_dist = vl53l0x_last_distance_mm;
             Cal_Puts("TOF INITIAL DIST:");
             Serial_Print_Hex_Word(tof_initial_dist);
             Cal_Puts(" mm\r\n");
-            // Drive forward 10 cm (~60 ticks)
             dist_target_ticks = 60;
             cal_sub_timer = 0;
-            Set_DAC_Target(DAC_CREEP_VALUE);
-            Apply_Trimmed_Drive(TRUE);
+            trim_start_heading = heading;
+            Cal_Reset_Straight_PID(trim_start_heading);
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
+            Cal_Drive_Straight_Locked(SPEED_TIER_SLOW, trim_start_heading, heading, yaw_rate, TRUE);
             cal_state = CAL_STATE_TOF_TEST_APPROACH;
             break;
 
         case CAL_STATE_TOF_TEST_APPROACH:
-            Apply_Trimmed_Drive(TRUE);
+            Cal_Drive_Straight_Locked(SPEED_TIER_SLOW, trim_start_heading, heading, yaw_rate, TRUE);
             if (cal_sub_timer >= dist_target_ticks)
             {
                 All_Motors_Off();
+                cal_sub_timer = 0;
                 cal_state = CAL_STATE_TOF_TEST_DONE;
             }
             break;
 
         case CAL_STATE_TOF_TEST_DONE:
-            // Wait 50 ms (10 ticks of 5ms) without blocking the cooperative loop.
-            // cal_sub_timer is already incremented each tick by Run_Calibration_Tick.
             if (cal_sub_timer < 10)
             {
-                break; // yield — come back next tick
+                break;
             }
             VL53L0X_Read_Distance_mm();
+            cal_accessed_i2c = TRUE;
             tof_final_dist = vl53l0x_last_distance_mm;
             Cal_Puts("TOF FINAL DIST:");
             Serial_Print_Hex_Word(tof_final_dist);
@@ -1189,25 +1488,31 @@ void Run_Calibration_Tick(void)
 
         //----------------------------------------------------------------------
         // Mode 3: Closed-Loop 15.0 cm Bidirectional Shuttle Demo
-        // Forward 15.0 cm (12000 counts), 1s pause, Reverse to origin (0 counts)
+        // 9-DOF Straight Steering Locked across both Forward and Reverse strokes!
         //----------------------------------------------------------------------
         case CAL_STATE_SHUTTLE_FWD_INIT:
             Flow_Reset_Origin();
-            Set_DAC_Target(1750);
+            shuttle_start_heading = heading;
+            Cal_Reset_Straight_PID(shuttle_start_heading);
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
             cal_sub_timer = 0;
-            Apply_Speed_Trimmed_Drive(1750, TRUE);
+            flow_poll_div = 0;
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, shuttle_start_heading, heading, yaw_rate, TRUE);
             cal_state = CAL_STATE_SHUTTLE_FWD_RUN;
             break;
 
         case CAL_STATE_SHUTTLE_FWD_RUN:
-            Apply_Speed_Trimmed_Drive(1750, TRUE);
-            if ((cal_sub_timer % 4) == 0)
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, shuttle_start_heading, heading, yaw_rate, TRUE);
+            if (++flow_poll_div >= 4)
             {
+                flow_poll_div = 0;
                 Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
             }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 12000L || cal_sub_timer >= 600)
+                if (abs_fy >= Cal_Flow_Target_Cm(15) || cal_sub_timer >= 600 ||
+                    Flow_Get_Health() == FLOW_HEALTH_SPI_ERR)
                 {
                     fwd_ticks_actual = cal_sub_timer;
                     All_Motors_Off();
@@ -1220,35 +1525,40 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_SHUTTLE_PAUSE:
             All_Motors_Off();
-            if (cal_sub_timer >= 200) // 1.0s pause (200 * 5ms)
+            if (cal_sub_timer >= 200) // 1.0s pause
             {
-                Flow_Reset_Origin(); // Reset origin so reverse integrates cleanly from 0
+                Flow_Reset_Origin();
                 cal_sub_timer = 0;
+                flow_poll_div = 0;
                 cal_state = CAL_STATE_SHUTTLE_REV_INIT;
             }
             break;
 
         case CAL_STATE_SHUTTLE_REV_INIT:
-            Set_DAC_Target(1750);
+            Cal_Reset_Straight_PID(shuttle_start_heading);
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
             cal_sub_timer = 0;
-            Apply_Speed_Trimmed_Drive(1750, FALSE);
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, shuttle_start_heading, heading, yaw_rate, FALSE);
             cal_state = CAL_STATE_SHUTTLE_REV_RUN;
             break;
 
         case CAL_STATE_SHUTTLE_REV_RUN:
-            Apply_Speed_Trimmed_Drive(1750, FALSE);
-            if ((cal_sub_timer % 4) == 0)
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, shuttle_start_heading, heading, yaw_rate, FALSE);
+            if (++flow_poll_div >= 4)
             {
+                flow_poll_div = 0;
                 Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
             }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 12000L || cal_sub_timer >= fwd_ticks_actual)
+                if (abs_fy >= Cal_Flow_Target_Cm(15) || cal_sub_timer >= fwd_ticks_actual)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_SHUTTLE_DONE;
+                    Display_Trigger_Backlight();
                 }
             }
             break;
@@ -1265,9 +1575,10 @@ void Run_Calibration_Tick(void)
             break;
 
         //----------------------------------------------------------------------
-        // Mode 5: 3-Speed Motor Trim Suite (Fast 7cm/18cm, Med 18cm, Slow 18cm)
+        // Mode 5: 3-Speed Motor Trim Suite (Start-Heading Aligned, Open-Loop Trim)
         //----------------------------------------------------------------------
         case CAL_STATE_SUITE_INIT:
+            suite_start_heading = heading;
             current_dac = DAC_INIT_VALUE;
             Set_DAC_Target(current_dac);
             cal_sub_timer = 0;
@@ -1394,88 +1705,63 @@ void Run_Calibration_Tick(void)
             }
             break;
 
+        // Re-align directly back to original suite_start_heading (no 360 room scan)
+        // and verify forward obstacle clearance before 3-speed runs.
         case CAL_STATE_SUITE_SCAN_INIT:
-            scan360_start_heading = heading;
-            scan_prev_heading = heading;
-            scan_accum_deg = 0;
-            scan360_max_dist_mm = 0;
-            scan360_best_heading = heading;
             cal_sub_timer = 0;
-            Set_DAC_Target(1400); // Fast 360 spin
-            Apply_Trimmed_Spin_CW();
-            cal_state = CAL_STATE_SUITE_SCAN_RUN;
+            Cal_Turn_Start(&cal_turn_sess, heading,
+                           PID_Compute_Heading_Error(suite_start_heading, heading),
+                           TRUE, 500U);
+            cal_state = CAL_STATE_SUITE_SCAN_ALIGN;
             break;
 
         case CAL_STATE_SUITE_SCAN_RUN:
-            {
-                int delta = heading - scan_prev_heading;
-                if (delta < -180) delta += 360;
-                if (delta > 180)  delta -= 360;
-                if (delta > 0)    scan_accum_deg += (unsigned int)delta;
-                scan_prev_heading = heading;
-
-                if ((cal_sub_timer % 4) == 0)
-                {
-                    VL53L0X_Read_Distance_mm();
-                    if (vl53l0x_last_distance_mm >= 2000 || vl53l0x_range_status == VL53L0X_RANGE_OUT_OF_BOUNDS)
-                    {
-                        scan360_max_dist_mm = 8190;
-                        scan360_best_heading = heading;
-                    }
-                    else if (vl53l0x_last_distance_mm > scan360_max_dist_mm && scan360_max_dist_mm < 8000)
-                    {
-                        scan360_max_dist_mm = vl53l0x_last_distance_mm;
-                        scan360_best_heading = heading;
-                    }
-                }
-
-                if (scan_accum_deg >= 360 || cal_sub_timer >= 750)
-                {
-                    All_Motors_Off();
-                    Set_DAC_Target(DAC_BRAKE_VALUE);
-                    turn_target_heading = scan360_best_heading;
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_SUITE_SCAN_ALIGN;
-                }
-            }
-            break;
-
         case CAL_STATE_SUITE_SCAN_ALIGN:
-            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
+            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
             {
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err <= 3 || cal_sub_timer >= 600)
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                cal_sub_timer = 0;
+                flow_poll_div = 0;
+                if (vl53l0x_present)
                 {
-                    All_Motors_Off();
-                    Set_DAC_Target(DAC_BRAKE_VALUE);
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_SUITE_FAST_7CM_INIT;
+                    unsigned int fwd_d = VL53L0X_Read_Distance_mm();
+                    cal_accessed_i2c = TRUE;
+                    if (fwd_d >= 20 && fwd_d < 220)
+                    {
+                        Save_Vehicle_Calibration_To_FRAM();
+                        Cal_Puts("[SUITE] Blocked ahead (<220mm)! Vmin saved.\r\n");
+                        Display_Trigger_Backlight();
+                        cal_state = CAL_STATE_SUITE_DONE;
+                        break;
+                    }
                 }
-                else
-                {
-                    Set_DAC_Target(1850);
-                    if (cur_err > 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
+                cal_state = CAL_STATE_SUITE_FAST_7CM_INIT;
             }
             break;
 
-        // Fast Speed: 7 cm Fwd & Rev (5,600 counts)
+        // Fast Speed: 7 cm Fwd & Rev (Open-Loop so motor mismatch is exposed)
         case CAL_STATE_SUITE_FAST_7CM_INIT:
             Flow_Reset_Origin();
             trim_start_heading = heading;
-            Set_DAC_Target(1300); // Fast speed
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_FAST));
             cal_sub_timer = 0;
-            Apply_Speed_Trimmed_Drive(1300, TRUE);
+            flow_poll_div = 0;
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, TRUE);
             cal_state = CAL_STATE_SUITE_FAST_7CM_FWD;
             break;
 
         case CAL_STATE_SUITE_FAST_7CM_FWD:
-            Apply_Speed_Trimmed_Drive(1300, TRUE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, TRUE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 5600L || cal_sub_timer >= 200)
+                if (abs_fy >= Cal_Flow_Target_Cm(7) || cal_sub_timer >= 200)
                 {
                     fwd_ticks_actual = cal_sub_timer;
                     trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
@@ -1489,26 +1775,31 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_SUITE_FAST_7CM_PAUSE:
             All_Motors_Off();
-            if (cal_sub_timer >= 20) // 100ms
+            if (cal_sub_timer >= 20)
             {
-                Flow_Reset_Origin(); // Reset origin so reverse accumulates cleanly from 0
+                Flow_Reset_Origin();
                 cal_sub_timer = 0;
-                Set_DAC_Target(1300);
-                Apply_Speed_Trimmed_Drive(1300, FALSE);
+                flow_poll_div = 0;
+                Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_FAST));
+                Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, FALSE);
                 cal_state = CAL_STATE_SUITE_FAST_7CM_REV;
             }
             break;
 
         case CAL_STATE_SUITE_FAST_7CM_REV:
-            Apply_Speed_Trimmed_Drive(1300, FALSE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, FALSE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 5600L || cal_sub_timer >= fwd_ticks_actual)
+                if (abs_fy >= Cal_Flow_Target_Cm(7) || cal_sub_timer >= fwd_ticks_actual)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    // Apply fast trim from forward stroke yaw drift
                     Apply_Trim_Update(&car_cal.trim_fast_left, &car_cal.trim_fast_right, trim_heading_error);
                     cal_sub_timer = 0;
                     suite_sub_iter = 0;
@@ -1517,22 +1808,28 @@ void Run_Calibration_Tick(void)
             }
             break;
 
-        // Fast Speed: 18 cm Fwd & Rev (14,400 counts) twice
+        // Fast Speed: 18 cm Fwd & Rev twice (Open-Loop)
         case CAL_STATE_SUITE_FAST_18CM_INIT:
             Flow_Reset_Origin();
             trim_start_heading = heading;
-            Set_DAC_Target(1300);
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_FAST));
             cal_sub_timer = 0;
-            Apply_Speed_Trimmed_Drive(1300, TRUE);
+            flow_poll_div = 0;
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, TRUE);
             cal_state = CAL_STATE_SUITE_FAST_18CM_FWD;
             break;
 
         case CAL_STATE_SUITE_FAST_18CM_FWD:
-            Apply_Speed_Trimmed_Drive(1300, TRUE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, TRUE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 14400L || cal_sub_timer >= 400)
+                if (abs_fy >= Cal_Flow_Target_Cm(18) || cal_sub_timer >= 400)
                 {
                     fwd_ticks_actual = cal_sub_timer;
                     trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
@@ -1550,18 +1847,24 @@ void Run_Calibration_Tick(void)
             {
                 Flow_Reset_Origin();
                 cal_sub_timer = 0;
-                Set_DAC_Target(1300);
-                Apply_Speed_Trimmed_Drive(1300, FALSE);
+                flow_poll_div = 0;
+                Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_FAST));
+                Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, FALSE);
                 cal_state = CAL_STATE_SUITE_FAST_18CM_REV;
             }
             break;
 
         case CAL_STATE_SUITE_FAST_18CM_REV:
-            Apply_Speed_Trimmed_Drive(1300, FALSE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_FAST, FALSE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 14400L || cal_sub_timer >= fwd_ticks_actual)
+                if (abs_fy >= Cal_Flow_Target_Cm(18) || cal_sub_timer >= fwd_ticks_actual)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
@@ -1580,22 +1883,28 @@ void Run_Calibration_Tick(void)
             }
             break;
 
-        // Medium Speed: 18 cm Fwd & Rev (14,400 counts) at DAC 1700
+        // Medium Speed: 18 cm Fwd & Rev (Vmin-anchored SPEED_TIER_MED, Open-Loop)
         case CAL_STATE_SUITE_MED_18CM_INIT:
             Flow_Reset_Origin();
             trim_start_heading = heading;
-            Set_DAC_Target(1700); // Medium speed
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
             cal_sub_timer = 0;
-            Apply_Speed_Trimmed_Drive(1700, TRUE);
+            flow_poll_div = 0;
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, TRUE);
             cal_state = CAL_STATE_SUITE_MED_18CM_FWD;
             break;
 
         case CAL_STATE_SUITE_MED_18CM_FWD:
-            Apply_Speed_Trimmed_Drive(1700, TRUE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, TRUE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 14400L || cal_sub_timer >= 500)
+                if (abs_fy >= Cal_Flow_Target_Cm(18) || cal_sub_timer >= 500)
                 {
                     fwd_ticks_actual = cal_sub_timer;
                     trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
@@ -1613,18 +1922,24 @@ void Run_Calibration_Tick(void)
             {
                 Flow_Reset_Origin();
                 cal_sub_timer = 0;
-                Set_DAC_Target(1700);
-                Apply_Speed_Trimmed_Drive(1700, FALSE);
+                flow_poll_div = 0;
+                Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
+                Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, FALSE);
                 cal_state = CAL_STATE_SUITE_MED_18CM_REV;
             }
             break;
 
         case CAL_STATE_SUITE_MED_18CM_REV:
-            Apply_Speed_Trimmed_Drive(1700, FALSE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, FALSE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 14400L || cal_sub_timer >= fwd_ticks_actual)
+                if (abs_fy >= Cal_Flow_Target_Cm(18) || cal_sub_timer >= fwd_ticks_actual)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
@@ -1643,22 +1958,28 @@ void Run_Calibration_Tick(void)
             }
             break;
 
-        // Slow Speed: 18 cm Fwd & Rev (14,400 counts) at DAC 2000
+        // Slow Speed: 18 cm Fwd & Rev (Vmin-anchored SPEED_TIER_SLOW, never stalls)
         case CAL_STATE_SUITE_SLOW_18CM_INIT:
             Flow_Reset_Origin();
             trim_start_heading = heading;
-            Set_DAC_Target(2000); // Slow speed
+            Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
             cal_sub_timer = 0;
-            Apply_Speed_Trimmed_Drive(2000, TRUE);
+            flow_poll_div = 0;
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_SLOW, TRUE);
             cal_state = CAL_STATE_SUITE_SLOW_18CM_FWD;
             break;
 
         case CAL_STATE_SUITE_SLOW_18CM_FWD:
-            Apply_Speed_Trimmed_Drive(2000, TRUE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_SLOW, TRUE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 14400L || cal_sub_timer >= 600)
+                if (abs_fy >= Cal_Flow_Target_Cm(18) || cal_sub_timer >= 600)
                 {
                     fwd_ticks_actual = cal_sub_timer;
                     trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
@@ -1676,18 +1997,24 @@ void Run_Calibration_Tick(void)
             {
                 Flow_Reset_Origin();
                 cal_sub_timer = 0;
-                Set_DAC_Target(2000);
-                Apply_Speed_Trimmed_Drive(2000, FALSE);
+                flow_poll_div = 0;
+                Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
+                Cal_Drive_Straight_OpenLoop(SPEED_TIER_SLOW, FALSE);
                 cal_state = CAL_STATE_SUITE_SLOW_18CM_REV;
             }
             break;
 
         case CAL_STATE_SUITE_SLOW_18CM_REV:
-            Apply_Speed_Trimmed_Drive(2000, FALSE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_OpenLoop(SPEED_TIER_SLOW, FALSE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 14400L || cal_sub_timer >= fwd_ticks_actual)
+                if (abs_fy >= Cal_Flow_Target_Cm(18) || cal_sub_timer >= fwd_ticks_actual)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
@@ -1699,11 +2026,11 @@ void Run_Calibration_Tick(void)
                     }
                     else
                     {
-                        // Suite completed! Sync legacy trims & commit all 3 speed trims to FRAM!
                         car_cal.pwm_trim_left  = car_cal.trim_med_left;
                         car_cal.pwm_trim_right = car_cal.trim_med_right;
                         Save_Vehicle_Calibration_To_FRAM();
                         Cal_Puts("\r\n[SUITE] All 3 Speeds Done & Saved to FRAM!\r\n");
+                        Display_Trigger_Backlight();
                         cal_sub_timer = 0;
                         cal_state = CAL_STATE_SUITE_DONE;
                     }
@@ -1729,91 +2056,73 @@ void Run_Calibration_Tick(void)
             adapt_start_heading = heading;
             {
                 static const int turn_angles[4] = { 90, -90, 90, -90 };
-                int delta = (adapt_turn_total < 4) ? turn_angles[adapt_turn_idx] : ((adapt_turn_idx % 2 == 0) ? 180 : -180);
-                turn_target_heading = (adapt_start_heading + delta) % 360;
-                if (turn_target_heading < 0) turn_target_heading += 360;
+                int delta = (adapt_turn_total < 4) ? turn_angles[adapt_turn_idx & 0x03]
+                                                   : (((adapt_turn_idx & 0x01) == 0) ? 180 : -180);
+                turn_target_delta = delta;
+                Cal_Turn_Start(&cal_turn_sess, heading, delta, FALSE, 600);
+                turn_target_heading = cal_turn_sess.target_heading;
             }
-            Set_DAC_Target(1400); // Full speed spin
             cal_sub_timer = 0;
             cal_state = CAL_STATE_ADAPT_TURN_RUN;
             break;
 
         case CAL_STATE_ADAPT_TURN_RUN:
-            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
+            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
             {
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err <= 2 || cal_sub_timer >= 600)
-                {
-                    All_Motors_Off();
-                    Set_DAC_Target(DAC_BRAKE_VALUE);
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_ADAPT_TURN_PAUSE;
-                }
-                else
-                {
-                    // Deceleration profile adapting to floor
-                    if (abs_err > car_cal.turn_decel_deg)
-                    {
-                        Set_DAC_Target(1400); // Fast spin
-                    }
-                    else
-                    {
-                        // Dynamically use floor-appropriate crawl torque anchored to calibrated Vmin
-                        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
-                                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
-                        if (vmin < 1600) vmin = 1850;
-                        if (vmin > 2100) vmin = 1850;
-                        unsigned int creep_dac = (vmin > 30) ? (vmin - 30) : vmin;
-                        Set_DAC_Target(creep_dac);
-                    }
-
-                    if (cur_err > 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_ADAPT_TURN_PAUSE;
             }
             break;
 
         case CAL_STATE_ADAPT_TURN_PAUSE:
             All_Motors_Off();
-            if (cal_sub_timer >= 40) // 200ms settling
+            Set_DAC_Target(DAC_BRAKE_VALUE);
+            if (cal_sub_timer >= 10) // 50ms post-turn evaluation pause
             {
-                cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
+                int first_err = cal_turn_sess.first_settle_err;
+                int abs_first = (first_err < 0) ? -first_err : first_err;
                 adapt_turn_total++;
 
                 Cal_Puts("#ADAPT_TURN,N=");
                 Serial_Print_Hex_Byte(adapt_turn_total);
                 Cal_Puts(",ERR=");
-                Serial_Print_Hex_Word((unsigned int)abs_err);
+                Serial_Print_Hex_Word((unsigned int)abs_first);
                 Cal_Puts(",DECEL=");
                 Serial_Print_Hex_Word((unsigned int)car_cal.turn_decel_deg);
                 Cal_Puts("\r\n");
 
-                if (abs_err <= 2)
+                if (abs_first <= TURN_SETTLE_TOL_DEG)
                 {
                     adapt_turn_cons_ok++;
                 }
                 else
                 {
+                    // Directional overshoot vs undershoot lead-angle tuning:
+                    // first_err = target - heading: opposite sign of delta means overshoot.
+                    unsigned char overshot = ((turn_target_delta > 0 && first_err < 0) ||
+                                              (turn_target_delta < 0 && first_err > 0));
                     adapt_turn_cons_ok = 0;
-                    if (abs_err > 3)
+                    if (overshot)
                     {
-                        if (car_cal.turn_decel_deg < 30) car_cal.turn_decel_deg += 2; // Overshot: brake earlier
+                        if (car_cal.turn_decel_deg < 30) car_cal.turn_decel_deg += 2; // Brake earlier
                     }
-                    else
+                    else if (abs_first > 3)
                     {
-                        if (car_cal.turn_decel_deg > 8) car_cal.turn_decel_deg -= 1;  // Undershot: brake later
+                        if (car_cal.turn_decel_deg > 8) car_cal.turn_decel_deg -= 1;  // Brake later
                     }
                 }
 
-                adapt_turn_idx = (adapt_turn_idx + 1) % 4;
+                adapt_turn_idx = (adapt_turn_idx + 1) & 0x03;
                 cal_sub_timer = 0;
 
-                // Stop if 2 consecutive turns within +/-2 deg OR hit max 6 turns limit
+                // Stop if 2 consecutive first-settle turns within +/-2 deg OR hit max 6 turns limit
                 if (adapt_turn_cons_ok >= 2 || adapt_turn_total >= 6)
                 {
                     Save_Vehicle_Calibration_To_FRAM();
                     Cal_Puts("\r\n[TURN_CAL] Finished & Saved to FRAM!\r\n");
+                    Display_Trigger_Backlight();
                     cal_state = CAL_STATE_ADAPT_TURN_DONE;
                 }
                 else
@@ -1835,30 +2144,41 @@ void Run_Calibration_Tick(void)
             break;
 
         //----------------------------------------------------------------------
-        // Mode 7: Precision Slalom Autonomous Navigator
+        // Mode 7: Precision Slalom Autonomous Navigator (Unified 9-DOF Locked)
         //----------------------------------------------------------------------
         case CAL_STATE_SLALOM_INIT:
             Flow_Reset_Origin();
             slalom_start_heading = heading;
-            Set_DAC_Target(1750);
             cal_sub_timer = 0;
-            Apply_Speed_Trimmed_Drive(1750, TRUE);
+            flow_poll_div = 0;
+            tof_poll_div = 0;
+            Cal_Reset_Straight_PID(slalom_start_heading);
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, slalom_start_heading, heading, yaw_rate, TRUE);
             cal_state = CAL_STATE_SLALOM_DRIVE;
             break;
 
         case CAL_STATE_SLALOM_DRIVE:
-            Apply_Locked_Speed_Drive(1750, slalom_start_heading, heading);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
-            if ((cal_sub_timer % 10) == 0)
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, slalom_start_heading, heading, yaw_rate, TRUE);
+            if (++flow_poll_div >= 4)
             {
-                VL53L0X_Read_Distance_mm();
-                // Check barrier distance ahead (< 250mm)
-                if (vl53l0x_last_distance_mm > 0 && vl53l0x_last_distance_mm <= 250)
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
+            if (++tof_poll_div >= 10)
+            {
+                unsigned char tof_fresh = FALSE;
+                tof_poll_div = 0;
+                VL53L0X_Poll_Distance_mm(&tof_fresh);
+                cal_accessed_i2c = TRUE;
+                // Check barrier distance ahead (<= 250mm)
+                if (vl53l0x_last_distance_mm > 0 && vl53l0x_last_distance_mm <= 250 &&
+                    vl53l0x_range_status == VL53L0X_RANGE_VALID)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    turn_target_heading = (heading - 45);
-                    if (turn_target_heading < 0) turn_target_heading += 360;
+                    Cal_Turn_Start(&cal_turn_sess, heading, -45, FALSE, 350);
+                    turn_target_heading = cal_turn_sess.target_heading;
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_SLALOM_AVOID_TURN;
                     break;
@@ -1869,6 +2189,9 @@ void Run_Calibration_Tick(void)
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     Flow_Reset_Origin();
+                    turn_target_heading = heading;
+                    Cal_Reset_Straight_PID(turn_target_heading);
+                    flow_poll_div = 0;
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_SLALOM_LINE_REV;
                     break;
@@ -1877,35 +2200,36 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_SLALOM_AVOID_TURN:
-            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
+            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
             {
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err <= 3 || cal_sub_timer >= 300)
-                {
-                    All_Motors_Off();
-                    Flow_Reset_Origin();
-                    Set_DAC_Target(1750);
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_SLALOM_AVOID_FWD;
-                }
-                else
-                {
-                    Set_DAC_Target(1850);
-                    if (cur_err > 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
+                All_Motors_Off();
+                Flow_Reset_Origin();
+                flow_poll_div = 0;
+                cal_sub_timer = 0;
+                Cal_Reset_Straight_PID(cal_turn_sess.target_heading);
+                Cal_Drive_Straight_Locked(SPEED_TIER_MED, cal_turn_sess.target_heading, heading, yaw_rate, TRUE);
+                cal_state = CAL_STATE_SLALOM_AVOID_FWD;
             }
             break;
 
         case CAL_STATE_SLALOM_AVOID_FWD:
-            Apply_Speed_Trimmed_Drive(1750, TRUE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_Locked(SPEED_TIER_MED, cal_turn_sess.target_heading, heading, yaw_rate, TRUE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 12000L || cal_sub_timer >= 300) // 15 cm bypass
+                if (abs_fy >= Cal_Flow_Target_Cm(15) || cal_sub_timer >= 300) // 15 cm bypass
                 {
                     All_Motors_Off();
-                    turn_target_heading = slalom_start_heading;
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    Cal_Turn_Start(&cal_turn_sess, heading,
+                                   PID_Compute_Heading_Error(slalom_start_heading, heading),
+                                   FALSE, 350);
+                    turn_target_heading = cal_turn_sess.target_heading;
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_SLALOM_AVOID_RETURN;
                 }
@@ -1913,34 +2237,34 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_SLALOM_AVOID_RETURN:
-            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
+            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
             {
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err <= 3 || cal_sub_timer >= 300)
-                {
-                    All_Motors_Off();
-                    Set_DAC_Target(1750);
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_SLALOM_DRIVE;
-                }
-                else
-                {
-                    Set_DAC_Target(1850);
-                    if (cur_err > 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
+                All_Motors_Off();
+                cal_sub_timer = 0;
+                tof_poll_div = 0;
+                flow_poll_div = 0;
+                Cal_Reset_Straight_PID(slalom_start_heading);
+                Cal_Drive_Straight_Locked(SPEED_TIER_MED, slalom_start_heading, heading, yaw_rate, TRUE);
+                cal_state = CAL_STATE_SLALOM_DRIVE;
             }
             break;
 
         case CAL_STATE_SLALOM_LINE_REV:
-            Apply_Speed_Trimmed_Drive(1750, FALSE);
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
+            Cal_Drive_Straight_Locked(SPEED_TIER_SLOW, turn_target_heading, heading, yaw_rate, FALSE);
+            if (++flow_poll_div >= 4)
+            {
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
             {
                 long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
-                if (abs_fy >= 4000L || cal_sub_timer >= 100) // ~5cm back-off
+                if (abs_fy >= Cal_Flow_Target_Cm(5) || cal_sub_timer >= 100) // ~5cm back-off
                 {
                     All_Motors_Off();
-                    turn_target_heading = (heading + 90) % 360;
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    Cal_Turn_Start(&cal_turn_sess, heading, 90, FALSE, 350);
+                    turn_target_heading = cal_turn_sess.target_heading;
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_SLALOM_LINE_TURN;
                 }
@@ -1948,23 +2272,16 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_SLALOM_LINE_TURN:
-            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
+            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
             {
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err <= 3 || cal_sub_timer >= 300)
-                {
-                    All_Motors_Off();
-                    slalom_start_heading = heading;
-                    Set_DAC_Target(1750);
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_SLALOM_DRIVE;
-                }
-                else
-                {
-                    Set_DAC_Target(1850);
-                    if (cur_err > 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
+                All_Motors_Off();
+                slalom_start_heading = cal_turn_sess.target_heading;
+                cal_sub_timer = 0;
+                tof_poll_div = 0;
+                flow_poll_div = 0;
+                Cal_Reset_Straight_PID(slalom_start_heading);
+                Cal_Drive_Straight_Locked(SPEED_TIER_MED, slalom_start_heading, heading, yaw_rate, TRUE);
+                cal_state = CAL_STATE_SLALOM_DRIVE;
             }
             break;
 
@@ -1974,23 +2291,36 @@ void Run_Calibration_Tick(void)
         case CAL_STATE_ROOMBA_MAP_INIT:
             Flow_Reset_Origin();
             roomba_map_ticks = 0;
+            roomba_map_decisec = 0;
+            map_stream_div = 0;
+            flow_poll_div = 0;
+            tof_poll_div = 0;
             cal_sub_timer = 0;
-            Set_DAC_Target(1500);
-            Apply_Speed_Trimmed_Drive(1500, TRUE);
+            roomba_lock_heading = heading;
+            Cal_Reset_Straight_PID(roomba_lock_heading);
+            Cal_Drive_Straight_Locked(SPEED_TIER_FAST, roomba_lock_heading, heading, yaw_rate, TRUE);
             cal_state = CAL_STATE_ROOMBA_MAP_DRIVE;
             break;
 
         case CAL_STATE_ROOMBA_MAP_DRIVE:
-            Apply_Speed_Trimmed_Drive(1500, TRUE);
+            Cal_Drive_Straight_Locked(SPEED_TIER_FAST, roomba_lock_heading, heading, yaw_rate, TRUE);
             roomba_map_ticks++;
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
-
-            // Stream real-time 10 Hz telemetry (#MAP) every 100ms (20 ticks of 5ms)
-            if ((roomba_map_ticks % 20) == 0)
+            if (++flow_poll_div >= 4)
             {
-                int x_cm = (int)(flow_accum_x / 800L);
-                int y_cm = (int)(flow_accum_y / 800L);
-                IoT_Stream_Map_Vector(roomba_map_ticks / 20, x_cm, y_cm, heading, 0);
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
+
+            // Stream real-time 10 Hz telemetry (#MAP) every 100ms (20 ticks of 5ms) without % or /
+            if (++map_stream_div >= 20)
+            {
+                map_stream_div = 0;
+                roomba_map_decisec++;
+                IoT_Stream_Map_Vector(roomba_map_decisec,
+                                      Flow_Accum_To_Cm(flow_accum_x),
+                                      Flow_Accum_To_Cm(flow_accum_y),
+                                      heading, 0);
             }
 
             // 15-second timeout (3000 ticks)
@@ -1998,16 +2328,24 @@ void Run_Calibration_Tick(void)
             {
                 All_Motors_Off();
                 Set_DAC_Target(DAC_BRAKE_VALUE);
-                IoT_Stream_Map_Vector(150, (int)(flow_accum_x / 800L), (int)(flow_accum_y / 800L), heading, 99);
+                IoT_Stream_Map_Vector(150,
+                                      Flow_Accum_To_Cm(flow_accum_x),
+                                      Flow_Accum_To_Cm(flow_accum_y),
+                                      heading, 99);
+                Display_Trigger_Backlight();
                 cal_sub_timer = 0;
                 cal_state = CAL_STATE_ROOMBA_MAP_DONE;
                 break;
             }
 
-            if ((cal_sub_timer % 10) == 0)
+            if (++tof_poll_div >= 10)
             {
-                VL53L0X_Read_Distance_mm();
-                if (vl53l0x_last_distance_mm <= 180 && vl53l0x_last_distance_mm > 0)
+                unsigned char tof_fresh = FALSE;
+                tof_poll_div = 0;
+                VL53L0X_Poll_Distance_mm(&tof_fresh);
+                cal_accessed_i2c = TRUE;
+                if (vl53l0x_last_distance_mm <= 180 && vl53l0x_last_distance_mm > 0 &&
+                    vl53l0x_range_status == VL53L0X_RANGE_VALID)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
@@ -2019,27 +2357,48 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_ROOMBA_MAP_WALL_PAUSE:
             roomba_map_ticks++;
+            if (++map_stream_div >= 20)
+            {
+                map_stream_div = 0;
+                roomba_map_decisec++;
+            }
             if (cal_sub_timer >= 10) // 50ms pause
             {
                 cal_sub_timer = 0;
-                Set_DAC_Target(1850);
-                Apply_Speed_Trimmed_Drive(1850, FALSE);
+                flow_poll_div = 0;
+                Cal_Reset_Straight_PID(roomba_lock_heading);
+                Cal_Drive_Straight_Locked(SPEED_TIER_SLOW, roomba_lock_heading, heading, yaw_rate, FALSE);
                 cal_state = CAL_STATE_ROOMBA_MAP_REVERSE;
             }
             break;
 
         case CAL_STATE_ROOMBA_MAP_REVERSE:
-            Apply_Speed_Trimmed_Drive(1850, FALSE);
+            Cal_Drive_Straight_Locked(SPEED_TIER_SLOW, roomba_lock_heading, heading, yaw_rate, FALSE);
             roomba_map_ticks++;
-            if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
-            if ((roomba_map_ticks % 20) == 0)
+            if (++flow_poll_div >= 4)
             {
-                IoT_Stream_Map_Vector(roomba_map_ticks / 20, (int)(flow_accum_x / 800L), (int)(flow_accum_y / 800L), heading, 2);
+                flow_poll_div = 0;
+                Flow_Update_Odometry();
+                cal_accessed_i2c = TRUE;
+            }
+            if (++map_stream_div >= 20)
+            {
+                map_stream_div = 0;
+                roomba_map_decisec++;
+                IoT_Stream_Map_Vector(roomba_map_decisec,
+                                      Flow_Accum_To_Cm(flow_accum_x),
+                                      Flow_Accum_To_Cm(flow_accum_y),
+                                      heading, 2);
             }
             if (roomba_map_ticks >= 3000)
             {
                 All_Motors_Off();
                 Set_DAC_Target(DAC_BRAKE_VALUE);
+                IoT_Stream_Map_Vector(150,
+                                      Flow_Accum_To_Cm(flow_accum_x),
+                                      Flow_Accum_To_Cm(flow_accum_y),
+                                      heading, 99);
+                Display_Trigger_Backlight();
                 cal_sub_timer = 0;
                 cal_state = CAL_STATE_ROOMBA_MAP_DONE;
                 break;
@@ -2055,51 +2414,61 @@ void Run_Calibration_Tick(void)
 
         case CAL_STATE_ROOMBA_MAP_TURN_INIT:
             roomba_map_ticks++;
+            if (++map_stream_div >= 20)
+            {
+                map_stream_div = 0;
+                roomba_map_decisec++;
+            }
             if (cal_sub_timer >= 10)
             {
                 cal_sub_timer = 0;
                 roomba_prng_seed = (roomba_prng_seed * 1103515245UL + 12345UL) & 0x7FFFFFFFL;
                 {
-                    int turn_deg = 75 + (int)((roomba_prng_seed >> 8) % 91);
+                    int turn_deg = 75 + (int)((roomba_prng_seed >> 8) & 0x3FU) +
+                                        (int)((roomba_prng_seed >> 14) & 0x1FU);
                     if ((roomba_prng_seed & 0x01) == 0) turn_deg = -turn_deg;
-                    turn_target_heading = (heading + turn_deg) % 360;
-                    if (turn_target_heading < 0) turn_target_heading += 360;
+                    Cal_Turn_Start(&cal_turn_sess, heading, turn_deg, FALSE, 400);
+                    turn_target_heading = cal_turn_sess.target_heading;
                 }
-                Set_DAC_Target(1850);
                 cal_state = CAL_STATE_ROOMBA_MAP_TURN_RUN;
             }
             break;
 
         case CAL_STATE_ROOMBA_MAP_TURN_RUN:
             roomba_map_ticks++;
-            cur_err = PID_Compute_Heading_Error(turn_target_heading, heading);
-            if ((roomba_map_ticks % 20) == 0)
+            if (++map_stream_div >= 20)
             {
-                IoT_Stream_Map_Vector(roomba_map_ticks / 20, (int)(flow_accum_x / 800L), (int)(flow_accum_y / 800L), heading, 3);
+                map_stream_div = 0;
+                roomba_map_decisec++;
+                IoT_Stream_Map_Vector(roomba_map_decisec,
+                                      Flow_Accum_To_Cm(flow_accum_x),
+                                      Flow_Accum_To_Cm(flow_accum_y),
+                                      heading, 3);
             }
             if (roomba_map_ticks >= 3000)
             {
                 All_Motors_Off();
                 Set_DAC_Target(DAC_BRAKE_VALUE);
+                IoT_Stream_Map_Vector(150,
+                                      Flow_Accum_To_Cm(flow_accum_x),
+                                      Flow_Accum_To_Cm(flow_accum_y),
+                                      heading, 99);
+                Display_Trigger_Backlight();
                 cal_sub_timer = 0;
                 cal_state = CAL_STATE_ROOMBA_MAP_DONE;
                 break;
             }
+            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
             {
-                int abs_err = (cur_err < 0) ? -cur_err : cur_err;
-                if (abs_err <= 4 || cal_sub_timer >= 400)
-                {
-                    All_Motors_Off();
-                    roomba_bump_count++;
-                    Set_DAC_Target(1500);
-                    cal_sub_timer = 0;
-                    cal_state = CAL_STATE_ROOMBA_MAP_DRIVE;
-                }
-                else
-                {
-                    if (cur_err > 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
+                All_Motors_Off();
+                roomba_bump_count++;
+                roomba_lock_heading = cal_turn_sess.target_heading;
+                Cal_Reset_Straight_PID(roomba_lock_heading);
+                cal_sub_timer = 0;
+                flow_poll_div = 0;
+                tof_poll_div = 0;
+                Cal_Drive_Straight_Locked(SPEED_TIER_FAST, roomba_lock_heading, heading, yaw_rate, TRUE);
+                cal_state = CAL_STATE_ROOMBA_MAP_DRIVE;
             }
             break;
 
