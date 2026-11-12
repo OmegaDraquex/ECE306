@@ -193,6 +193,52 @@ static void Apply_Speed_Trimmed_Drive(unsigned int dac_target, unsigned char is_
     else Move_Reverse(eff_l, eff_r);
 }
 
+// Closed-loop straight drive referencing target_hdg with speed-matched base trim
+static void Apply_Locked_Speed_Drive(unsigned int dac_target, int target_hdg, int cur_hdg)
+{
+    unsigned int trim_l = (dac_target <= 1500) ? car_cal.trim_fast_left :
+                          ((dac_target <= 1800) ? car_cal.trim_med_left : car_cal.trim_slow_left);
+    unsigned int trim_r = (dac_target <= 1500) ? car_cal.trim_fast_right :
+                          ((dac_target <= 1800) ? car_cal.trim_med_right : car_cal.trim_slow_right);
+    int err = PID_Compute_Heading_Error(target_hdg, cur_hdg);
+    int corr = err * 10;
+    int net;
+    if (corr > 200)  corr = 200;
+    if (corr < -200) corr = -200;
+    net = (int)trim_l - (int)trim_r - corr;
+    if (net > 350)  net = 350;
+    if (net < -350) net = -350;
+    Move_Forward((net > 0) ? (PWM_FULL - (unsigned int)net) : PWM_FULL,
+                 (net < 0) ? (PWM_FULL - (unsigned int)(-net)) : PWM_FULL);
+}
+
+// Updates & normalizes speed-specific trim based on forward yaw error
+static void Apply_Trim_Update(unsigned int *trim_l, unsigned int *trim_r, int heading_err)
+{
+    int delta;
+    if (heading_err >= -1 && heading_err <= 1)
+    {
+        return;
+    }
+    delta = heading_err * 3;
+    if (delta > 25)  delta = 25;
+    if (delta < -25) delta = -25;
+    if (delta > 0)
+    {
+        *trim_l += (unsigned int)delta;
+    }
+    else
+    {
+        *trim_r += (unsigned int)(-delta);
+    }
+    if (*trim_l > 0 && *trim_r > 0)
+    {
+        unsigned int m = (*trim_l < *trim_r) ? *trim_l : *trim_r;
+        *trim_l -= m;
+        *trim_r -= m;
+    }
+}
+
 //------------------------------------------------------------------------------
 // Function: Init_Vehicle_Calibration
 // Description: Loads persistent calibration from FRAM if valid magic exists;
@@ -1432,6 +1478,7 @@ void Run_Calibration_Tick(void)
                 if (abs_fy >= 5600L || cal_sub_timer >= 200)
                 {
                     fwd_ticks_actual = cal_sub_timer;
+                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     cal_sub_timer = 0;
@@ -1461,10 +1508,8 @@ void Run_Calibration_Tick(void)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    // Adjust fast trim based on drift
-                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
-                    if (trim_heading_error > 1) car_cal.trim_fast_left += 2;
-                    else if (trim_heading_error < -1) car_cal.trim_fast_right += 2;
+                    // Apply fast trim from forward stroke yaw drift
+                    Apply_Trim_Update(&car_cal.trim_fast_left, &car_cal.trim_fast_right, trim_heading_error);
                     cal_sub_timer = 0;
                     suite_sub_iter = 0;
                     cal_state = CAL_STATE_SUITE_FAST_18CM_INIT;
@@ -1490,6 +1535,7 @@ void Run_Calibration_Tick(void)
                 if (abs_fy >= 14400L || cal_sub_timer >= 400)
                 {
                     fwd_ticks_actual = cal_sub_timer;
+                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     cal_sub_timer = 0;
@@ -1519,9 +1565,7 @@ void Run_Calibration_Tick(void)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
-                    if (trim_heading_error > 1) car_cal.trim_fast_left += 2;
-                    else if (trim_heading_error < -1) car_cal.trim_fast_right += 2;
+                    Apply_Trim_Update(&car_cal.trim_fast_left, &car_cal.trim_fast_right, trim_heading_error);
                     cal_sub_timer = 0;
                     if (++suite_sub_iter < 2)
                     {
@@ -1554,6 +1598,7 @@ void Run_Calibration_Tick(void)
                 if (abs_fy >= 14400L || cal_sub_timer >= 500)
                 {
                     fwd_ticks_actual = cal_sub_timer;
+                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     cal_sub_timer = 0;
@@ -1583,9 +1628,7 @@ void Run_Calibration_Tick(void)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
-                    if (trim_heading_error > 1) car_cal.trim_med_left += 2;
-                    else if (trim_heading_error < -1) car_cal.trim_med_right += 2;
+                    Apply_Trim_Update(&car_cal.trim_med_left, &car_cal.trim_med_right, trim_heading_error);
                     cal_sub_timer = 0;
                     if (++suite_sub_iter < 2)
                     {
@@ -1618,6 +1661,7 @@ void Run_Calibration_Tick(void)
                 if (abs_fy >= 14400L || cal_sub_timer >= 600)
                 {
                     fwd_ticks_actual = cal_sub_timer;
+                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     cal_sub_timer = 0;
@@ -1647,9 +1691,7 @@ void Run_Calibration_Tick(void)
                 {
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    trim_heading_error = PID_Compute_Heading_Error(heading, trim_start_heading);
-                    if (trim_heading_error > 1) car_cal.trim_slow_left += 2;
-                    else if (trim_heading_error < -1) car_cal.trim_slow_right += 2;
+                    Apply_Trim_Update(&car_cal.trim_slow_left, &car_cal.trim_slow_right, trim_heading_error);
                     cal_sub_timer = 0;
                     if (++suite_sub_iter < 2)
                     {
@@ -1657,7 +1699,9 @@ void Run_Calibration_Tick(void)
                     }
                     else
                     {
-                        // Suite completed! Commit all 3 speed trims to FRAM!
+                        // Suite completed! Sync legacy trims & commit all 3 speed trims to FRAM!
+                        car_cal.pwm_trim_left  = car_cal.trim_med_left;
+                        car_cal.pwm_trim_right = car_cal.trim_med_right;
                         Save_Vehicle_Calibration_To_FRAM();
                         Cal_Puts("\r\n[SUITE] All 3 Speeds Done & Saved to FRAM!\r\n");
                         cal_sub_timer = 0;
@@ -1714,12 +1758,12 @@ void Run_Calibration_Tick(void)
                     }
                     else
                     {
-                        // Dynamically use floor-appropriate crawl torque so motors don't stall on carpet
-                        unsigned int creep_dac = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
-                                                 car_cal.dac_vmin_left : car_cal.dac_vmin_right;
-                        if (creep_dac > 100) creep_dac -= 100;
-                        if (creep_dac > 2000) creep_dac = 2000;
-                        if (creep_dac < 1600) creep_dac = 1600;
+                        // Dynamically use floor-appropriate crawl torque anchored to calibrated Vmin
+                        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
+                                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
+                        if (vmin < 1600) vmin = 1850;
+                        if (vmin > 2100) vmin = 1850;
+                        unsigned int creep_dac = (vmin > 30) ? (vmin - 30) : vmin;
                         Set_DAC_Target(creep_dac);
                     }
 
@@ -1803,7 +1847,7 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_SLALOM_DRIVE:
-            Apply_Speed_Trimmed_Drive(1750, TRUE);
+            Apply_Locked_Speed_Drive(1750, slalom_start_heading, heading);
             if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
             if ((cal_sub_timer % 10) == 0)
             {
@@ -1891,12 +1935,15 @@ void Run_Calibration_Tick(void)
         case CAL_STATE_SLALOM_LINE_REV:
             Apply_Speed_Trimmed_Drive(1750, FALSE);
             if ((cal_sub_timer % 4) == 0) Flow_Update_Odometry();
-            if (flow_accum_y >= 4000L || cal_sub_timer >= 100) // ~5cm back-off
             {
-                All_Motors_Off();
-                turn_target_heading = (heading + 90) % 360;
-                cal_sub_timer = 0;
-                cal_state = CAL_STATE_SLALOM_LINE_TURN;
+                long abs_fy = (flow_accum_y < 0) ? -flow_accum_y : flow_accum_y;
+                if (abs_fy >= 4000L || cal_sub_timer >= 100) // ~5cm back-off
+                {
+                    All_Motors_Off();
+                    turn_target_heading = (heading + 90) % 360;
+                    cal_sub_timer = 0;
+                    cal_state = CAL_STATE_SLALOM_LINE_TURN;
+                }
             }
             break;
 

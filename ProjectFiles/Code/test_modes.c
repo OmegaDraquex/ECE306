@@ -233,6 +233,85 @@ void Start_Selected_Test_Mode(void)
 }
 
 //------------------------------------------------------------------------------
+// Helper: sensors_power_ready
+// Description: Verifies >= 5.00V battery rail stability for 1.0s (200 x 5ms)
+//              before permitting shared I2C sensor probing.
+//------------------------------------------------------------------------------
+static unsigned char sensors_power_ready(void)
+{
+    static unsigned int power_good_ticks = 0;
+    if ((Get_Battery_Voltage_Atomic() >= BAT_MIN_ENABLE_HUNDREDTHS) && (P2OUT & DAC_ENB))
+    {
+        if (power_good_ticks < 200)
+        {
+            power_good_ticks++;
+            return FALSE;
+        }
+        return TRUE;
+    }
+    else
+    {
+        power_good_ticks = 0;
+        return FALSE;
+    }
+}
+
+//------------------------------------------------------------------------------
+// Helper: Ensure_Sensors_Initialized
+// Description: Globally probes missing I2C sensors (BNO055, VL53L0X, Optical
+//              Flow) at 1.0s intervals once 5V power is stable, across ALL
+//              thumbwheel dial modes (including Mode 0 IoT and Mode 8 Status).
+//------------------------------------------------------------------------------
+static void Ensure_Sensors_Initialized(void)
+{
+    static unsigned int bg_last_ticks = 0;
+    static unsigned int bg_reprobe_ticks = 0;
+    static unsigned int bg_poll_ticks = 0;
+    unsigned int cur = time_ticks_5ms;
+    unsigned int elapsed = cur - bg_last_ticks;
+
+    if (elapsed == 0)
+    {
+        return;
+    }
+    bg_last_ticks = cur;
+    bg_reprobe_ticks += elapsed;
+    bg_poll_ticks += elapsed;
+
+    if (!sensors_power_ready())
+    {
+        return;
+    }
+
+    if (bg_reprobe_ticks >= 200)
+    {
+        bg_reprobe_ticks = 0;
+        if (!bno055_present)
+        {
+            Init_BNO055();
+        }
+        if (!vl53l0x_present)
+        {
+            Init_VL53L0X();
+        }
+        if (!flow_sensor_present)
+        {
+            Init_Flow_Sensor();
+        }
+    }
+
+    // Keep BNO055 telemetry fresh and self-healed every 250ms when in Mode 0/8
+    if (bg_poll_ticks >= 50)
+    {
+        bg_poll_ticks = 0;
+        if (bno055_present)
+        {
+            BNO055_Read_Motion_Telemetry(0, 0);
+        }
+    }
+}
+
+//------------------------------------------------------------------------------
 // Function: Run_Selected_Test_Mode
 // Description: Dispatches periodic background execution for the active mode.
 //------------------------------------------------------------------------------
@@ -245,6 +324,8 @@ void Run_Selected_Test_Mode(void)
         Run_Calibration_Tick();
         return;
     }
+
+    Ensure_Sensors_Initialized();
 
     if (mode != current_test_mode)
     {
@@ -319,28 +400,6 @@ void Stop_Active_Test_Mode(void)
     test_mode_running = FALSE;
     Ensure_LCD_4Line();
     display_changed = TRUE;
-}
-
-//==============================================================================
-// MODE 2: Live I2C Bus & Electrical Pin Health Scanner
-//==============================================================================
-static unsigned char sensors_power_ready(void)
-{
-    static unsigned int power_good_ticks = 0;
-    if ((Get_Battery_Voltage_Atomic() >= BAT_MIN_ENABLE_HUNDREDTHS) && (P2OUT & DAC_ENB))
-    {
-        if (power_good_ticks < 200)
-        {
-            power_good_ticks++;
-            return FALSE;
-        }
-        return TRUE;
-    }
-    else
-    {
-        power_good_ticks = 0;
-        return FALSE;
-    }
 }
 
 //==============================================================================

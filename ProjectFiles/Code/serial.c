@@ -86,8 +86,18 @@ static unsigned int iot_active_raw_val   = 0;
 static unsigned char iot_imu_turn_active = FALSE;
 static int iot_turn_target_deg           = 0;
 static int iot_turn_rotated_deg          = 0;
+static int iot_turn_target_heading       = 0;
+static unsigned char iot_turn_direct_lock = FALSE;
 static int iot_last_heading_deg          = 0;
 static int iot_lock_heading_deg          = 0;
+static int iot_heading_integral          = 0;
+static unsigned char iot_integral_div    = 0;
+static unsigned char iot_turn_snub_ticks = 0;
+static char          iot_turn_snub_dir   = 0;
+static unsigned char iot_turn_settle_ticks = 0;
+static unsigned char iot_home_ap_found   = FALSE;
+static unsigned char iot_scan_complete   = FALSE;
+static unsigned char iot_join_failed     = FALSE;
 
 // External display & timer variables
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
@@ -708,6 +718,9 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     Stop_Calibration();
                     iot_active_dir = 'S';
                     iot_imu_turn_active = FALSE;
+                    iot_turn_snub_ticks = 0;
+                    iot_turn_settle_ticks = 0;
+                    iot_turn_snub_dir = 0;
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     iot_cmd_head = 0;
@@ -904,6 +917,7 @@ static void Process_UCA0_Line(const char *line)
     if (strstr(line, "WIFI GOT IP") != NULL)
     {
         P3OUT |= IOT_LINK_CPU;
+        iot_join_failed = FALSE;
         iot_state_ticks = 0;
         iot_fsm_state = IOT_STATE_SEND_CIPMUX;
         display_changed = TRUE;
@@ -911,9 +925,37 @@ static void Process_UCA0_Line(const char *line)
     else if (strstr(line, "WIFI DISCONNECT") != NULL)
     {
         P3OUT &= ~IOT_LINK_CPU;
-        iot_state_ticks = 0;
-        iot_fsm_state = IOT_STATE_QUERY_WIFI;
+        // Only trigger reconnect if we were already connected/idle;
+        // do not interrupt an active scan or AT+CWJAP attempt.
+        if (iot_fsm_state >= IOT_STATE_SEND_CIPMUX)
+        {
+            iot_state_ticks = 0;
+            iot_fsm_state = IOT_STATE_QUERY_WIFI;
+        }
         display_changed = TRUE;
+    }
+
+    // Track home AP scan responses during IOT_STATE_WAIT_SCAN
+    if (iot_fsm_state == IOT_STATE_WAIT_SCAN)
+    {
+        if (strstr(line, "+CWLAP:") != NULL && strstr(line, IOT_HOME_SSID) != NULL)
+        {
+            iot_home_ap_found = TRUE;
+        }
+        if (strcmp(line, "OK") == 0 || strcmp(line, "ERROR") == 0)
+        {
+            iot_scan_complete = TRUE;
+        }
+    }
+
+    // Detect AT+CWJAP failure (+CWJAP:<err> without quote, or FAIL)
+    if (iot_fsm_state == IOT_STATE_WAIT_HOME || iot_fsm_state == IOT_STATE_WAIT_SCHOOL)
+    {
+        if (strstr(line, "FAIL") != NULL ||
+            (strstr(line, "+CWJAP:") != NULL && strstr(line, "+CWJAP:\"") == NULL))
+        {
+            iot_join_failed = TRUE;
+        }
     }
 
     // Parse SSID from +CWJAP:"<ssid>"
@@ -925,12 +967,22 @@ static void Process_UCA0_Line(const char *line)
     }
 
     // Parse IPv4 address strictly from +CIFSR:STAIP,"<ip>"
-    // Do NOT fall back to APIP,"192.168.4.1" so disconnected SoftAP default IP is never shown.
+    // Do NOT fall back to APIP,"192.168.4.1" and NEVER assert IOT_LINK_CPU on 0.0.0.0.
     match = strstr(line, "STAIP,\"");
     if (match != NULL)
     {
-        Parse_IPv4_Two_Lines(match + 7);
-        P3OUT |= IOT_LINK_CPU;
+        if (strncmp(match + 7, "0.0.0.0", 7) == 0)
+        {
+            P3OUT &= ~IOT_LINK_CPU;
+            strcpy(iot_ip_line1, "  NO IP   ");
+            strcpy(iot_ip_line2, "SW1: RETRY");
+            display_changed = TRUE;
+        }
+        else
+        {
+            Parse_IPv4_Two_Lines(match + 7);
+            P3OUT |= IOT_LINK_CPU;
+        }
     }
 
     // Parse any ^1234<Dir><4digits> or calibration commands in the line
@@ -1407,6 +1459,9 @@ void Init_Project_9_State(void)
     uca1_cmd_len        = 0;
     uca1_caret_mode     = FALSE;
     iot_active_dir      = 'S';
+    iot_home_ap_found   = FALSE;
+    iot_scan_complete   = FALSE;
+    iot_join_failed     = FALSE;
 
     strcpy(iot_active_cmd_str, "  READY   ");
     display_changed = TRUE;
@@ -1429,14 +1484,24 @@ static void Apply_IoT_Motion(char dir)
     unsigned int pr = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_DRIVE_RIGHT;
     int heading = 0;
 
-    // Closed-loop 9-DOF heading lock on straight F / B moves when BNO055 is present
+    // Closed-loop 9-DOF PI heading lock on straight F / B moves when BNO055 is present
     if ((dir == 'F' || dir == 'B') && bno055_present && BNO055_Read_Motion_Telemetry(&heading, 0))
     {
         int err = PID_Compute_Heading_Error(iot_lock_heading_deg, heading);
-        int corr = err * 4;
+        int corr;
         int net;
-        if (corr > 120)  corr = 120;
-        if (corr < -120) corr = -120;
+
+        if (++iot_integral_div >= 4)
+        {
+            iot_integral_div = 0;
+            iot_heading_integral += err;
+            if (iot_heading_integral > 180)  iot_heading_integral = 180;
+            if (iot_heading_integral < -180) iot_heading_integral = -180;
+        }
+
+        corr = (err * 12) + (iot_heading_integral >> 1);
+        if (corr > 250)  corr = 250;
+        if (corr < -250) corr = -250;
         if (dir == 'B') corr = -corr;
         net = (int)tl - (int)tr - corr;
         if (net > 350)  net = 350;
@@ -1483,7 +1548,18 @@ static void Start_Next_Queued_Command(void)
     iot_active_raw_val  = cmd->raw_value;
     iot_cmd_ticks_left  = cmd->duration_ticks;
     iot_imu_turn_active = FALSE;
+    iot_turn_snub_ticks = 0;
+    iot_turn_settle_ticks = 0;
+    iot_turn_snub_dir   = 0;
+    iot_heading_integral = 0;
+    iot_integral_div     = 0;
     strcpy(iot_active_cmd_str, cmd->display_text);
+
+    // Ensure BNO055 is probed on-demand if battery is ready
+    if (!bno055_present && bat_voltage_hundredths >= BAT_MIN_ENABLE_HUNDREDTHS)
+    {
+        Init_BNO055();
+    }
 
     if (bno055_present && BNO055_Read_Motion_Telemetry(&h, 0))
     {
@@ -1497,6 +1573,13 @@ static void Start_Next_Queued_Command(void)
             iot_turn_target_deg = (iot_active_dir == 'R') ?
                                   (int)iot_active_raw_val : -(int)iot_active_raw_val;
             iot_turn_rotated_deg = 0;
+            iot_turn_target_heading = (h + iot_turn_target_deg) % 360;
+            if (iot_turn_target_heading < 0)
+            {
+                iot_turn_target_heading += 360;
+            }
+            iot_turn_direct_lock = (iot_active_raw_val <= 170U) ? TRUE : FALSE;
+
             // Safety timeout (4.0s = 800 ticks) in case car is held stationary
             if (iot_cmd_ticks_left < 800U)
             {
@@ -1505,7 +1588,27 @@ static void Start_Next_Queued_Command(void)
         }
     }
 
-    Set_DAC_Target(iot_imu_turn_active ? 1400 : DAC_CRUISE_VALUE);
+    if (iot_imu_turn_active)
+    {
+        unsigned int abs_delta = iot_active_raw_val;
+        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
+                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
+        if (vmin < 1600) vmin = 1850;
+        if (vmin > 2100) vmin = 1850;
+
+        if (abs_delta > 35U)
+        {
+            Set_DAC_Target((vmin > 250) ? (vmin - 250) : 1600);
+        }
+        else
+        {
+            Set_DAC_Target((vmin > 100) ? (vmin - 100) : 1750);
+        }
+    }
+    else
+    {
+        Set_DAC_Target(DAC_CRUISE_VALUE);
+    }
     Apply_IoT_Motion(iot_active_dir);
 
     Ensure_LCD_Big_Mid();
@@ -1538,35 +1641,110 @@ void Run_Project_9(void)
         if (iot_imu_turn_active)
         {
             int h = 0;
-            if (bno055_present && BNO055_Read_Motion_Telemetry(&h, 0))
+            int yaw_rate = 0;
+            if (bno055_present && BNO055_Read_Motion_Telemetry(&h, &yaw_rate))
             {
                 int err;
                 int abs_err;
-                iot_turn_rotated_deg += PID_Compute_Heading_Error(h, iot_last_heading_deg);
-                iot_last_heading_deg = h;
-                err = iot_turn_target_deg - iot_turn_rotated_deg;
-                abs_err = (err < 0) ? -err : err;
+                int abs_yaw = (yaw_rate < 0) ? -yaw_rate : yaw_rate;
 
-                if (abs_err <= TURN_DEADBAND_DEG)
+                if (iot_turn_direct_lock)
                 {
-                    cmd_done = TRUE;
+                    err = PID_Compute_Heading_Error(iot_turn_target_heading, h);
                 }
                 else
                 {
-                    if (abs_err > car_cal.turn_decel_deg)
+                    iot_turn_rotated_deg += PID_Compute_Heading_Error(h, iot_last_heading_deg);
+                    iot_last_heading_deg = h;
+                    err = iot_turn_target_deg - iot_turn_rotated_deg;
+                    if (err >= -120 && err <= 120)
                     {
-                        Set_DAC_Target(1400); // Fast spin
+                        iot_turn_direct_lock = TRUE;
+                        err = PID_Compute_Heading_Error(iot_turn_target_heading, h);
+                    }
+                }
+                abs_err = (err < 0) ? -err : err;
+
+                if (iot_turn_snub_ticks > 0)
+                {
+                    // Active counter-torque braking pulse to actively arrest chassis rotation
+                    Apply_IoT_Motion(iot_turn_snub_dir);
+                    if (elapsed >= iot_turn_snub_ticks)
+                    {
+                        iot_turn_snub_ticks = 0;
+                        All_Motors_Off();
+                        Set_DAC_Target(DAC_BRAKE_VALUE);
+                        iot_turn_settle_ticks = 15; // 75ms momentum settling pause
                     }
                     else
                     {
-                        unsigned int creep_dac = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
-                                                 car_cal.dac_vmin_left : car_cal.dac_vmin_right;
-                        if (creep_dac > 100) creep_dac -= 100;
-                        if (creep_dac > 2000) creep_dac = 2000;
-                        if (creep_dac < 1600) creep_dac = 1600;
-                        Set_DAC_Target(creep_dac);
+                        iot_turn_snub_ticks -= elapsed;
                     }
-                    Apply_IoT_Motion((err > 0) ? 'R' : 'L');
+                }
+                else if (iot_turn_settle_ticks > 0)
+                {
+                    // Motors are off; wait for residual momentum to dissipate completely
+                    All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    if (elapsed >= iot_turn_settle_ticks)
+                    {
+                        iot_turn_settle_ticks = 0;
+                        cmd_done = TRUE;
+                    }
+                    else
+                    {
+                        iot_turn_settle_ticks -= elapsed;
+                    }
+                }
+                else
+                {
+                    // Predictive stopping lead angle based on current gyro yaw rate
+                    // At 70 deg/s coast lead is ~2 deg; at 140 deg/s coast lead is ~4 deg
+                    int lead_deg = (abs_yaw >> 5); // abs_yaw / 32
+                    if (lead_deg > 4) lead_deg = 4;
+
+                    if (abs_err <= TURN_DEADBAND_DEG || abs_err <= (2 + lead_deg))
+                    {
+                        // Trigger active counter-torque snub pulse (15-20 ms = 3-4 ticks)
+                        iot_turn_snub_ticks = (abs_yaw > 40) ? 4 : 2;
+                        iot_turn_snub_dir = (err > 0) ? 'L' : 'R';
+
+                        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
+                                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
+                        if (vmin < 1600) vmin = 1850;
+                        if (vmin > 2100) vmin = 1850;
+                        Set_DAC_Target((vmin > 50) ? (vmin - 50) : vmin);
+                        Apply_IoT_Motion(iot_turn_snub_dir);
+                    }
+                    else
+                    {
+                        // 3-stage DAC speed profile tied directly to calibrated vmin
+                        unsigned int vmin = (car_cal.dac_vmin_left < car_cal.dac_vmin_right) ?
+                                            car_cal.dac_vmin_left : car_cal.dac_vmin_right;
+                        if (vmin < 1600) vmin = 1850;
+                        if (vmin > 2100) vmin = 1850;
+
+                        if (abs_err > 35)
+                        {
+                            unsigned int dac = (vmin > 250) ? (vmin - 250) : 1600;
+                            if (dac < 1500) dac = 1500;
+                            Set_DAC_Target(dac);
+                        }
+                        else if (abs_err > car_cal.turn_decel_deg)
+                        {
+                            unsigned int dac = (vmin > 100) ? (vmin - 100) : 1750;
+                            if (dac < 1600) dac = 1600;
+                            Set_DAC_Target(dac);
+                        }
+                        else
+                        {
+                            // Crawl phase: calibrated vmin with 30-count margin for differential pivot friction
+                            // Never exceeds vmin (never too high DAC / never stalls)
+                            unsigned int crawl_dac = (vmin > 30) ? (vmin - 30) : vmin;
+                            Set_DAC_Target(crawl_dac);
+                        }
+                        Apply_IoT_Motion((err > 0) ? 'R' : 'L');
+                    }
                 }
             }
             else
@@ -1587,6 +1765,9 @@ void Run_Project_9(void)
         {
             iot_cmd_ticks_left = 0;
             iot_imu_turn_active = FALSE;
+            iot_turn_snub_ticks = 0;
+            iot_turn_settle_ticks = 0;
+            iot_turn_snub_dir = 0;
 
             if (iot_cmd_queue_count > 0)
             {
@@ -1669,25 +1850,51 @@ void Run_Project_9(void)
             break;
 
         case IOT_STATE_QUERY_WIFI:
-            if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            if (P3OUT & IOT_LINK_CPU)
             {
-                Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP?\r\n");
                 iot_state_ticks = 0;
-                iot_fsm_state = IOT_STATE_JOIN_HOME;
+                iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            }
+            else if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            {
+                iot_home_ap_found = FALSE;
+                iot_scan_complete = FALSE;
+                strcpy(iot_ip_line1, "SCANNING  ");
+                strcpy(iot_ip_line2, "  WIFI... ");
+                display_changed = TRUE;
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CWLAP=\"" IOT_HOME_SSID "\"\r\n");
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_WAIT_SCAN;
+            }
+            break;
+
+        case IOT_STATE_WAIT_SCAN:
+            if (P3OUT & IOT_LINK_CPU)
+            {
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            }
+            else if (iot_scan_complete || iot_state_ticks >= IOT_SCAN_TIMEOUT_TICKS)
+            {
+                iot_state_ticks = 0;
+                iot_fsm_state = iot_home_ap_found ? IOT_STATE_JOIN_HOME : IOT_STATE_JOIN_SCHOOL;
             }
             break;
 
         case IOT_STATE_JOIN_HOME:
             if (P3OUT & IOT_LINK_CPU)
             {
-                // Already connected and assigned IP
                 iot_state_ticks = 0;
                 iot_fsm_state = IOT_STATE_SEND_CIPMUX;
             }
-            else if (iot_state_ticks >= IOT_AT_STEP_TICKS)
+            else if (iot_state_ticks >= 40) // 200ms inter-command gap
             {
                 P3OUT &= ~IOT_LINK_CPU;
-                // Attempt Home Wi-Fi (groovy wifi)
+                iot_join_failed = FALSE;
+                Center_String_10(iot_ssid, IOT_HOME_SSID, IOT_SSID_MAX_LEN);
+                strcpy(iot_ip_line1, "JOIN HOME ");
+                strcpy(iot_ip_line2, "  WIFI... ");
+                display_changed = TRUE;
                 Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP=\"" IOT_HOME_SSID "\",\"" IOT_HOME_PASS "\"\r\n");
                 iot_state_ticks = 0;
                 iot_fsm_state = IOT_STATE_WAIT_HOME;
@@ -1695,28 +1902,47 @@ void Run_Project_9(void)
             break;
 
         case IOT_STATE_WAIT_HOME:
-            // Wait strictly until ESP32 receives IP via DHCP
             if (P3OUT & IOT_LINK_CPU)
             {
                 iot_state_ticks = 0;
                 iot_fsm_state = IOT_STATE_SEND_CIPMUX;
             }
-            else if (iot_state_ticks >= IOT_WIFI_JOIN_TIMEOUT_TICKS)
+            else if (iot_join_failed || iot_state_ticks >= IOT_WIFI_JOIN_TIMEOUT_TICKS)
             {
-                // Timed out: fallback to School (ncsu)
+                // Failed or timed out: fallback to School (ncsu)
                 iot_state_ticks = 0;
                 iot_fsm_state = IOT_STATE_JOIN_SCHOOL;
             }
             break;
 
         case IOT_STATE_JOIN_SCHOOL:
-            Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP=\"" IOT_SCHOOL_SSID "\",\"\"\r\n");
-            iot_state_ticks = 0;
-            iot_fsm_state = IOT_STATE_WAIT_SCHOOL;
+            if (P3OUT & IOT_LINK_CPU)
+            {
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            }
+            else if (iot_state_ticks >= 40) // 200ms inter-command gap
+            {
+                P3OUT &= ~IOT_LINK_CPU;
+                iot_join_failed = FALSE;
+                Center_String_10(iot_ssid, IOT_SCHOOL_SSID, IOT_SSID_MAX_LEN);
+                strcpy(iot_ip_line1, "JOIN NCSU ");
+                strcpy(iot_ip_line2, "  WIFI... ");
+                display_changed = TRUE;
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CWJAP=\"" IOT_SCHOOL_SSID "\",\"\"\r\n");
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_WAIT_SCHOOL;
+            }
             break;
 
         case IOT_STATE_WAIT_SCHOOL:
-            if (iot_state_ticks >= (IOT_AT_STEP_TICKS * 4) || (P3OUT & IOT_LINK_CPU))
+            if (P3OUT & IOT_LINK_CPU)
+            {
+                iot_state_ticks = 0;
+                iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+            }
+            else if ((iot_join_failed && iot_state_ticks >= 200) ||
+                     iot_state_ticks >= IOT_WIFI_JOIN_TIMEOUT_TICKS)
             {
                 iot_state_ticks = 0;
                 iot_fsm_state = IOT_STATE_SEND_CIPMUX;
@@ -1761,11 +1987,23 @@ void Run_Project_9(void)
             break;
 
         case IOT_STATE_READY:
-            // Periodic keep-alive ping to campus gateway/DNS every 20s (4000 ticks of 5ms)
-            if (iot_state_ticks >= 4000)
+            if (P3OUT & IOT_LINK_CPU)
             {
-                iot_state_ticks = 0;
-                Serial_Puts(SERIAL_PORT_UCA0, "AT+PING=\"152.1.1.1\"\r\n");
+                // Connected with valid IP: periodic keep-alive ping every 20s (4000 ticks)
+                if (iot_state_ticks >= 4000)
+                {
+                    iot_state_ticks = 0;
+                    Serial_Puts(SERIAL_PORT_UCA0, "AT+PING=\"152.1.1.1\"\r\n");
+                }
+            }
+            else
+            {
+                // Still offline / 0.0.0.0: auto-retry Wi-Fi scan & join every 6s (1200 ticks)
+                if (iot_state_ticks >= 1200)
+                {
+                    iot_state_ticks = 0;
+                    iot_fsm_state = IOT_STATE_QUERY_WIFI;
+                }
             }
             break;
 
@@ -1810,7 +2048,18 @@ void Project_9_Handle_SW1(void)
     Ensure_LCD_4Line();
     iot_hold_ticks_left = 0;
     iot_state_ticks = 0;
-    iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+    if (P3OUT & IOT_LINK_CPU)
+    {
+        strcpy(iot_ip_line1, "REFRESHING");
+        strcpy(iot_ip_line2, "  IP...   ");
+        iot_fsm_state = IOT_STATE_SEND_CIPMUX;
+    }
+    else
+    {
+        strcpy(iot_ip_line1, "RECONNECT ");
+        strcpy(iot_ip_line2, " WIFI...  ");
+        iot_fsm_state = IOT_STATE_QUERY_WIFI;
+    }
     display_changed = TRUE;
 }
 
