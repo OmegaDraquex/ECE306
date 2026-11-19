@@ -1,17 +1,7 @@
 //==============================================================================
 // File Name: serial.h
-// Description: Header file for dual-UART serial communication peripheral
-//              (eUSCI_A0 on J9 IoT header and eUSCI_A1 on J14 USB Backchannel)
-//              supporting ECE 306 Project 09 ESP32-WROOM IoT Communication:
-//              - P3.7 IOT_EN active-low hardware reset sequencing
-//              - UCA1 PC receive gate (blocks FRAM->PC TX until first PC RX byte)
-//              - Transparent UCA1 <-> UCA0 passthrough with '^' FRAM command
-//                interception (^^, ^F 115,200, ^S 9,600)
-//              - Automatic ESP32 TCP Server initialization (AT+SYSSTORE=0,
-//                AT+CIPMUX=1, AT+CIPSERVER=1,8080, AT+CWJAP?, AT+CIFSR)
-//              - SSID and split IPv4 address parsing & centered 4-line display
-//              - +IPD PIN-authenticated motion command queue (^1234F/B/R/Lxxxx)
-//                supporting single and multi-command packets with lcd_BIG_mid()
+// Description: Dual-UART serial communication subsystem and ECE 306 Project 09
+//              ESP32-WROOM IoT + Wi-Fi Telemetry & RC Control Executive.
 //
 // Author: Anthony Bianchi
 // Date: November 2026
@@ -69,9 +59,9 @@
 #define IOT_AT_STEP_TICKS           (120)   // 120 * 5ms = 600ms between startup AT cmds
 #define IOT_PING_INTERVAL_TICKS     (200)   // 200 * 5ms = 1.0s optional PC heartbeat
 #define IOT_CMD_DISPLAY_HOLD_TICKS  (400)   // 400 * 5ms = 2.0s hold after motion completes
+#define IOT_RC_LEASE_TICKS          (160)   // 160 * 5ms = 0.80s continuous RC lease
 
 // Calibrated Maneuver Timing Constants (in 5ms ticks)
-// Demo Step 65 requires: Forward 2s, Backward 1s, Right 90 deg, Left 45 deg
 #define IOT_SECONDS_MAX_THRESHOLD   (20)    // Values <= 20 treated as seconds (e.g. 0002 = 2s)
 #define IOT_TICKS_PER_SEC           (200)   // 200 * 5ms = 1.00s
 #define IOT_TURN_90_DEG_VAL         (90)
@@ -105,19 +95,42 @@
 #define IOT_SCAN_TIMEOUT_TICKS      (800)  // 4.0 seconds (800 * 5ms)
 #define IOT_WIFI_JOIN_TIMEOUT_TICKS (3600) // 18.0 seconds (>15.1s ESP32 AP timeout)
 
+// Demo-Day ncsu Congestion, DHCP & ntfy.sh IP Push Configuration
+#define IOT_NTFY_ENABLED            (1)
+#define IOT_NTFY_HOST               "ntfy.sh"
+#define IOT_NTFY_PORT               "80"
+#define IOT_NTFY_TOPIC              "ece306-car-8f3c91a4"
+#define IOT_NTFY_LINK_ID            "4"
+#define IOT_NTFY_MAX_RETRIES        (2)
+#define IOT_DHCP_POLL_INTERVAL      (400)  // 2.0s (400 * 5ms)
+#define IOT_DHCP_MAX_POLLS          (5)    // Poll AT+CIFSR up to 5x before re-joining
+#define IOT_PING_KEEPALIVE_TICKS    (2000) // 10.0s keep-alive ping (2000 * 5ms)
+
+// Telemetry Flag Bitmask (#TEL ... F=<flags>)
+#define IOT_TEL_FLAG_MOVING         (0x01)
+#define IOT_TEL_FLAG_STUCK          (0x02)
+#define IOT_TEL_FLAG_TURNING        (0x04)
+#define IOT_TEL_FLAG_IMU_VALID      (0x08)
+#define IOT_TEL_FLAG_TOF_GUARD      (0x10)
+#define IOT_TEL_FLAG_IR_CAL         (0x20)
+
 //------------------------------------------------------------------------------
-// Queued IoT Motion Command Structure (Supports Multi-Command Packets Step 65e)
+// Queued IoT Motion Command Structure (Supports Multi-Command & Arcade RC)
 //------------------------------------------------------------------------------
 #define IOT_CMD_QUEUE_SIZE          (4)
 #define IOT_LINE_BUF_SIZE           (64)
 #define IOT_SSID_MAX_LEN            (10)
 #define IOT_IP_MAX_LEN              (16)
+#define IOT_LINK_NONE               (0xFF)
 
 typedef struct {
-    char direction;             // 'F', 'B', 'R', 'L', or 'S' (Stop)
+    char direction;             // 'F', 'B', 'R', 'L', 'G' (Arcade), 'D' (Exact cm), or 'S'
     unsigned int raw_value;     // Parsed 4-digit numeric parameter
     unsigned int duration_ticks;// Computed 5ms execution ticks
-    char display_text[11];      // Formatted 10-char command string (e.g. "F 0200    ")
+    signed char thr_step;       // Arcade throttle step [-4..+4]
+    signed char steer_step;     // Arcade steering/spin step [-4..+4]
+    unsigned char speed_tier;   // Cal_Speed_Tier_t value
+    char display_text[11];      // Formatted 10-char command string (e.g. "  F 0002  ")
 } IoT_Motion_Cmd_t;
 
 // Circular Ring Buffer Structure
@@ -142,6 +155,18 @@ extern char iot_ip_line1[11];
 extern char iot_ip_line2[11];
 extern char iot_active_cmd_str[11];
 extern unsigned char iot_cmd_queue_count;
+extern int iot_odom_x_cm;
+extern int iot_odom_y_cm;
+extern unsigned char iot_stuck_flag;
+extern unsigned char iot_active_link_id;
+
+// Project 10 Demo State Variables
+extern unsigned char p10_phase;
+extern unsigned char p10_arrived_pad;
+extern unsigned int  p10_course_secs;
+extern unsigned char p10_timer_running;
+extern unsigned char iot_tof_guard_enabled;
+extern char p10_last_cmd_5[6];
 
 //------------------------------------------------------------------------------
 // Driver & Project 09 API Prototypes
@@ -161,13 +186,15 @@ void Process_Serial_IO(void);
 __interrupt void eUSCI_A0_ISR(void);
 __interrupt void eUSCI_A1_ISR(void);
 
-// Project 09 State Machine & Command Handlers
+// Project 09 State Machine, Command & Telemetry Handlers
 void Init_Project_9_State(void);
 void Run_Project_9(void);
 void Project_9_Handle_SW1(void);
 void Project_9_Handle_SW2(void);
 void Project9_Process_Display(void);
 void IoT_Parse_And_Enqueue_Commands(const char *payload);
-void IoT_Stream_Map_Vector(unsigned int time_ds, int x_cm, int y_cm, int heading, unsigned char event);
+unsigned char IoT_Format_Telemetry_Line(char *dst, unsigned char max_len);
+void IoT_Request_Telemetry(void);
+void IoT_Reset_Odometry(void);
 
 #endif /* SERIAL_H_ */

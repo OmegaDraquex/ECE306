@@ -26,13 +26,13 @@
 #include "Include/ports.h"
 #include "Include/functions.h"
 #include "Include/serial.h"
-#include "Include/menus.h"
 #include "Include/calibration.h"
 #include "Include/sensor.h"
 #include "Include/bno055.h"
 #include "Include/vl53l0x.h"
 #include "Include/optical_flow.h"
 #include "Include/test_modes.h"
+#include "Include/project10.h"
 
 //------------------------------------------------------------------------------
 // Centered 10-character baud display strings for DOGS104 LCD
@@ -90,6 +90,92 @@ static Cal_Turn_Session_t iot_turn_sess;
 static unsigned char iot_home_ap_found   = FALSE;
 static unsigned char iot_scan_complete   = FALSE;
 static unsigned char iot_join_failed     = FALSE;
+static unsigned char iot_wifi_associated = FALSE;
+static unsigned char iot_dhcp_polls      = 0;
+static unsigned int  iot_reconnect_jitter_ticks = 0;
+
+// Optical Flow Rover Odometry, Stuck Guard, Arcade & Telemetry TX State
+int iot_odom_x_cm                        = 0;
+int iot_odom_y_cm                        = 0;
+unsigned char iot_stuck_flag             = FALSE;
+unsigned char iot_active_link_id         = IOT_LINK_NONE;
+static long iot_odom_rem_y               = 0;
+static int iot_odom_sub_x_q7             = 0;
+static int iot_odom_sub_y_q7             = 0;
+static long iot_dist_counts              = 0;
+static long iot_dist_target_counts       = 0;
+static int iot_odom_prev_hdg             = -1;
+static signed char iot_arcade_thr        = 0;
+static signed char iot_arcade_steer      = 0;
+static signed char iot_arcade_prev_thr   = 0;
+static signed char iot_arcade_prev_steer = 0;
+static Cal_Speed_Tier_t iot_speed_tier   = SPEED_TIER_MED;
+static int iot_cached_heading            = 0;
+static int iot_cached_yaw                = 0;
+static unsigned char iot_imu_miss_count  = 0;
+static unsigned int iot_imu_poll_div     = 0;
+static unsigned int iot_flow_poll_div    = 0;
+static unsigned int iot_tof_poll_div     = 0;
+static unsigned int iot_tel_stream_div   = 0;
+static unsigned int iot_idle_tel_div     = 0;
+static unsigned int iot_linear_run_ticks = 0;
+static unsigned char iot_tof_close_hits  = 0;
+
+// Project 10 course executive state
+unsigned char p10_phase                  = P10_PHASE_WIFI_BOOT;
+unsigned char p10_arrived_pad            = RESET_STATE;
+unsigned int  p10_course_secs            = RESET_STATE;
+unsigned char p10_timer_running          = FALSE;
+unsigned char iot_tof_guard_enabled      = TRUE;
+char          p10_last_cmd_5[6]          = "     ";
+static unsigned int p10_sec_tick_accum   = RESET_STATE;
+
+#define P10_TEL_BUF_SIZE                 (88U)
+#define P10_TEL_MIN_BUF_LEN              (64U)
+#define P10_TEL_TAG_COUNT                (10U)
+#define P10_PAD_TEMPLATE                 ("Arrived 0 ")
+#define P10_TOF_STOP_MM                  (130U)
+
+typedef enum {
+    TEL_TX_IDLE = 0,
+    TEL_TX_PROMPT_WAIT,
+    TEL_TX_WAIT_OK
+} IoT_Tel_Tx_State_t;
+
+static IoT_Tel_Tx_State_t iot_tel_state  = TEL_TX_IDLE;
+static unsigned char iot_tel_pending     = FALSE;
+static unsigned char iot_tel_got_prompt  = FALSE;
+static unsigned char iot_tel_got_error   = FALSE;
+static unsigned char iot_tel_got_send_ok = FALSE;
+static unsigned int  iot_tel_timer       = 0;
+static unsigned char iot_tel_retries     = 0;
+static char          iot_tel_buf[P10_TEL_BUF_SIZE];
+static unsigned char iot_tel_len         = 0;
+
+extern volatile unsigned int backlight_timer_ticks;
+
+// ntfy.sh Non-Blocking IP Push Notification State
+typedef enum {
+    NTFY_IDLE = 0,
+    NTFY_CONNECT_WAIT,
+    NTFY_PROMPT_WAIT,
+    NTFY_SEND_HDR,
+    NTFY_SEND_BODY,
+    NTFY_DONE_WAIT
+} IoT_Ntfy_State_t;
+
+static char           iot_ip_raw[IOT_IP_MAX_LEN]           = "";
+static char           iot_last_notified_ip[IOT_IP_MAX_LEN] = "";
+static unsigned char  iot_ntfy_pending     = FALSE;
+static IoT_Ntfy_State_t iot_ntfy_state     = NTFY_IDLE;
+static unsigned int   iot_ntfy_timer       = 0;
+static unsigned char  iot_ntfy_retries     = 0;
+static unsigned char  iot_ntfy_got_connect = FALSE;
+static unsigned char  iot_ntfy_got_prompt  = FALSE;
+static unsigned char  iot_ntfy_got_error   = FALSE;
+static unsigned char  iot_ntfy_got_send_ok = FALSE;
+static char           iot_ntfy_hdr[112];
+static char           iot_ntfy_body[48];
 
 // External display & timer variables
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
@@ -675,6 +761,370 @@ static void Parse_IPv4_Two_Lines(const char *ip_str)
     }
 }
 
+static signed char sin_deg_q7(int deg)
+{
+    static const unsigned char q_sin[10] = { 0, 22, 43, 64, 82, 98, 111, 120, 125, 127 };
+    signed char sign = 1;
+    unsigned char idx = 0;
+    unsigned int interp;
+
+    while (deg < 0)    { deg += 360; }
+    while (deg >= 360) { deg -= 360; }
+
+    if (deg > 180)
+    {
+        deg = 360 - deg;
+        sign = -1;
+    }
+    if (deg > 90)
+    {
+        deg = 180 - deg;
+    }
+    while (deg >= 10 && idx < 9U)
+    {
+        deg -= 10;
+        idx++;
+    }
+    if (idx >= 9U)
+    {
+        return (signed char)(sign * (int)q_sin[9]);
+    }
+    interp = (unsigned int)q_sin[idx] * (unsigned int)(10 - deg) +
+             (unsigned int)q_sin[idx + 1U] * (unsigned int)deg + 5U;
+    interp = (unsigned int)(((unsigned long)interp * 205UL) >> 11);
+    return (signed char)(sign * (int)interp);
+}
+
+static signed char cos_deg_q7(int deg)
+{
+    return sin_deg_q7(deg + 90);
+}
+
+static unsigned char Format_Int_Dec(char *dst, int val)
+{
+    unsigned char idx = 0;
+    unsigned int mag;
+    unsigned int places[4] = { 10000U, 1000U, 100U, 10U };
+    unsigned char started = FALSE;
+    unsigned char p_i;
+
+    if (val < 0)
+    {
+        dst[idx++] = '-';
+        mag = (unsigned int)(-val);
+    }
+    else
+    {
+        mag = (unsigned int)val;
+    }
+
+    for (p_i = 0; p_i < 4U; p_i++)
+    {
+        unsigned int step = places[p_i];
+        unsigned char d = 0;
+        while (mag >= step)
+        {
+            mag -= step;
+            d++;
+        }
+        if (d > 0 || started)
+        {
+            dst[idx++] = (char)('0' + d);
+            started = TRUE;
+        }
+    }
+    dst[idx++] = (char)('0' + (unsigned char)mag);
+    dst[idx] = '\0';
+    return idx;
+}
+
+//------------------------------------------------------------------------------
+// Function: IoT_Reset_Odometry
+// Description: Zeroes optical flow odometry accumulators & stuck alert flag.
+// Inputs: None
+// Outputs: None
+//------------------------------------------------------------------------------
+void IoT_Reset_Odometry(void)
+{
+    iot_odom_x_cm = 0;
+    iot_odom_y_cm = 0;
+    iot_odom_rem_y = 0;
+    iot_odom_sub_x_q7 = 0;
+    iot_odom_sub_y_q7 = 0;
+    iot_odom_prev_hdg = bno055_present ? bno055_current_heading : -1;
+    iot_stuck_flag = FALSE;
+    Flow_Reset_Origin();
+}
+
+//------------------------------------------------------------------------------
+// Function: P10_Set_Last_Cmd_5
+// Description: Latches the 5-char summary of a command ("F0002") without PIN.
+// Inputs: dir    - Single-character direction/command opcode
+//         digits - Pointer to 4 ASCII digits following opcode
+// Outputs: None
+//------------------------------------------------------------------------------
+static void P10_Set_Last_Cmd_5(char dir, const char *digits)
+{
+    p10_last_cmd_5[0] = dir;
+    p10_last_cmd_5[1] = digits[0];
+    p10_last_cmd_5[2] = digits[1];
+    p10_last_cmd_5[3] = digits[2];
+    p10_last_cmd_5[4] = digits[3];
+    p10_last_cmd_5[5] = NULL_CHAR;
+}
+
+//------------------------------------------------------------------------------
+// Function: P10_Start_Course_If_Needed
+// Description: Optionally latches the 5-char summary of the current command,
+//              starts the course seconds counter on first command, and enters
+//              remote IoT active display phase if still in boot/waiting.
+// Inputs: dir        - Single-character direction/command opcode
+//         digits     - Pointer to 4 ASCII digits following opcode
+//         update_cmd - TRUE to update Line-4 summary immediately
+// Outputs: None
+//------------------------------------------------------------------------------
+static void P10_Start_Course_If_Needed(char dir, const char *digits, unsigned char update_cmd)
+{
+    if (update_cmd)
+    {
+        P10_Set_Last_Cmd_5(dir, digits);
+    }
+
+    if (!p10_timer_running && p10_phase != P10_PHASE_BL_COMPLETE)
+    {
+        p10_timer_running  = TRUE;
+        p10_course_secs    = RESET_STATE;
+        p10_sec_tick_accum = RESET_STATE;
+    }
+    if (p10_phase < P10_PHASE_IOT_ACTIVE)
+    {
+        p10_phase = P10_PHASE_IOT_ACTIVE;
+    }
+}
+
+//------------------------------------------------------------------------------
+// Function: IoT_Format_Telemetry_Line
+// Description: Formats division-free #TEL status packet including BNO055
+//              heading, ToF distance, VBAT, XY odometry, Project 10 flags,
+//              BL stage/laps, course seconds, and current pad number.
+// Inputs: dst - Destination buffer, max_len - Capacity in bytes
+// Outputs: Formatted byte length (0 if invalid buffer)
+//------------------------------------------------------------------------------
+unsigned char IoT_Format_Telemetry_Line(char *dst, unsigned char max_len)
+{
+    unsigned char idx = 0;
+    char num[8];
+    unsigned char n_len;
+    unsigned char flags = 0;
+    int ang = bno055_present ? bno055_current_heading : -1;
+    int tof = -1;
+    unsigned int vbat = Get_Battery_Voltage_Atomic();
+
+    if (dst == NULL || max_len < P10_TEL_MIN_BUF_LEN)
+    {
+        return 0;
+    }
+
+    if (vl53l0x_present)
+    {
+        if (vl53l0x_range_status != VL53L0X_RANGE_VALID || vl53l0x_last_distance_mm >= 2000U)
+        {
+            tof = 9999;
+        }
+        else
+        {
+            int d = (int)vl53l0x_last_distance_mm + car_cal.tof_offset_mm;
+            tof = (d > 0) ? d : 0;
+        }
+    }
+
+    if (iot_fsm_state == IOT_STATE_EXECUTING_CMD || P10_BL_Is_Active()) flags |= IOT_TEL_FLAG_MOVING;
+    if (iot_stuck_flag)                                                 flags |= IOT_TEL_FLAG_STUCK;
+    if (iot_imu_turn_active)                                            flags |= IOT_TEL_FLAG_TURNING;
+    if (bno055_present)                                                 flags |= IOT_TEL_FLAG_IMU_VALID;
+    if (iot_tof_guard_enabled)                                          flags |= IOT_TEL_FLAG_TOF_GUARD;
+    if (ir_calibrated_flag)                                             flags |= IOT_TEL_FLAG_IR_CAL;
+
+    {
+        static const char *tags[P10_TEL_TAG_COUNT] = {
+            "#TEL A=", " D=", " V=", " X=", " Y=", " F=", " B=", " L=", " T=", " P="
+        };
+        int vals[P10_TEL_TAG_COUNT];
+        unsigned char t_i;
+        vals[0] = ang;
+        vals[1] = tof;
+        vals[2] = (int)vbat;
+        vals[3] = iot_odom_x_cm;
+        vals[4] = iot_odom_y_cm;
+        vals[5] = (int)flags;
+        vals[6] = (int)P10_BL_Get_Stage();
+        vals[7] = (int)P10_BL_Get_Lap_Count();
+        vals[8] = (int)p10_course_secs;
+        vals[9] = (int)p10_arrived_pad;
+
+        for (t_i = 0; t_i < P10_TEL_TAG_COUNT; t_i++)
+        {
+            const char *tg = tags[t_i];
+            while (*tg != '\0' && (idx + 8U) < max_len)
+            {
+                dst[idx++] = *tg++;
+            }
+            n_len = Format_Int_Dec(num, vals[t_i]);
+            if ((idx + n_len + 3U) < max_len)
+            {
+                memcpy(&dst[idx], num, n_len);
+                idx += n_len;
+            }
+        }
+    }
+
+    dst[idx++] = '\r';
+    dst[idx++] = '\n';
+    dst[idx] = '\0';
+    return idx;
+}
+
+void IoT_Request_Telemetry(void)
+{
+    if (iot_fsm_state != IOT_STATE_EXECUTING_CMD && !Is_Calibration_Active() &&
+        !P10_BL_Is_Active() && bat_voltage_hundredths >= BAT_MIN_ENABLE_HUNDREDTHS)
+    {
+        if (bno055_present)      BNO055_Read_Motion_Telemetry(&iot_cached_heading, &iot_cached_yaw);
+        if (vl53l0x_present)     VL53L0X_Poll_Distance_mm(0);
+        if (flow_sensor_present) Flow_Update_Odometry();
+    }
+    iot_tel_pending = TRUE;
+    iot_idle_tel_div = 0;
+}
+
+static void IoT_Parse_Link_From_Line(const char *line)
+{
+    const char *m;
+    if (line == NULL)
+    {
+        return;
+    }
+    m = strstr(line, "+IPD,");
+    if (m != NULL && m[5] >= '0' && m[5] <= '3')
+    {
+        iot_active_link_id = (unsigned char)(m[5] - '0');
+        if (iot_fsm_state == IOT_STATE_READY)
+        {
+            iot_state_ticks = 0;
+        }
+    }
+    else if (line[0] >= '0' && line[0] <= '3')
+    {
+        if (strncmp(line + 1, ",CONNECT", 8) == 0)
+        {
+            iot_active_link_id = (unsigned char)(line[0] - '0');
+        }
+        else if (strncmp(line + 1, ",CLOSED", 7) == 0 &&
+                 (unsigned char)(line[0] - '0') == iot_active_link_id)
+        {
+            iot_active_link_id = IOT_LINK_NONE;
+        }
+    }
+}
+
+static void IoT_Clear_Queue(void)
+{
+    All_Motors_Off();
+    iot_imu_turn_active = FALSE;
+    iot_imu_miss_count = 0;
+    iot_turn_elapsed_ticks = 0;
+    iot_cmd_head = 0;
+    iot_cmd_tail = 0;
+    iot_cmd_queue_count = 0;
+    iot_cmd_ticks_left = 0;
+}
+
+static unsigned char IoT_Update_Flow_Odometry(int heading, unsigned char check_stall,
+                                              unsigned char integrate_xy)
+{
+    static unsigned char iot_flow_stall_polls = 0;
+    long cpc = (car_cal.flow_counts_per_cm >= 10U) ? (long)car_cal.flow_counts_per_cm : (long)DEFAULT_FLOW_COUNTS_PER_CM;
+    int delta_cm = 0;
+    int d_hdg = 0;
+    long rot_bias = 0L;
+    long net_dy = 0L;
+
+    if (!flow_sensor_present)
+    {
+        iot_flow_stall_polls = 0;
+        return FALSE;
+    }
+    Flow_Update_Odometry();
+
+    if (iot_odom_prev_hdg < 0)
+    {
+        iot_odom_prev_hdg = heading;
+    }
+    d_hdg = PID_Compute_Heading_Error(heading, iot_odom_prev_hdg);
+    iot_odom_prev_hdg = heading;
+
+    if (!integrate_xy)
+    {
+        iot_flow_stall_polls = 0;
+        return FALSE;
+    }
+
+    // Left-mounted PMW3901 (~7.5 cm left of axle midline = ~0.1309 cm/deg -> 1072/8192):
+    // CW rotation (+d_hdg) sweeps left-side sensor forward (+Y), so subtract that rotational arc.
+    if (d_hdg != 0)
+    {
+        unsigned int abs_d = (unsigned int)((d_hdg < 0) ? -d_hdg : d_hdg);
+        unsigned long abs_rot = (((unsigned long)abs_d * (unsigned long)cpc * 1072UL) >> 13);
+        rot_bias = (d_hdg > 0) ? (long)abs_rot : -(long)abs_rot;
+    }
+    net_dy = (long)flow_delta_y - rot_bias;
+
+    iot_dist_counts += (net_dy >= 0L) ? net_dy : -net_dy;
+    iot_odom_rem_y += net_dy;
+
+    while (iot_odom_rem_y >= cpc)  { delta_cm++; iot_odom_rem_y -= cpc; }
+    while (iot_odom_rem_y <= -cpc) { delta_cm--; iot_odom_rem_y += cpc; }
+
+    if (delta_cm != 0)
+    {
+        iot_odom_sub_x_q7 += delta_cm * (int)sin_deg_q7(heading);
+        iot_odom_sub_y_q7 += delta_cm * (int)cos_deg_q7(heading);
+        while (iot_odom_sub_x_q7 >= 127)  { iot_odom_x_cm++; iot_odom_sub_x_q7 -= 127; }
+        while (iot_odom_sub_x_q7 <= -127) { iot_odom_x_cm--; iot_odom_sub_x_q7 += 127; }
+        while (iot_odom_sub_y_q7 >= 127)  { iot_odom_y_cm++; iot_odom_sub_y_q7 -= 127; }
+        while (iot_odom_sub_y_q7 <= -127) { iot_odom_y_cm--; iot_odom_sub_y_q7 += 127; }
+    }
+
+    if (check_stall && (flow_squal >= FLOW_SQUAL_MIN))
+    {
+        if (flow_delta_x == 0 && flow_delta_y == 0)
+        {
+            if (iot_flow_stall_polls < 255U) iot_flow_stall_polls++;
+        }
+        else
+        {
+            iot_flow_stall_polls = 0;
+        }
+        if (iot_linear_run_ticks >= 50U && iot_flow_stall_polls >= 15U)
+        {
+            iot_flow_stall_polls = 0;
+            iot_stuck_flag = TRUE;
+            iot_active_dir = 'S';
+            IoT_Clear_Queue();
+            Set_DAC_Target(DAC_BRAKE_VALUE);
+            strcpy(iot_active_cmd_str, "  STUCK   ");
+            IoT_Request_Telemetry();
+            display_changed = TRUE;
+            return TRUE;
+        }
+    }
+    else
+    {
+        iot_flow_stall_polls = 0;
+    }
+    return FALSE;
+}
+
 //------------------------------------------------------------------------------
 // Function: IoT_Parse_And_Enqueue_Commands
 // Description: Scans a payload string for one or more PIN-authenticated motion
@@ -708,20 +1158,25 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                 {
                     // Immediate emergency stop command
                     Stop_Calibration();
+                    P10_BL_Abort();
                     iot_active_dir = 'S';
-                    iot_imu_turn_active = FALSE;
-                    iot_turn_elapsed_ticks = 0;
-                    All_Motors_Off();
+                    iot_stuck_flag = FALSE;
+                    IoT_Clear_Queue();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
                     if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
                     {
                         iot_fsm_state = IOT_STATE_READY;
                     }
+                    if (p10_phase == P10_PHASE_BL_ACTIVE)
+                    {
+                        p10_phase = P10_PHASE_IOT_ACTIVE;
+                    }
+                    if (p10_phase >= P10_PHASE_IOT_ACTIVE)
+                    {
+                        strcpy(p10_last_cmd_5, "S0000");
+                    }
                     strcpy(iot_active_cmd_str, "   STOP   ");
+                    IoT_Request_Telemetry();
                     Display_Trigger_Backlight();
                     display_changed = TRUE;
                     p += (2 + IOT_CMD_PIN_LEN);
@@ -731,13 +1186,8 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                 if (dir == 'C' || dir == 'c')
                 {
                     // ^1234C0000: Master Autonomous Calibration
-                    All_Motors_Off();
-                    iot_imu_turn_active = FALSE;
-                    iot_turn_elapsed_ticks = 0;
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
+                    P10_BL_Abort();
+                    IoT_Clear_Queue();
                     if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
                     {
                         iot_fsm_state = IOT_STATE_READY;
@@ -747,106 +1197,184 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     continue;
                 }
 
-                if (dir == 'Q' || dir == 'q')
+                if (dir == '?' || dir == 'A' || dir == 'a')
                 {
-                    // ^1234Q0000: Autonomous Square Trajectory
-                    All_Motors_Off();
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
-                    Start_Shape_Square(SERIAL_PORT_UCA0);
-                    p += (6 + IOT_CMD_PIN_LEN);
-                    continue;
-                }
-
-                if (dir == 'O' || dir == 'o' || dir == 'H' || dir == 'h')
-                {
-                    // ^1234H0000 / ^1234O0000: Autonomous Heart Trajectory
-                    All_Motors_Off();
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
-                    Start_Shape_Heart(SERIAL_PORT_UCA0);
-                    p += (6 + IOT_CMD_PIN_LEN);
-                    continue;
-                }
-
-                if ((dir == 'B' || dir == 'b') && strncmp(digits, "0000", 4) == 0)
-                {
-                    // ^1234B0000: Autonomous Roomba Bump-and-Go Mode
-                    All_Motors_Off();
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
-                    Start_Roomba(SERIAL_PORT_UCA0);
-                    p += (6 + IOT_CMD_PIN_LEN);
-                    continue;
-                }
-
-                if (dir == 'W' || dir == 'w')
-                {
-                    // ^1234W0000: Min-Speed Crawl & Low-Speed Trim Calibration
-                    All_Motors_Off();
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
-                    Start_Crawl_Calibration(SERIAL_PORT_UCA0);
-                    p += (6 + IOT_CMD_PIN_LEN);
-                    continue;
-                }
-
-                if (dir == 'Y' || dir == 'y')
-                {
-                    // ^1234Y0000: Mode 10 Sub-Test A: 360 Spin Repeatability
-                    All_Motors_Off();
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
-                    Start_Flow_Spin_Test(SERIAL_PORT_UCA0);
+                    // ^1234?0000 / ^1234A0000: Live Angle & Telemetry Probe
+                    IoT_Request_Telemetry();
                     p += (6 + IOT_CMD_PIN_LEN);
                     continue;
                 }
 
                 if (dir == 'Z' || dir == 'z')
                 {
-                    // ^1234Z0000: Mode 10 Sub-Test B: Wall Approach & Multi-Step Back-Off
-                    All_Motors_Off();
-                    iot_cmd_head = 0;
-                    iot_cmd_tail = 0;
-                    iot_cmd_queue_count = 0;
-                    iot_cmd_ticks_left = 0;
-                    Start_Flow_Step_Test(SERIAL_PORT_UCA0);
+                    // ^1234Z0000: Reset Odometry / Map Origin
+                    IoT_Reset_Odometry();
+                    IoT_Request_Telemetry();
                     p += (6 + IOT_CMD_PIN_LEN);
                     continue;
                 }
 
-                if (dir == 'N' || dir == 'n')
-                {
-                    // ^1234N0000: Advance to next step in distance calibration
-                    Step_Back_Next();
-                    p += (6 + IOT_CMD_PIN_LEN);
-                    continue;
-                }
-
-                if ((dir == 'F' || dir == 'B' || dir == 'R' || dir == 'L') &&
+                if ((dir == 'P' || dir == 'p' ||
+                     dir == 'T' || dir == 't' ||
+                     dir == 'X' || dir == 'x' ||
+                     dir == 'I' || dir == 'i' ||
+                     dir == 'E' || dir == 'e') &&
                     digits[0] >= '0' && digits[0] <= '9' &&
                     digits[1] >= '0' && digits[1] <= '9' &&
                     digits[2] >= '0' && digits[2] <= '9' &&
                     digits[3] >= '0' && digits[3] <= '9')
                 {
+                    if (dir == 'P' || dir == 'p')
+                    {
+                        unsigned int pad = (unsigned int)(digits[3] - '0');
+                        if (digits[0] == '0' && digits[1] == '0' && digits[2] == '0' &&
+                            pad <= P10_MAX_PAD_NUM)
+                        {
+                            p10_arrived_pad = (unsigned char)pad;
+                            if (pad > 0U)
+                            {
+                                P10_Start_Course_If_Needed('P', digits, TRUE);
+                            }
+                            IoT_Request_Telemetry();
+                            Display_Trigger_Backlight();
+                            display_changed = TRUE;
+                        }
+                    }
+                    else if (dir == 'T' || dir == 't')
+                    {
+                        iot_tof_guard_enabled = (digits[3] != '0') ? TRUE : FALSE;
+                        iot_tof_close_hits = RESET_STATE;
+                        IoT_Request_Telemetry();
+                    }
+                    else if (dir == 'X' || dir == 'x')
+                    {
+                        Stop_Calibration();
+                        P10_BL_Abort();
+                        IoT_Clear_Queue();
+                        IoT_Reset_Odometry();
+                        Set_DAC_Target(DAC_BRAKE_VALUE);
+                        if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
+                        {
+                            iot_fsm_state = IOT_STATE_READY;
+                        }
+                        iot_active_dir      = 'S';
+                        p10_arrived_pad     = RESET_STATE;
+                        p10_course_secs     = RESET_STATE;
+                        p10_sec_tick_accum  = RESET_STATE;
+                        p10_timer_running   = FALSE;
+                        p10_phase           = P10_PHASE_WAITING_INPUT;
+                        strcpy(p10_last_cmd_5, "     ");
+                        IoT_Request_Telemetry();
+                        Display_Trigger_Backlight();
+                        display_changed = TRUE;
+                    }
+                    else if (dir == 'I' || dir == 'i')
+                    {
+                        unsigned char mode0 = (unsigned char)(digits[0] - '0');
+                        int mag_deg = (int)(digits[1] - '0') * (int)P10_ASCII_TEN + (int)(digits[2] - '0');
+                        int aim_deg = 0;
+                        unsigned char line_dir = P10_BL_LINE_DIR_AUTO;
+                        unsigned char blank_cm = P10_BL_BLANK_PAD8_CM;
+
+                        if (mag_deg > P10_BL_MAX_AIM_DEG) mag_deg = P10_BL_MAX_AIM_DEG;
+                        if (mode0 == P10_CMD_I_LEFT_AUTO || mode0 == P10_CMD_I_LEFT_CW || mode0 == P10_CMD_I_LEFT_CCW)
+                        {
+                            aim_deg = -mag_deg;
+                        }
+                        else if (mode0 == P10_CMD_I_RIGHT_AUTO || mode0 == P10_CMD_I_RIGHT_CW || mode0 == P10_CMD_I_RIGHT_CCW)
+                        {
+                            aim_deg = mag_deg;
+                        }
+
+                        if (mode0 == P10_CMD_I_LEFT_CW || mode0 == P10_CMD_I_RIGHT_CW)
+                        {
+                            line_dir = P10_BL_LINE_DIR_CW;
+                        }
+                        else if (mode0 == P10_CMD_I_LEFT_CCW || mode0 == P10_CMD_I_RIGHT_CCW)
+                        {
+                            line_dir = P10_BL_LINE_DIR_CCW;
+                        }
+
+                        if (digits[3] == '0')      blank_cm = P10_BL_BLANK_LAB_CM;
+                        else if (digits[3] == '2') blank_cm = P10_BL_BLANK_FAR_CM;
+                        else                       blank_cm = P10_BL_BLANK_PAD8_CM;
+
+                        Stop_Calibration();
+                        IoT_Clear_Queue();
+                        if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
+                        {
+                            iot_fsm_state = IOT_STATE_READY;
+                        }
+                        iot_active_dir = 'S';
+                        p10_arrived_pad = RESET_STATE;
+                        P10_Start_Course_If_Needed('I', digits, TRUE);
+                        p10_phase = P10_PHASE_BL_ACTIVE;
+                        P10_BL_Start(aim_deg, line_dir, blank_cm);
+                        IoT_Request_Telemetry();
+                    }
+                    else
+                    {
+                        if (P10_BL_Is_Active())
+                        {
+                            P10_Set_Last_Cmd_5('E', digits);
+                            P10_BL_Request_Exit((unsigned char)(digits[3] - '0'));
+                        }
+                    }
+
+                    p += (6 + IOT_CMD_PIN_LEN);
+                    continue;
+                }
+
+                if ((dir == 'F' || dir == 'B' || dir == 'R' || dir == 'L' || dir == 'G' || dir == 'D') &&
+                    digits[0] >= '0' && digits[0] <= '9' &&
+                    digits[1] >= '0' && digits[1] <= '9' &&
+                    digits[2] >= '0' && digits[2] <= '9' &&
+                    digits[3] >= '0' && digits[3] <= '9')
+                {
+                    if (P10_BL_Is_Active())
+                    {
+                        // Ignore RC commands while autonomous Black Line mode owns the car
+                        p += (6 + IOT_CMD_PIN_LEN);
+                        continue;
+                    }
                     unsigned int val =
                         (unsigned int)(digits[0] - '0') * 1000U +
                         (unsigned int)(digits[1] - '0') * 100U +
                         (unsigned int)(digits[2] - '0') * 10U +
                         (unsigned int)(digits[3] - '0');
                     unsigned int ticks;
+                    signed char thr = 0;
+                    signed char str = 0;
+                    unsigned char tier = (unsigned char)SPEED_TIER_MED;
 
-                    if (val == 0)
+                    p10_arrived_pad = RESET_STATE;
+                    P10_Start_Course_If_Needed(
+                        dir, digits,
+                        (iot_cmd_queue_count == 0U &&
+                         iot_fsm_state != IOT_STATE_EXECUTING_CMD) ? TRUE : FALSE);
+
+                    if (dir == 'G')
+                    {
+                        // ^1234G<S><T><Spd>0: S='1..9' (-4..+4), T='1..9' (-4..+4), Spd='0..2'
+                        int raw_thr = (int)(digits[0] - '5');
+                        int raw_str = (int)(digits[1] - '5');
+                        if (raw_thr < -4) raw_thr = -4;
+                        if (raw_thr > 4)  raw_thr = 4;
+                        if (raw_str < -4) raw_str = -4;
+                        if (raw_str > 4)  raw_str = 4;
+                        thr = (signed char)raw_thr;
+                        str = (signed char)raw_str;
+                        if (digits[2] == '0')      tier = (unsigned char)SPEED_TIER_SLOW;
+                        else if (digits[2] == '2') tier = (unsigned char)SPEED_TIER_FAST;
+                        else                       tier = (unsigned char)SPEED_TIER_MED;
+                        ticks = (thr == 0 && str == 0) ? 1U : IOT_RC_LEASE_TICKS;
+                    }
+                    else if (dir == 'D')
+                    {
+                        if (val > 500U) val = 500U;
+                        ticks = (val == 0U) ? 1U : 1600U;
+                    }
+                    else if (val == 0)
                     {
                         ticks = 1;
                     }
@@ -860,23 +1388,53 @@ void IoT_Parse_And_Enqueue_Commands(const char *payload)
                     }
                     else if (val <= IOT_SECONDS_MAX_THRESHOLD)
                     {
-                        // Values 1..20 represent whole seconds (e.g. 0002 = 2.0s)
                         ticks = val * IOT_TICKS_PER_SEC;
                     }
                     else
                     {
-                        // Values > 20 represent 10ms hundredths (e.g. 0200 = 2.0s)
                         ticks = val << 1;
                     }
 
-                    if (iot_cmd_queue_count < IOT_CMD_QUEUE_SIZE)
+                    // Active continuous RC lease refresh without braking or resetting PID
+                    if (iot_fsm_state == IOT_STATE_EXECUTING_CMD &&
+                        iot_cmd_queue_count == 0 &&
+                        !iot_imu_turn_active &&
+                        ((dir == 'G' && iot_active_dir == 'G') ||
+                         ((dir == 'F' || dir == 'B') && iot_active_dir == dir)))
+                    {
+                        P10_Set_Last_Cmd_5(dir, digits);
+                        iot_cmd_ticks_left = ticks;
+                        if (dir == 'G')
+                        {
+                            if (thr != 0 && str == 0 &&
+                                (iot_arcade_prev_steer != 0 ||
+                                 iot_arcade_prev_thr == 0 ||
+                                 ((thr > 0) != (iot_arcade_prev_thr > 0))))
+                            {
+                                iot_lock_heading_deg = iot_cached_heading;
+                                Cal_Reset_Straight_PID(iot_cached_heading);
+                            }
+                            iot_arcade_thr = thr;
+                            iot_arcade_steer = str;
+                            iot_arcade_prev_thr = thr;
+                            iot_arcade_prev_steer = str;
+                            iot_speed_tier = (Cal_Speed_Tier_t)tier;
+                            iot_active_cmd_str[4] = digits[0];
+                            iot_active_cmd_str[5] = digits[1];
+                            iot_active_cmd_str[6] = digits[2];
+                            iot_active_cmd_str[7] = digits[3];
+                        }
+                    }
+                    else if (iot_cmd_queue_count < IOT_CMD_QUEUE_SIZE)
                     {
                         IoT_Motion_Cmd_t *slot = &iot_cmd_queue[iot_cmd_head];
                         slot->direction = dir;
                         slot->raw_value = val;
                         slot->duration_ticks = ticks;
+                        slot->thr_step = thr;
+                        slot->steer_step = str;
+                        slot->speed_tier = tier;
 
-                        // Format 10-char big-middle display string: "  F 0002  "
                         slot->display_text[0] = ' ';
                         slot->display_text[1] = ' ';
                         slot->display_text[2] = dir;
@@ -915,8 +1473,17 @@ static void Process_UCA0_Line(const char *line)
 {
     const char *match;
 
+    IoT_Parse_Link_From_Line(line);
+
+    if (strstr(line, "WIFI CONNECTED") != NULL)
+    {
+        iot_wifi_associated = TRUE;
+    }
+
     if (strstr(line, "WIFI GOT IP") != NULL)
     {
+        iot_wifi_associated = TRUE;
+        iot_dhcp_polls = 0;
         P3OUT |= IOT_LINK_CPU;
         iot_join_failed = FALSE;
         iot_state_ticks = 0;
@@ -927,14 +1494,51 @@ static void Process_UCA0_Line(const char *line)
     else if (strstr(line, "WIFI DISCONNECT") != NULL)
     {
         P3OUT &= ~IOT_LINK_CPU;
+        iot_wifi_associated = FALSE;
+        iot_dhcp_polls = 0;
+        iot_last_notified_ip[0] = '\0';
+        iot_ntfy_pending = FALSE;
+        iot_ntfy_state = NTFY_IDLE;
         // Only trigger reconnect if we were already connected/idle;
         // do not interrupt an active scan or AT+CWJAP attempt.
         if (iot_fsm_state >= IOT_STATE_SEND_CIPMUX)
         {
             iot_state_ticks = 0;
+            iot_reconnect_jitter_ticks = (time_ticks_5ms ^ ADC_Thumb) & 0xFFU;
             iot_fsm_state = IOT_STATE_QUERY_WIFI;
         }
         display_changed = TRUE;
+    }
+
+    if (iot_ntfy_state != NTFY_IDLE)
+    {
+        if (strstr(line, IOT_NTFY_LINK_ID ",CONNECT") != NULL ||
+            strstr(line, "ALREADY CONNECTED") != NULL)
+        {
+            iot_ntfy_got_connect = TRUE;
+        }
+        if (strcmp(line, "SEND OK") == 0)
+        {
+            iot_ntfy_got_send_ok = TRUE;
+        }
+        if (strcmp(line, "ERROR") == 0 || strcmp(line, "SEND FAIL") == 0 ||
+            ((iot_ntfy_state == NTFY_CONNECT_WAIT || iot_ntfy_state == NTFY_PROMPT_WAIT) &&
+             strstr(line, IOT_NTFY_LINK_ID ",CLOSED") != NULL))
+        {
+            iot_ntfy_got_error = TRUE;
+        }
+    }
+
+    if (iot_tel_state != TEL_TX_IDLE)
+    {
+        if (strcmp(line, "SEND OK") == 0)
+        {
+            iot_tel_got_send_ok = TRUE;
+        }
+        else if (strcmp(line, "ERROR") == 0 || strcmp(line, "SEND FAIL") == 0)
+        {
+            iot_tel_got_error = TRUE;
+        }
     }
 
     // Track home AP scan responses during IOT_STATE_WAIT_SCAN
@@ -973,64 +1577,48 @@ static void Process_UCA0_Line(const char *line)
     match = strstr(line, "STAIP,\"");
     if (match != NULL)
     {
-        if (strncmp(match + 7, "0.0.0.0", 7) == 0)
+        const char *ip_start = match + 7;
+        unsigned char ip_i = 0;
+        while (ip_start[ip_i] != '\0' && ip_start[ip_i] != '"' && ip_i < (IOT_IP_MAX_LEN - 1))
+        {
+            iot_ip_raw[ip_i] = ip_start[ip_i];
+            ip_i++;
+        }
+        iot_ip_raw[ip_i] = '\0';
+
+        if (strncmp(ip_start, "0.0.0.0", 7) == 0)
         {
             P3OUT &= ~IOT_LINK_CPU;
+            iot_ntfy_pending = FALSE;
+            iot_ntfy_state = NTFY_IDLE;
             strcpy(iot_ip_line1, "  NO IP   ");
             strcpy(iot_ip_line2, "SW1: RETRY");
             display_changed = TRUE;
         }
-        else
+        else if (ip_i >= 7)
         {
-            Parse_IPv4_Two_Lines(match + 7);
+            Parse_IPv4_Two_Lines(ip_start);
             P3OUT |= IOT_LINK_CPU;
+            iot_wifi_associated = TRUE;
+            iot_dhcp_polls = 0;
             Display_Trigger_Backlight();
+            if (IOT_NTFY_ENABLED && strcmp(iot_ip_raw, iot_last_notified_ip) != 0)
+            {
+                iot_ntfy_pending = TRUE;
+                iot_ntfy_retries = 0;
+                iot_ntfy_state = NTFY_IDLE;
+            }
         }
     }
 
-    // Parse any ^1234<Dir><4digits> or calibration commands in the line
+    // Parse any ^1234<Dir><4digits> or ^C calibration command in the line
     if (strchr(line, IOT_CMD_PREFIX) != NULL)
     {
         const char *c = strchr(line, IOT_CMD_PREFIX);
         if (c[1] == 'C' || c[1] == 'c')
         {
-            // Emergency clear of any pending motion commands
-            All_Motors_Off();
-            iot_cmd_head = 0;
-            iot_cmd_tail = 0;
-            iot_cmd_queue_count = 0;
-            iot_cmd_ticks_left = 0;
+            IoT_Clear_Queue();
             Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA0);
-        }
-        else if (c[1] == 'V' || c[1] == 'v')
-        {
-            Start_Vmin_Discovery(SERIAL_PORT_UCA0);
-        }
-        else if (c[1] == 'T' || c[1] == 't')
-        {
-            Start_Straight_Trim(SERIAL_PORT_UCA0, 80);
-        }
-        else if (c[1] == 'L' || c[1] == 'l')
-        {
-            Start_ToF_Obstacle_Test(SERIAL_PORT_UCA0);
-        }
-        else if (c[1] == 'Q' || c[1] == 'q')
-        {
-            All_Motors_Off();
-            iot_cmd_head = 0;
-            iot_cmd_tail = 0;
-            iot_cmd_queue_count = 0;
-            iot_cmd_ticks_left = 0;
-            Start_Shape_Square(SERIAL_PORT_UCA0);
-        }
-        else if (c[1] == 'O' || c[1] == 'o')
-        {
-            All_Motors_Off();
-            iot_cmd_head = 0;
-            iot_cmd_tail = 0;
-            iot_cmd_queue_count = 0;
-            iot_cmd_ticks_left = 0;
-            Start_Shape_Circle(SERIAL_PORT_UCA0);
         }
         else
         {
@@ -1067,6 +1655,18 @@ static void Serial_Print_Hex_Word(unsigned int val)
     Serial_Print_Hex_Byte((unsigned char)(val & 0xFF));
 }
 
+static void Serial_Print_Tag_Hex8(const char *tag, unsigned char val)
+{
+    Serial_Puts(SERIAL_PORT_UCA1, tag);
+    Serial_Print_Hex_Byte(val);
+}
+
+static void Serial_Print_Tag_Hex16(const char *tag, unsigned int val)
+{
+    Serial_Puts(SERIAL_PORT_UCA1, tag);
+    Serial_Print_Hex_Word(val);
+}
+
 static void Process_UCA1_Command(const char *cmd)
 {
     if (cmd[0] != IOT_CMD_PREFIX)
@@ -1090,89 +1690,6 @@ static void Process_UCA1_Command(const char *cmd)
         Serial_Puts(SERIAL_PORT_UCA1, "9,600\r\n");
         display_changed = TRUE;
     }
-    else if (cmd[1] == 'P' || cmd[1] == 'p')
-    {
-        unsigned char p2_in, p3_in;
-        unsigned int vbat = Get_Battery_Voltage_Atomic();
-        unsigned int vthumb = ADC_Thumb;
-        unsigned int v33_raw = 0, v50_raw = 0;
-
-        // Sample A1 (P1.1), A4 (P1.4), A8 (P5.0 V_BAT), A9 (P5.1 V_5_0), A10 (P5.2 V_DAC), A11 (P5.3 V_3_3)
-        unsigned int a1_raw = 0, a4_raw = 0, vdac_raw = 0;
-        __bic_SR_register(GIE);
-        while (ADCCTL1 & ADCBUSY);
-        ADCCTL0 &= ~ADCENC;
-        ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_1;
-        ADCCTL0 |= ADCENC | ADCSC;
-        while (ADCCTL1 & ADCBUSY);
-        a1_raw = ADCMEM0 >> 2;
-
-        ADCCTL0 &= ~ADCENC;
-        ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_4;
-        ADCCTL0 |= ADCENC | ADCSC;
-        while (ADCCTL1 & ADCBUSY);
-        a4_raw = ADCMEM0 >> 2;
-
-        ADCCTL0 &= ~ADCENC;
-        ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_11;
-        ADCCTL0 |= ADCENC | ADCSC;
-        while (ADCCTL1 & ADCBUSY);
-        v33_raw = ADCMEM0 >> 2;
-
-        ADCCTL0 &= ~ADCENC;
-        ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_9;
-        ADCCTL0 |= ADCENC | ADCSC;
-        while (ADCCTL1 & ADCBUSY);
-        v50_raw = ADCMEM0 >> 2;
-
-        ADCCTL0 &= ~ADCENC;
-        ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_10;
-        ADCCTL0 |= ADCENC | ADCSC;
-        while (ADCCTL1 & ADCBUSY);
-        vdac_raw = ADCMEM0 >> 2;
-
-        ADCCTL0 &= ~ADCENC;
-        ADCMCTL0 = (ADCMCTL0 & ~ADCINCH_15) | ADCINCH_5;
-        ADCCTL0 |= ADCENC;
-        __bis_SR_register(GIE);
-
-        // Enable internal pull-ups on P2.0, P2.2, P3.4 and sample
-        P2DIR &= ~(SLOW_CLK | IR_LED);
-        P2REN |= (SLOW_CLK | IR_LED);
-        P2OUT |= (SLOW_CLK | IR_LED);
-        P3DIR &= ~SMCLK;
-        P3REN |= SMCLK;
-        P3OUT |= SMCLK;
-        __delay_cycles(800);
-        p2_in = P2IN;
-        p3_in = P3IN;
-        Serial_Puts(SERIAL_PORT_UCA1, "PINS P2IN:");
-        Serial_Print_Hex_Byte(p2_in);
-        Serial_Puts(SERIAL_PORT_UCA1, " P3IN:");
-        Serial_Print_Hex_Byte(p3_in);
-        Serial_Puts(SERIAL_PORT_UCA1, " P2OUT:");
-        Serial_Print_Hex_Byte(P2OUT);
-        Serial_Puts(SERIAL_PORT_UCA1, " VBAT:");
-        Serial_Print_Hex_Word(vbat);
-        Serial_Puts(SERIAL_PORT_UCA1, " V33:");
-        Serial_Print_Hex_Word(v33_raw);
-        Serial_Puts(SERIAL_PORT_UCA1, " V50:");
-        Serial_Print_Hex_Word(v50_raw);
-        Serial_Puts(SERIAL_PORT_UCA1, " VDAC:");
-        Serial_Print_Hex_Word(vdac_raw);
-        Serial_Puts(SERIAL_PORT_UCA1, " A1:");
-        Serial_Print_Hex_Word(a1_raw);
-        Serial_Puts(SERIAL_PORT_UCA1, " A4:");
-        Serial_Print_Hex_Word(a4_raw);
-        Serial_Puts(SERIAL_PORT_UCA1, " THM:");
-        Serial_Print_Hex_Word(vthumb);
-        Serial_Puts(SERIAL_PORT_UCA1, "\r\n");
-    }
-    else if (cmd[1] == 'G' || cmd[1] == 'g')
-    {
-        I2C_Bus_Recover();
-        Serial_Puts(SERIAL_PORT_UCA1, "I2C_RECOVER_DONE\r\n");
-    }
     else if (cmd[1] == 'R' || cmd[1] == 'r')
     {
         // Hardware power-cycle the LT1935 booster rail to reset all I2C slave ICs
@@ -1190,41 +1707,6 @@ static void Process_UCA1_Command(const char *cmd)
     else if (cmd[1] == 'C' || cmd[1] == 'c')
     {
         Start_Master_Autonomous_Calibration(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'Q' || cmd[1] == 'q')
-    {
-        Start_Shape_Square(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'O' || cmd[1] == 'o' || cmd[1] == 'H' || cmd[1] == 'h')
-    {
-        Start_Shape_Heart(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'B' || cmd[1] == 'b')
-    {
-        Start_Roomba(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'W' || cmd[1] == 'w')
-    {
-        Start_Crawl_Calibration(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'Y' || cmd[1] == 'y')
-    {
-        Start_Flow_Spin_Test(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'Z' || cmd[1] == 'z')
-    {
-        Start_Flow_Step_Test(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'N' || cmd[1] == 'n')
-    {
-        Step_Back_Next();
-    }
-    else if (cmd[1] == 'S' || cmd[1] == 's')
-    {
-        Stop_Calibration();
-        All_Motors_Off();
-        Set_DAC_Target(DAC_BRAKE_VALUE);
-        Serial_Puts(SERIAL_PORT_UCA1, "[CAL] Emergency Stop.\r\n");
     }
     else if (cmd[1] == 'D' || cmd[1] == 'd')
     {
@@ -1246,40 +1728,26 @@ static void Process_UCA1_Command(const char *cmd)
         }
         I2C_Get_Pin_States(&sda_hi, &scl_hi);
 
-        Serial_Puts(SERIAL_PORT_UCA1, "DIAG SDA:");
-        Serial_Print_Hex_Byte(sda_hi);
-        Serial_Puts(SERIAL_PORT_UCA1, " SCL:");
-        Serial_Print_Hex_Byte(scl_hi);
-        Serial_Puts(SERIAL_PORT_UCA1, "\r\nIMU P:");
-        Serial_Print_Hex_Byte(bno055_present);
-        Serial_Puts(SERIAL_PORT_UCA1, " A:");
-        Serial_Print_Hex_Byte(bno055_active_addr);
-        Serial_Puts(SERIAL_PORT_UCA1, " ID:");
-        Serial_Print_Hex_Byte(bno055_chip_id);
-        Serial_Puts(SERIAL_PORT_UCA1, " M:");
-        Serial_Print_Hex_Byte(bno055_opr_mode);
-        Serial_Puts(SERIAL_PORT_UCA1, " H:");
-        Serial_Print_Hex_Word((unsigned int)bno055_current_heading);
-        Serial_Puts(SERIAL_PORT_UCA1, " Y:");
-        Serial_Print_Hex_Word((unsigned int)bno055_current_yaw_rate);
-        Serial_Puts(SERIAL_PORT_UCA1, "\r\nTOF P:");
-        Serial_Print_Hex_Byte(vl53l0x_present);
-        Serial_Puts(SERIAL_PORT_UCA1, " ID:");
-        Serial_Print_Hex_Byte(vl53l0x_model_id);
-        Serial_Puts(SERIAL_PORT_UCA1, " D:");
-        Serial_Print_Hex_Word(vl53l0x_last_distance_mm);
-        Serial_Puts(SERIAL_PORT_UCA1, " S:");
-        Serial_Print_Hex_Byte(vl53l0x_range_status);
-        Serial_Puts(SERIAL_PORT_UCA1, "\r\nFLW P:");
-        Serial_Print_Hex_Byte(flow_sensor_present);
-        Serial_Puts(SERIAL_PORT_UCA1, " DX:");
-        Serial_Print_Hex_Word((unsigned int)flow_delta_x);
-        Serial_Puts(SERIAL_PORT_UCA1, " DY:");
-        Serial_Print_Hex_Word((unsigned int)flow_delta_y);
-        Serial_Puts(SERIAL_PORT_UCA1, " AX:");
-        Serial_Print_Hex_Word((unsigned int)flow_accum_x);
-        Serial_Puts(SERIAL_PORT_UCA1, " AY:");
-        Serial_Print_Hex_Word((unsigned int)flow_accum_y);
+        Serial_Print_Tag_Hex8("DIAG SDA:", sda_hi);
+        Serial_Print_Tag_Hex8(" SCL:", scl_hi);
+        Serial_Print_Tag_Hex8("\r\nIMU P:", bno055_present);
+        Serial_Print_Tag_Hex8(" A:", bno055_active_addr);
+        Serial_Print_Tag_Hex8(" ID:", bno055_chip_id);
+        Serial_Print_Tag_Hex8(" M:", bno055_opr_mode);
+        Serial_Print_Tag_Hex16(" H:", (unsigned int)bno055_current_heading);
+        Serial_Print_Tag_Hex16(" Y:", (unsigned int)bno055_current_yaw_rate);
+        Serial_Print_Tag_Hex8("\r\nTOF P:", vl53l0x_present);
+        Serial_Print_Tag_Hex8(" ID:", vl53l0x_model_id);
+        Serial_Print_Tag_Hex16(" D:", vl53l0x_last_distance_mm);
+        Serial_Print_Tag_Hex8(" S:", vl53l0x_range_status);
+        Serial_Print_Tag_Hex8("\r\nFLW P:", flow_sensor_present);
+        Serial_Print_Tag_Hex16(" DX:", (unsigned int)flow_delta_x);
+        Serial_Print_Tag_Hex16(" DY:", (unsigned int)flow_delta_y);
+        Serial_Print_Tag_Hex16(" AX:", (unsigned int)flow_accum_x);
+        Serial_Print_Tag_Hex16(" AY:", (unsigned int)flow_accum_y);
+        Serial_Print_Tag_Hex8(" FL:", flow_health_flags);
+        Serial_Print_Tag_Hex8(" SQ:", flow_squal);
+        Serial_Print_Tag_Hex16(" SH:", flow_shutter);
         Serial_Puts(SERIAL_PORT_UCA1, "\r\nLCD: [");
         Serial_Puts(SERIAL_PORT_UCA1, display_line[0]);
         Serial_Puts(SERIAL_PORT_UCA1, "|");
@@ -1290,50 +1758,11 @@ static void Process_UCA1_Command(const char *cmd)
         Serial_Puts(SERIAL_PORT_UCA1, display_line[3]);
         Serial_Puts(SERIAL_PORT_UCA1, "]\r\n");
     }
-    else if (cmd[1] == 'V' || cmd[1] == 'v')
+    else if (cmd[1] == '?')
     {
-        Start_Vmin_Discovery(SERIAL_PORT_UCA1);
-    }
-    else if (cmd[1] == 'T' || cmd[1] == 't')
-    {
-        unsigned int spd = 80;
-        if (cmd[2] >= '0' && cmd[2] <= '9')
-        {
-            spd = (unsigned int)(cmd[2] - '0') * 10;
-            if (cmd[3] >= '0' && cmd[3] <= '9') spd += (unsigned int)(cmd[3] - '0');
-        }
-        Start_Straight_Trim(SERIAL_PORT_UCA1, spd);
-    }
-    else if (cmd[1] == 'K' || cmd[1] == 'k')
-    {
-        if (cmd[2] == 'T' || cmd[2] == 't')
-        {
-            int turn_deg = 0;
-            int sign = 1;
-            int idx = 3;
-            if (cmd[idx] == '-') { sign = -1; idx++; }
-            while (cmd[idx] >= '0' && cmd[idx] <= '9')
-            {
-                turn_deg = (turn_deg * 10) + (cmd[idx] - '0');
-                idx++;
-            }
-            Start_Precision_Turn(SERIAL_PORT_UCA1, turn_deg * sign);
-        }
-        else if (cmd[2] == 'D' || cmd[2] == 'd')
-        {
-            unsigned int dist_cm = 0;
-            int idx = 3;
-            while (cmd[idx] >= '0' && cmd[idx] <= '9')
-            {
-                dist_cm = (dist_cm * 10) + (unsigned int)(cmd[idx] - '0');
-                idx++;
-            }
-            Start_Precision_Distance(SERIAL_PORT_UCA1, (dist_cm > 0) ? dist_cm : 50, 80);
-        }
-    }
-    else if (cmd[1] == 'L' || cmd[1] == 'l')
-    {
-        Start_ToF_Obstacle_Test(SERIAL_PORT_UCA1);
+        char tel[P10_TEL_BUF_SIZE];
+        IoT_Format_Telemetry_Line(tel, sizeof(tel));
+        Serial_Puts(SERIAL_PORT_UCA1, tel);
     }
     else if (strncmp(cmd + 1, IOT_CMD_PIN, IOT_CMD_PIN_LEN) == 0)
     {
@@ -1368,13 +1797,23 @@ void Process_Serial_IO(void)
         }
         else if (byte >= ' ' && byte <= '~')
         {
+            if (byte == ' ' && uca0_line_len == 0)
+            {
+                continue;
+            }
+            if (byte == '>' && uca0_line_len == 0)
+            {
+                if (iot_ntfy_state == NTFY_PROMPT_WAIT) iot_ntfy_got_prompt = TRUE;
+                if (iot_tel_state  == TEL_TX_PROMPT_WAIT) iot_tel_got_prompt = TRUE;
+                continue;
+            }
             if (uca0_line_len < (IOT_LINE_BUF_SIZE - 1))
             {
                 uca0_line_buf[uca0_line_len++] = (char)byte;
                 uca0_line_buf[uca0_line_len] = '\0';
 
-                // Also check immediately if a full 10-char ^1234Xdddd command
-                // or 6-char ^1234S emergency stop arrived without a trailing newline
+                // Check immediately if a full 10-char ^1234Xdddd command
+                // or 6-char ^1234S / ^1234C arrived without a trailing newline
                 if (uca0_line_len >= 6 && strchr(uca0_line_buf, IOT_CMD_PREFIX) != NULL)
                 {
                     const char *caret = strchr(uca0_line_buf, IOT_CMD_PREFIX);
@@ -1382,6 +1821,7 @@ void Process_Serial_IO(void)
                     if ((c_len >= 10 || (c_len >= 6 && (caret[5] == 'S' || caret[5] == 's' || caret[5] == 'C' || caret[5] == 'c'))) &&
                         strncmp(caret + 1, IOT_CMD_PIN, IOT_CMD_PIN_LEN) == 0)
                     {
+                        IoT_Parse_Link_From_Line(uca0_line_buf);
                         IoT_Parse_And_Enqueue_Commands(caret);
                         uca0_line_len = 0;
                     }
@@ -1465,6 +1905,44 @@ void Init_Project_9_State(void)
     iot_home_ap_found   = FALSE;
     iot_scan_complete   = FALSE;
     iot_join_failed     = FALSE;
+    iot_wifi_associated = FALSE;
+    iot_dhcp_polls      = 0;
+    iot_reconnect_jitter_ticks = 0;
+    iot_ip_raw[0]           = '\0';
+    iot_last_notified_ip[0] = '\0';
+    iot_ntfy_pending        = FALSE;
+    iot_ntfy_state          = NTFY_IDLE;
+    iot_ntfy_timer          = 0;
+    iot_ntfy_retries        = 0;
+    iot_ntfy_got_connect    = FALSE;
+    iot_ntfy_got_prompt     = FALSE;
+    iot_ntfy_got_error      = FALSE;
+    iot_ntfy_got_send_ok    = FALSE;
+    iot_active_link_id      = IOT_LINK_NONE;
+    iot_tel_state           = TEL_TX_IDLE;
+    iot_tel_pending         = FALSE;
+    iot_tel_got_prompt      = FALSE;
+    iot_tel_got_error       = FALSE;
+    iot_tel_got_send_ok     = FALSE;
+    iot_tel_timer           = 0;
+    iot_stuck_flag          = FALSE;
+    iot_speed_tier          = SPEED_TIER_MED;
+    iot_arcade_thr          = 0;
+    iot_arcade_steer        = 0;
+    iot_arcade_prev_thr     = 0;
+    iot_arcade_prev_steer   = 0;
+    iot_idle_tel_div        = 0;
+    iot_imu_miss_count      = 0;
+    iot_tof_close_hits      = 0;
+
+    p10_phase               = P10_PHASE_WIFI_BOOT;
+    p10_arrived_pad         = RESET_STATE;
+    p10_course_secs         = RESET_STATE;
+    p10_timer_running       = FALSE;
+    p10_sec_tick_accum      = RESET_STATE;
+    iot_tof_guard_enabled   = TRUE;
+    strcpy(p10_last_cmd_5, "     ");
+    P10_BL_Init();
 
     strcpy(iot_active_cmd_str, "  READY   ");
     display_changed = TRUE;
@@ -1472,30 +1950,34 @@ void Init_Project_9_State(void)
 
 //------------------------------------------------------------------------------
 // Function: Apply_IoT_Motion
-// Description: Applies the active Project 09 wheel motion command on each tick
-//              so the motors.c 25ms H-bridge reversal dead-time state machine
-//              automatically transitions from dead-time to active drive.
-// Inputs: dir - 'F', 'B', 'R', 'L', or 'S'
-// Outputs: None
-// Globals: None
 //------------------------------------------------------------------------------
-static void Apply_IoT_Motion(char dir)
+static void Apply_IoT_Motion(char dir, int heading, int yaw_rate, unsigned char imu_ok)
 {
-    int heading = 0;
-    int yaw_rate = 0;
-
-    if (dir == 'F' || dir == 'B')
+    if (dir == 'G')
     {
-        unsigned char is_fwd = (dir == 'F') ? TRUE : FALSE;
-        // Universal closed-loop 9-DOF straight heading lock on ALL non-suite straight moves
-        if (bno055_present && BNO055_Read_Motion_Telemetry(&heading, &yaw_rate))
+        if (iot_arcade_thr != 0 && iot_arcade_steer == 0 && imu_ok)
         {
-            Cal_Drive_Straight_Locked(SPEED_TIER_MED, iot_lock_heading_deg,
+            Cal_Drive_Arcade_Locked(iot_speed_tier, iot_arcade_thr,
+                                    iot_lock_heading_deg, heading, yaw_rate);
+        }
+        else
+        {
+            Cal_Drive_Arcade(iot_speed_tier, iot_arcade_thr, iot_arcade_steer);
+        }
+        return;
+    }
+
+    if (dir == 'F' || dir == 'D' || dir == 'B')
+    {
+        unsigned char is_fwd = (dir == 'B') ? FALSE : TRUE;
+        if (imu_ok)
+        {
+            Cal_Drive_Straight_Locked(iot_speed_tier, iot_lock_heading_deg,
                                       heading, yaw_rate, is_fwd);
         }
         else
         {
-            Cal_Drive_Straight_OpenLoop(SPEED_TIER_MED, is_fwd);
+            Cal_Drive_Straight_OpenLoop(iot_speed_tier, is_fwd);
         }
         return;
     }
@@ -1506,7 +1988,7 @@ static void Apply_IoT_Motion(char dir)
         unsigned int tr = 0;
         unsigned int pl;
         unsigned int pr;
-        Cal_Get_Tier_Trim(SPEED_TIER_MED, &tl, &tr);
+        Cal_Get_Tier_Trim(iot_speed_tier, &tl, &tr);
         pl = (PWM_FULL > tl) ? (PWM_FULL - tl) : PWM_DRIVE_LEFT;
         pr = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_DRIVE_RIGHT;
         if (dir == 'R')
@@ -1525,14 +2007,11 @@ static void Apply_IoT_Motion(char dir)
 
 //------------------------------------------------------------------------------
 // Function: Start_Next_Queued_Command
-// Description: Dequeues the next motion command from iot_cmd_queue, configures
-//              Vmin-anchored DAC voltage and wheel H-bridges (with unified 9-DOF
-//              self-correcting turn & straight heading lock when available), and
-//              switches the LCD to lcd_BIG_mid() per Project 9 Step 63.
 //------------------------------------------------------------------------------
 static void Start_Next_Queued_Command(void)
 {
     int h = 0;
+    int yr = 0;
     IoT_Motion_Cmd_t *cmd = &iot_cmd_queue[iot_cmd_tail];
     iot_cmd_tail = (unsigned char)((iot_cmd_tail + 1U) & (IOT_CMD_QUEUE_SIZE - 1U));
     iot_cmd_queue_count--;
@@ -1540,19 +2019,46 @@ static void Start_Next_Queued_Command(void)
     iot_active_dir         = cmd->direction;
     iot_active_raw_val     = cmd->raw_value;
     iot_cmd_ticks_left     = cmd->duration_ticks;
+    iot_arcade_thr         = cmd->thr_step;
+    iot_arcade_steer       = cmd->steer_step;
+    iot_arcade_prev_thr    = cmd->thr_step;
+    iot_arcade_prev_steer  = cmd->steer_step;
+    iot_speed_tier         = (Cal_Speed_Tier_t)cmd->speed_tier;
     iot_imu_turn_active    = FALSE;
+    iot_imu_miss_count     = 0;
     iot_turn_elapsed_ticks = 0;
+    iot_imu_poll_div       = 0;
+    iot_flow_poll_div      = 0;
+    iot_tof_poll_div       = 0;
+    iot_tel_stream_div     = 0;
+    iot_linear_run_ticks   = 0;
+    iot_tof_close_hits     = 0;
+    iot_stuck_flag         = FALSE;
+    iot_dist_counts        = 0;
+    iot_dist_target_counts = (iot_active_dir == 'D') ? Cal_Flow_Target_Cm((int)iot_active_raw_val) : 0L;
     strcpy(iot_active_cmd_str, cmd->display_text);
+    P10_Set_Last_Cmd_5(cmd->direction, &cmd->display_text[4]);
 
-    // Ensure BNO055 is probed on-demand if battery is ready
+    // Clear residual flow counts and stall counters before starting leg
+    if (flow_sensor_present)
+    {
+        Flow_Update_Odometry();
+    }
+
     if (!bno055_present && bat_voltage_hundredths >= BAT_MIN_ENABLE_HUNDREDTHS)
     {
         Init_BNO055();
     }
 
-    if (bno055_present && BNO055_Read_Motion_Telemetry(&h, 0))
+    if (bno055_present && BNO055_Read_Motion_Telemetry(&h, &yr))
     {
+        iot_cached_heading = h;
+        iot_cached_yaw = yr;
         iot_lock_heading_deg = h;
+        if (iot_odom_prev_hdg < 0)
+        {
+            iot_odom_prev_hdg = h;
+        }
         Cal_Reset_Straight_PID(h);
         if ((iot_active_dir == 'R' || iot_active_dir == 'L') &&
             iot_active_raw_val > IOT_SECONDS_MAX_THRESHOLD &&
@@ -1561,38 +2067,303 @@ static void Start_Next_Queued_Command(void)
             int delta = (iot_active_dir == 'R') ?
                         (int)iot_active_raw_val : -(int)iot_active_raw_val;
             iot_imu_turn_active = TRUE;
-            Cal_Turn_Start(&iot_turn_sess, h, delta,
-                           (iot_active_raw_val <= 170U) ? TRUE : FALSE, 800U);
+            Cal_Turn_Start_Tier(&iot_turn_sess, h, delta, FALSE, 900U, iot_speed_tier);
 
-            // Safety timeout (4.0s = 800 ticks) in case car is held stationary
-            if (iot_cmd_ticks_left < 800U)
+            if (iot_cmd_ticks_left < 1000U)
             {
-                iot_cmd_ticks_left = 800U;
+                iot_cmd_ticks_left = 1000U;
             }
         }
     }
 
     if (iot_imu_turn_active)
     {
-        Cal_Turn_Step(&iot_turn_sess, h, 0, 0);
+        Cal_Turn_Step(&iot_turn_sess, h, yr, 0);
     }
     else
     {
-        Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_MED));
-        Apply_IoT_Motion(iot_active_dir);
+        Set_DAC_Target(Cal_Get_Speed_DAC(iot_speed_tier));
+        Apply_IoT_Motion(iot_active_dir, h, yr, bno055_present);
     }
 
-    Ensure_LCD_Big_Mid();
+    Ensure_LCD_4Line();
     Display_Trigger_Backlight();
     iot_fsm_state = IOT_STATE_EXECUTING_CMD;
     display_changed = TRUE;
 }
 
 //------------------------------------------------------------------------------
+// Helper: Format unsigned 0..999 integer as ASCII decimal (division-free)
+//------------------------------------------------------------------------------
+static unsigned char Format_Uint_Dec(char *dst, unsigned int val)
+{
+    unsigned char idx = 0;
+    unsigned char d100 = 0;
+    unsigned char d10  = 0;
+    while (val >= 100U) { val -= 100U; d100++; }
+    while (val >= 10U)  { val -= 10U;  d10++; }
+    if (d100 > 0) dst[idx++] = (char)('0' + d100);
+    if (d100 > 0 || d10 > 0) dst[idx++] = (char)('0' + d10);
+    dst[idx++] = (char)('0' + (unsigned char)val);
+    dst[idx] = '\0';
+    return idx;
+}
+
+//------------------------------------------------------------------------------
+// Helper: Build ntfy.sh HTTP POST header & body without sprintf or '/' / '%'
+//------------------------------------------------------------------------------
+static unsigned int Build_Ntfy_Http_Request(void)
+{
+    unsigned int vbat = Get_Battery_Voltage_Atomic();
+    unsigned char b_idx = 0;
+    unsigned char s_i = 0;
+    unsigned char h_len = 0;
+    char num_buf[4];
+    unsigned char n_len;
+
+    while (s_i < IOT_SSID_MAX_LEN && iot_ssid[s_i] != '\0')
+    {
+        if (iot_ssid[s_i] != ' ')
+        {
+            iot_ntfy_body[b_idx++] = iot_ssid[s_i];
+        }
+        else if (b_idx > 0 && s_i + 1 < IOT_SSID_MAX_LEN && iot_ssid[s_i + 1] != ' ')
+        {
+            iot_ntfy_body[b_idx++] = ' ';
+        }
+        s_i++;
+    }
+    if (b_idx == 0)
+    {
+        strcpy(iot_ntfy_body, "wifi");
+        b_idx = 4;
+    }
+    iot_ntfy_body[b_idx++] = ' ';
+    s_i = 0;
+    while (iot_ip_raw[s_i] != '\0' && b_idx < (sizeof(iot_ntfy_body) - 16))
+    {
+        iot_ntfy_body[b_idx++] = iot_ip_raw[s_i++];
+    }
+    strcpy(&iot_ntfy_body[b_idx], ":" IOT_SERVER_PORT " V:");
+    b_idx += (unsigned char)strlen(":" IOT_SERVER_PORT " V:");
+
+    HEXtoBCD((int)vbat);
+    iot_ntfy_body[b_idx++] = hundreds;
+    iot_ntfy_body[b_idx++] = '.';
+    iot_ntfy_body[b_idx++] = tens;
+    iot_ntfy_body[b_idx++] = ones;
+    iot_ntfy_body[b_idx++] = 'V';
+    iot_ntfy_body[b_idx++] = '\n';
+    iot_ntfy_body[b_idx]   = '\0';
+
+    n_len = Format_Uint_Dec(num_buf, (unsigned int)b_idx);
+    strcpy(iot_ntfy_hdr,
+           "POST /" IOT_NTFY_TOPIC " HTTP/1.1\r\n"
+           "Host: " IOT_NTFY_HOST "\r\n"
+           "Connection: close\r\n"
+           "Content-Length: ");
+    h_len = (unsigned char)strlen(iot_ntfy_hdr);
+    for (s_i = 0; s_i < n_len; s_i++)
+    {
+        iot_ntfy_hdr[h_len++] = num_buf[s_i];
+    }
+    strcpy(&iot_ntfy_hdr[h_len], "\r\n\r\n");
+    h_len += 4;
+    return (unsigned int)h_len + (unsigned int)b_idx;
+}
+
+//------------------------------------------------------------------------------
+// Helper: Non-Blocking ntfy.sh Push Stepper inside IOT_STATE_READY
+//------------------------------------------------------------------------------
+static void Run_Ntfy_Push_Step(unsigned int elapsed)
+{
+    if (!IOT_NTFY_ENABLED || !iot_ntfy_pending)
+    {
+        return;
+    }
+
+    iot_ntfy_timer += elapsed;
+
+    switch (iot_ntfy_state)
+    {
+        case NTFY_IDLE:
+            iot_ntfy_got_connect = FALSE;
+            iot_ntfy_got_prompt  = FALSE;
+            iot_ntfy_got_error   = FALSE;
+            iot_ntfy_got_send_ok = FALSE;
+            iot_ntfy_timer       = 0;
+            iot_ntfy_state       = NTFY_CONNECT_WAIT;
+            Serial_Puts(SERIAL_PORT_UCA0,
+                        "AT+CIPSTART=" IOT_NTFY_LINK_ID ",\"TCP\",\"" IOT_NTFY_HOST "\"," IOT_NTFY_PORT "\r\n");
+            break;
+
+        case NTFY_CONNECT_WAIT:
+            if (iot_ntfy_got_connect)
+            {
+                unsigned int total_len = Build_Ntfy_Http_Request();
+                char len_buf[4];
+                Format_Uint_Dec(len_buf, total_len);
+                iot_ntfy_got_prompt = FALSE;
+                iot_ntfy_got_error  = FALSE;
+                iot_ntfy_timer      = 0;
+                iot_ntfy_state      = NTFY_PROMPT_WAIT;
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CIPSEND=" IOT_NTFY_LINK_ID ",");
+                Serial_Puts(SERIAL_PORT_UCA0, len_buf);
+                Serial_Puts(SERIAL_PORT_UCA0, "\r\n");
+            }
+            else if (iot_ntfy_got_error || iot_ntfy_timer >= 600)
+            {
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CIPCLOSE=" IOT_NTFY_LINK_ID "\r\n");
+                iot_ntfy_state = NTFY_IDLE;
+                if (++iot_ntfy_retries > IOT_NTFY_MAX_RETRIES)
+                {
+                    iot_ntfy_pending = FALSE;
+                }
+            }
+            break;
+
+        case NTFY_PROMPT_WAIT:
+            if (iot_ntfy_got_error)
+            {
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CIPCLOSE=" IOT_NTFY_LINK_ID "\r\n");
+                iot_ntfy_state = NTFY_IDLE;
+                if (++iot_ntfy_retries > IOT_NTFY_MAX_RETRIES)
+                {
+                    iot_ntfy_pending = FALSE;
+                }
+            }
+            else if (iot_ntfy_got_prompt || iot_ntfy_timer >= 60)
+            {
+                iot_ntfy_timer = 0;
+                iot_ntfy_state = NTFY_SEND_HDR;
+                Serial_Puts(SERIAL_PORT_UCA0, iot_ntfy_hdr);
+            }
+            break;
+
+        case NTFY_SEND_HDR:
+            if (iot_ntfy_timer >= 3)
+            {
+                iot_ntfy_timer = 0;
+                iot_ntfy_state = NTFY_SEND_BODY;
+                Serial_Puts(SERIAL_PORT_UCA0, iot_ntfy_body);
+            }
+            break;
+
+        case NTFY_SEND_BODY:
+            iot_ntfy_timer = 0;
+            iot_ntfy_state = NTFY_DONE_WAIT;
+            break;
+
+        case NTFY_DONE_WAIT:
+            if (iot_ntfy_got_send_ok || iot_ntfy_timer >= 200)
+            {
+                strcpy(iot_last_notified_ip, iot_ip_raw);
+                iot_ntfy_pending = FALSE;
+                iot_ntfy_state   = NTFY_IDLE;
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CIPCLOSE=" IOT_NTFY_LINK_ID "\r\n");
+            }
+            else if (iot_ntfy_got_error)
+            {
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CIPCLOSE=" IOT_NTFY_LINK_ID "\r\n");
+                iot_ntfy_state = NTFY_IDLE;
+                if (++iot_ntfy_retries > IOT_NTFY_MAX_RETRIES)
+                {
+                    iot_ntfy_pending = FALSE;
+                }
+            }
+            break;
+
+        default:
+            iot_ntfy_state = NTFY_IDLE;
+            break;
+    }
+}
+
+//------------------------------------------------------------------------------
+// Helper: Non-Blocking TCP #TEL Response Stepper (Interlocked with ntfy.sh)
+//------------------------------------------------------------------------------
+static void Run_Tel_Tx_Step(unsigned int elapsed)
+{
+    if (iot_ntfy_state != NTFY_IDLE || iot_active_link_id > 3U || !(P3OUT & IOT_LINK_CPU))
+    {
+        if (iot_tel_state != TEL_TX_IDLE)
+        {
+            iot_tel_state = TEL_TX_IDLE;
+        }
+        return;
+    }
+
+    iot_tel_timer += elapsed;
+
+    switch (iot_tel_state)
+    {
+        case TEL_TX_IDLE:
+            if (iot_tel_pending && iot_fsm_state >= IOT_STATE_READY)
+            {
+                char len_buf[4];
+                char link_ch[2];
+                iot_tel_pending     = FALSE;
+                iot_tel_got_prompt  = FALSE;
+                iot_tel_got_error   = FALSE;
+                iot_tel_got_send_ok = FALSE;
+                iot_tel_timer       = 0;
+                iot_tel_len = IoT_Format_Telemetry_Line(iot_tel_buf, sizeof(iot_tel_buf));
+                if (iot_tel_len == 0)
+                {
+                    return;
+                }
+                if (iot_tel_retries == 0U)
+                {
+                    iot_tel_retries = 1U;
+                }
+                Format_Uint_Dec(len_buf, (unsigned int)iot_tel_len);
+                link_ch[0] = (char)('0' + iot_active_link_id);
+                link_ch[1] = '\0';
+                iot_tel_state = TEL_TX_PROMPT_WAIT;
+                Serial_Puts(SERIAL_PORT_UCA0, "AT+CIPSEND=");
+                Serial_Puts(SERIAL_PORT_UCA0, link_ch);
+                Serial_Puts(SERIAL_PORT_UCA0, ",");
+                Serial_Puts(SERIAL_PORT_UCA0, len_buf);
+                Serial_Puts(SERIAL_PORT_UCA0, "\r\n");
+            }
+            break;
+
+        case TEL_TX_PROMPT_WAIT:
+            if (iot_tel_got_error || iot_tel_timer >= 40U)
+            {
+                if (iot_tel_retries > 0U)
+                {
+                    iot_tel_retries--;
+                    iot_tel_pending = TRUE;
+                }
+                iot_tel_state = TEL_TX_IDLE;
+            }
+            else if (iot_tel_got_prompt)
+            {
+                iot_tel_timer = 0;
+                iot_tel_state = TEL_TX_WAIT_OK;
+                Serial_Puts(SERIAL_PORT_UCA0, iot_tel_buf);
+            }
+            break;
+
+        case TEL_TX_WAIT_OK:
+            if (iot_tel_got_send_ok || iot_tel_got_error || iot_tel_timer >= 60U)
+            {
+                iot_tel_retries = 0U;
+                iot_tel_state = TEL_TX_IDLE;
+            }
+            break;
+
+        default:
+            iot_tel_state = TEL_TX_IDLE;
+            break;
+    }
+}
+
+//------------------------------------------------------------------------------
 // Function: Run_Project_9
-// Description: Non-blocking executive for Project 09 ESP32-WROOM initialization,
-//              AT server setup, and queued Wi-Fi motion command execution.
-//              AT keep-alive and +IPD queue parsing stay active across ALL modes.
+// Description: Non-blocking executive for ESP32 initialization, 100 Hz RC motion
+//              control, 50 Hz Optical Flow odometry + stuck guard, and #TEL TX.
 //------------------------------------------------------------------------------
 void Run_Project_9(void)
 {
@@ -1606,6 +2377,57 @@ void Run_Project_9(void)
     iot_last_ticks = cur_ticks;
     iot_state_ticks += elapsed;
 
+    // 0. Advance 1-Hz Project 10 course clock and keep demo backlight alive
+    if (p10_timer_running)
+    {
+        p10_sec_tick_accum += elapsed;
+        while (p10_sec_tick_accum >= TICKS_PER_SECOND)
+        {
+            p10_sec_tick_accum -= TICKS_PER_SECOND;
+            if (p10_course_secs < P10_MAX_COURSE_SECS)
+            {
+                p10_course_secs++;
+            }
+            display_changed = TRUE;
+        }
+    }
+
+    if ((p10_phase >= P10_PHASE_IOT_ACTIVE || p10_arrived_pad != RESET_STATE || P10_BL_Is_Active()) &&
+        backlight_timer_ticks < P10_BACKLIGHT_LOW_TICKS)
+    {
+        Display_Trigger_Backlight();
+    }
+
+    // 0b. Project 10 autonomous black-line mode owns motors when active
+    if (P10_BL_Is_Active())
+    {
+        if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
+        {
+            iot_active_dir = 'S';
+            iot_imu_turn_active = FALSE;
+            iot_imu_miss_count = 0;
+            iot_turn_elapsed_ticks = 0;
+            iot_cmd_ticks_left = 0;
+            iot_fsm_state = IOT_STATE_READY;
+        }
+        P10_BL_Tick(elapsed);
+        if (!P10_BL_Is_Active() && p10_phase == P10_PHASE_BL_ACTIVE)
+        {
+            p10_phase = P10_PHASE_IOT_ACTIVE;
+        }
+        iot_tel_stream_div += elapsed;
+        if (iot_tel_stream_div >= P10_BL_TEL_PERIOD_TICKS)
+        {
+            iot_tel_stream_div = 0;
+            if (iot_tel_state == TEL_TX_IDLE)
+            {
+                iot_tel_pending = TRUE;
+            }
+        }
+        Run_Tel_Tx_Step(elapsed);
+        return;
+    }
+
     // 1. Check if we are currently executing a queued motion command
     if (iot_fsm_state == IOT_STATE_EXECUTING_CMD)
     {
@@ -1616,20 +2438,116 @@ void Run_Project_9(void)
         {
             iot_active_dir = 'S';
             iot_imu_turn_active = FALSE;
+            iot_imu_miss_count = 0;
             iot_turn_elapsed_ticks = 0;
             iot_cmd_ticks_left = 0;
             iot_fsm_state = IOT_STATE_READY;
         }
         else
         {
-            if (iot_imu_turn_active)
+            unsigned char linear_move = (iot_active_dir == 'F' || iot_active_dir == 'B' ||
+                                         iot_active_dir == 'D' ||
+                                         (iot_active_dir == 'G' && iot_arcade_thr != 0 &&
+                                          iot_arcade_steer >= -1 && iot_arcade_steer <= 1))
+                                        ? TRUE : FALSE;
+            unsigned char pure_spin = (iot_imu_turn_active ||
+                                       iot_active_dir == 'R' || iot_active_dir == 'L' ||
+                                       (iot_active_dir == 'G' && iot_arcade_thr == 0 &&
+                                        iot_arcade_steer != 0))
+                                      ? TRUE : FALSE;
+
+            iot_imu_poll_div   += elapsed;
+            iot_flow_poll_div  += elapsed;
+            iot_tof_poll_div   += elapsed;
+            iot_tel_stream_div += elapsed;
+            if (linear_move) iot_linear_run_ticks += elapsed;
+
+            // 100 Hz (10ms = 2 ticks) BNO055 pacing with transient-miss tolerance
+            if (bno055_present && iot_imu_poll_div >= 2U)
             {
-                int h = 0;
-                int yaw_rate = 0;
-                iot_turn_elapsed_ticks += elapsed;
-                if (bno055_present && BNO055_Read_Motion_Telemetry(&h, &yaw_rate))
+                int h = 0, yr = 0;
+                iot_imu_poll_div = 0;
+                if (BNO055_Read_Motion_Telemetry(&h, &yr))
                 {
-                    cmd_done = Cal_Turn_Step(&iot_turn_sess, h, yaw_rate, elapsed);
+                    iot_cached_heading = h;
+                    iot_cached_yaw = yr;
+                    iot_imu_miss_count = 0;
+                }
+                else if (iot_imu_miss_count < 20U)
+                {
+                    iot_imu_miss_count++;
+                }
+            }
+
+            // 50 Hz (20ms = 4 ticks) Optical Flow odometry + linear stuck guard
+            if (flow_sensor_present && iot_flow_poll_div >= 4U)
+            {
+                iot_flow_poll_div = 0;
+                if (IoT_Update_Flow_Odometry(iot_cached_heading, linear_move, !pure_spin))
+                {
+                    cmd_done = TRUE;
+                    iot_cmd_ticks_left = 0;
+                }
+            }
+
+            // 20 Hz (50ms = 10 ticks) non-blocking ToF obstacle poll & forward collision guard
+            if (vl53l0x_present && iot_tof_poll_div >= 10U)
+            {
+                unsigned char fresh_tof = FALSE;
+                unsigned char driving_fwd = (iot_active_dir == 'F' || iot_active_dir == 'D' ||
+                                             (iot_active_dir == 'G' && iot_arcade_thr > 0))
+                                            ? TRUE : FALSE;
+                iot_tof_poll_div = 0;
+                VL53L0X_Poll_Distance_mm(&fresh_tof);
+                if (iot_tof_guard_enabled && !P10_BL_Is_Active() &&
+                    driving_fwd && vl53l0x_present &&
+                    vl53l0x_range_status == VL53L0X_RANGE_VALID &&
+                    vl53l0x_last_distance_mm > 0U && vl53l0x_last_distance_mm <= P10_TOF_STOP_MM)
+                {
+                    if (fresh_tof && ++iot_tof_close_hits >= 2U)
+                    {
+                        iot_tof_close_hits = 0;
+                        IoT_Clear_Queue();
+                        iot_active_dir = 'S';
+                        iot_imu_turn_active = FALSE;
+                        iot_cmd_ticks_left = 0;
+                        All_Motors_Off();
+                        Set_DAC_Target(DAC_BRAKE_VALUE);
+                        iot_stuck_flag = TRUE;
+                        strcpy(iot_active_cmd_str, " TOF STOP ");
+                        iot_hold_ticks_left = IOT_CMD_DISPLAY_HOLD_TICKS;
+                        iot_state_ticks = 0;
+                        iot_fsm_state = IOT_STATE_READY;
+                        iot_tel_pending = TRUE;
+                        Display_Trigger_Backlight();
+                        display_changed = TRUE;
+                        Run_Tel_Tx_Step(elapsed);
+                        return;
+                    }
+                }
+                else if (fresh_tof || !driving_fwd)
+                {
+                    iot_tof_close_hits = 0;
+                }
+            }
+
+            // ~6.7 Hz (150ms = 30 ticks) live TCP telemetry stream while moving
+            if (iot_tel_stream_div >= 30U)
+            {
+                iot_tel_stream_div = 0;
+                if (iot_tel_state == TEL_TX_IDLE)
+                {
+                    iot_tel_pending = TRUE;
+                }
+            }
+
+            if (!cmd_done && iot_imu_turn_active)
+            {
+                iot_turn_elapsed_ticks += elapsed;
+                if (bno055_present && iot_imu_miss_count < 10U)
+                {
+                    cmd_done = Cal_Turn_Step(&iot_turn_sess, iot_cached_heading,
+                                             iot_cached_yaw, elapsed);
                 }
                 else
                 {
@@ -1641,12 +2559,20 @@ void Run_Project_9(void)
                 }
             }
 
+            if (!cmd_done && iot_active_dir == 'D' && iot_dist_target_counts > 0L)
+            {
+                if (iot_dist_counts >= iot_dist_target_counts)
+                {
+                    cmd_done = TRUE;
+                }
+            }
+
             if (!cmd_done && iot_cmd_ticks_left > elapsed)
             {
                 iot_cmd_ticks_left -= elapsed;
                 if (!iot_imu_turn_active)
                 {
-                    Apply_IoT_Motion(iot_active_dir);
+                    Apply_IoT_Motion(iot_active_dir, iot_cached_heading, iot_cached_yaw, bno055_present);
                 }
             }
             else
@@ -1657,8 +2583,6 @@ void Run_Project_9(void)
 
                 if (iot_cmd_queue_count > 0)
                 {
-                    // Chain directly into next command so motors.c enforces 25ms
-                    // dead-time if wheel polarity reverses between commands
                     Start_Next_Queued_Command();
                 }
                 else
@@ -1667,13 +2591,38 @@ void Run_Project_9(void)
                     All_Motors_Off();
                     Set_DAC_Target(DAC_BRAKE_VALUE);
                     iot_hold_ticks_left = IOT_CMD_DISPLAY_HOLD_TICKS;
+                    iot_state_ticks = 0;
                     iot_fsm_state = IOT_STATE_READY;
+                    iot_idle_tel_div = 50U;
+                    iot_tel_pending = TRUE;
                     Display_Trigger_Backlight();
                     display_changed = TRUE;
                 }
             }
+
+            Run_Tel_Tx_Step(elapsed);
             return;
         }
+    }
+
+    // 2. Keep live TCP telemetry pump active even while stationary / READY
+    Run_Tel_Tx_Step(elapsed);
+    if (iot_fsm_state == IOT_STATE_READY &&
+        iot_active_link_id != IOT_LINK_NONE &&
+        iot_tel_state == TEL_TX_IDLE &&
+        !iot_tel_pending &&
+        iot_cmd_queue_count == 0 &&
+        !Is_Calibration_Active())
+    {
+        iot_idle_tel_div += elapsed;
+        if (iot_idle_tel_div >= 100U)
+        {
+            IoT_Request_Telemetry();
+        }
+    }
+    else
+    {
+        iot_idle_tel_div = 0;
     }
 
     // 2. If a new motion command was queued and no autonomous mode owns motors, start it
@@ -1881,19 +2830,37 @@ void Run_Project_9(void)
         case IOT_STATE_READY:
             if (P3OUT & IOT_LINK_CPU)
             {
-                // Connected with valid IP: periodic keep-alive ping every 20s (4000 ticks)
-                if (iot_state_ticks >= 4000)
+                if (iot_ntfy_pending && iot_tel_state == TEL_TX_IDLE)
                 {
+                    Run_Ntfy_Push_Step(elapsed);
+                }
+                else if (iot_active_link_id == IOT_LINK_NONE &&
+                         iot_state_ticks >= IOT_PING_KEEPALIVE_TICKS &&
+                         iot_ntfy_state == NTFY_IDLE && iot_tel_state == TEL_TX_IDLE)
+                {
+                    // Connected with valid IP: periodic keep-alive ping every 10s
                     iot_state_ticks = 0;
                     Serial_Puts(SERIAL_PORT_UCA0, "AT+PING=\"152.1.1.1\"\r\n");
                 }
             }
             else
             {
-                // Still offline / 0.0.0.0: auto-retry Wi-Fi scan & join every 6s (1200 ticks)
-                if (iot_state_ticks >= 1200)
+                // Associated but still waiting on DHCP (0.0.0.0): poll AT+CIFSR every 2.0s before re-joining
+                if (iot_wifi_associated && iot_dhcp_polls < IOT_DHCP_MAX_POLLS)
                 {
+                    if (iot_state_ticks >= IOT_DHCP_POLL_INTERVAL)
+                    {
+                        iot_state_ticks = 0;
+                        iot_dhcp_polls++;
+                        Serial_Puts(SERIAL_PORT_UCA0, "AT+CIFSR\r\n");
+                    }
+                }
+                else if (iot_state_ticks >= (1200U + iot_reconnect_jitter_ticks))
+                {
+                    // Offline / DHCP exhausted: retry Wi-Fi scan & join with jittered backoff
                     iot_state_ticks = 0;
+                    iot_dhcp_polls = 0;
+                    iot_reconnect_jitter_ticks = (time_ticks_5ms ^ ADC_Thumb) & 0xFFU;
                     iot_fsm_state = IOT_STATE_QUERY_WIFI;
                 }
             }
@@ -1905,35 +2872,11 @@ void Run_Project_9(void)
 }
 
 //------------------------------------------------------------------------------
-// Function: IoT_Stream_Map_Vector
-// Description: Broadcasts real-time 10 Hz trajectory vectors over both TCP
-//              socket port 8181 and USB backchannel UART for 2D path plotting.
-//------------------------------------------------------------------------------
-void IoT_Stream_Map_Vector(unsigned int time_ds, int x_cm, int y_cm, int heading, unsigned char event)
-{
-    Serial_Broadcast("#MAP,T=");
-    Serial_Print_Hex_Word(time_ds);
-    Serial_Broadcast(",X=");
-    if (x_cm < 0) { Serial_Broadcast("-"); Serial_Print_Hex_Word((unsigned int)(-x_cm)); }
-    else { Serial_Broadcast("+"); Serial_Print_Hex_Word((unsigned int)x_cm); }
-    Serial_Broadcast(",Y=");
-    if (y_cm < 0) { Serial_Broadcast("-"); Serial_Print_Hex_Word((unsigned int)(-y_cm)); }
-    else { Serial_Broadcast("+"); Serial_Print_Hex_Word((unsigned int)y_cm); }
-    Serial_Broadcast(",H=");
-    Serial_Print_Hex_Word((unsigned int)heading);
-    Serial_Broadcast(",EV=");
-    Serial_Print_Hex_Byte(event);
-    Serial_Broadcast("\r\n");
-}
-
-//------------------------------------------------------------------------------
 // Function: Project_9_Handle_SW1
-// Description: Pressing SW1 in Project 09 mode triggers an on-demand AT query
-//              of the ESP32 TCP server, SSID (AT+CWJAP?), and IP (AT+CIFSR) per
-//              Project 9 Step 53, and restores the 4-line SSID/IP display.
+// Description: Pressing SW1 in Band 0 advances BOOT -> "Waiting for input"
+//              once associated, or triggers IP refresh / Wi-Fi reconnect.
 // Inputs: None
 // Outputs: None
-// Globals: iot_fsm_state, iot_state_ticks, iot_hold_ticks_left, display_changed
 //------------------------------------------------------------------------------
 void Project_9_Handle_SW1(void)
 {
@@ -1942,6 +2885,12 @@ void Project_9_Handle_SW1(void)
     iot_state_ticks = 0;
     if (P3OUT & IOT_LINK_CPU)
     {
+        if (p10_phase == P10_PHASE_WIFI_BOOT)
+        {
+            p10_phase = P10_PHASE_WAITING_INPUT;
+            display_changed = TRUE;
+            return;
+        }
         strcpy(iot_ip_line1, "REFRESHING");
         strcpy(iot_ip_line2, "  IP...   ");
         iot_fsm_state = IOT_STATE_SEND_CIPMUX;
@@ -1957,52 +2906,149 @@ void Project_9_Handle_SW1(void)
 
 //------------------------------------------------------------------------------
 // Function: Project_9_Handle_SW2
-// Description: Pressing SW2 in Project 09 mode immediately stops all motors,
-//              clears queued commands, and performs a fresh hardware reset of
-//              the ESP32-WROOM module via P3.7 IOT_EN.
+// Description: Pressing SW2 in Band 0 stops motors/BL and resets ESP32 module.
 // Inputs: None
 // Outputs: None
-// Globals: None
 //------------------------------------------------------------------------------
 void Project_9_Handle_SW2(void)
 {
     All_Motors_Off();
+    P10_BL_Abort();
     Ensure_LCD_4Line();
     Init_Project_9_State();
 }
 
 //------------------------------------------------------------------------------
-// Function: Project9_Process_Display
-// Description: Formats the 4x10 DOGS104 LCD for Project 09:
-//              - While executing a motion command (or during post-command hold):
-//                Displays the command (direction + duration) on Line 2 in
-//                lcd_BIG_mid() mode per Project 9 Step 63.
-//              - In normal 4-line status mode (Step 55):
-//                Line 1: Centered Wi-Fi SSID (e.g. "   ncsu   ")
-//                Line 2: "IP Address"
-//                Line 3: Centered first two octets of IPv4 address
-//                Line 4: Centered last two octets of IPv4 address
+// Function: P10_Notify_IR_Calibrated
+// Description: Transitions Band 0 from Wi-Fi boot screen to "Waiting for input"
+//              after IR calibration finishes on Band 2.
 // Inputs: None
 // Outputs: None
-// Globals: display_line, iot_fsm_state, iot_hold_ticks_left, iot_ssid,
-//          iot_ip_line1, iot_ip_line2, iot_active_cmd_str
+//------------------------------------------------------------------------------
+void P10_Notify_IR_Calibrated(void)
+{
+    if (p10_phase == P10_PHASE_WIFI_BOOT)
+    {
+        p10_phase = P10_PHASE_WAITING_INPUT;
+    }
+    Display_Trigger_Backlight();
+    display_changed = TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: P10_Notify_BL_Complete
+// Description: Freezes course seconds counter and displays Project 10 finish
+//              banner ("BL Stop" / "That was" / "easy!! ;-)" / "Time: xxxs").
+// Inputs: None
+// Outputs: None
+//------------------------------------------------------------------------------
+void P10_Notify_BL_Complete(void)
+{
+    p10_timer_running = FALSE;
+    p10_phase         = P10_PHASE_BL_COMPLETE;
+    IoT_Request_Telemetry();
+    Display_Trigger_Backlight();
+    display_changed   = TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Format_P10_Cmd_Secs_Line
+// Description: Formats 5-char last command + 3-digit seconds ("F0002 042s")
+//              into a 10-character LCD buffer without division or passcode.
+// Inputs: dst  - 11-byte destination buffer
+//         cmd5 - 5-character summary string
+//         secs - Course time in seconds (0..999)
+// Outputs: None
+//------------------------------------------------------------------------------
+static void Format_P10_Cmd_Secs_Line(char *dst, const char *cmd5, unsigned int secs)
+{
+    unsigned char i;
+    HEXtoBCD((int)secs);
+    for (i = 0; i < P10_CMD_SUMMARY_LEN; i++)
+    {
+        dst[i] = cmd5[i];
+    }
+    dst[COL_5] = BLANK_SPACE;
+    dst[COL_6] = hundreds;
+    dst[COL_7] = tens;
+    dst[COL_8] = ones;
+    dst[COL_9] = 's';
+    dst[LAST_CHAR_INDEX] = NULL_CHAR;
+}
+
+//------------------------------------------------------------------------------
+// Function: Format_P10_Time_Final_Line
+// Description: Formats final completion clock ("Time: 142s") into 10 chars.
+// Inputs: dst - 11-byte destination buffer, secs - Course time in seconds
+// Outputs: None
+//------------------------------------------------------------------------------
+static void Format_P10_Time_Final_Line(char *dst, unsigned int secs)
+{
+    HEXtoBCD((int)secs);
+    strcpy(dst, "Time: ");
+    dst[COL_6] = hundreds;
+    dst[COL_7] = tens;
+    dst[COL_8] = ones;
+    dst[COL_9] = 's';
+    dst[LAST_CHAR_INDEX] = NULL_CHAR;
+}
+
+//------------------------------------------------------------------------------
+// Function: Project9_Process_Display
+// Description: Renders the required 4-line DOGS104 Project 10 screens across
+//              Wi-Fi boot, Waiting for input, Remote IoT, Autonomous BL, and
+//              BL Stop completion without ever exposing the command PIN.
+// Inputs: None
+// Outputs: None
 //------------------------------------------------------------------------------
 void Project9_Process_Display(void)
 {
-    if (iot_fsm_state == IOT_STATE_EXECUTING_CMD || iot_hold_ticks_left > 0)
+    Ensure_LCD_4Line();
+
+    switch (p10_phase)
     {
-        Ensure_LCD_Big_Mid();
-        strcpy(display_line[LINE_1], " IOT CMD  ");
-        strcpy(display_line[LINE_2], iot_active_cmd_str);
-        strcpy(display_line[LINE_3], "  PORT8181");
-        strcpy(display_line[LINE_4], "          ");
-    }
-    else
-    {
-        Ensure_LCD_4Line();
-        strcpy(display_line[LINE_1], iot_ssid);
-        strcpy(display_line[LINE_2], "IP Address");
-        strcpy(display_line[LINE_3], iot_ip_line1);
-        strcpy(display_line[LINE_4], iot_ip_line2);
+        case P10_PHASE_WAITING_INPUT:
+            strcpy(display_line[LINE_1], " Waiting  ");
+            strcpy(display_line[LINE_2], "for input ");
+            strcpy(display_line[LINE_3], iot_ip_line1);
+            strcpy(display_line[LINE_4], iot_ip_line2);
+            break;
+
+        case P10_PHASE_IOT_ACTIVE:
+            if (p10_arrived_pad >= 1U && p10_arrived_pad <= P10_MAX_PAD_NUM)
+            {
+                strcpy(display_line[LINE_1], P10_PAD_TEMPLATE);
+                display_line[LINE_1][COL_9] = (char)('0' + p10_arrived_pad);
+            }
+            else
+            {
+                strcpy(display_line[LINE_1], "          ");
+            }
+            strcpy(display_line[LINE_2], iot_ip_line1);
+            strcpy(display_line[LINE_3], iot_ip_line2);
+            Format_P10_Cmd_Secs_Line(display_line[LINE_4], p10_last_cmd_5, p10_course_secs);
+            break;
+
+        case P10_PHASE_BL_ACTIVE:
+            strcpy(display_line[LINE_1], P10_BL_Get_Stage_Label());
+            strcpy(display_line[LINE_2], iot_ip_line1);
+            strcpy(display_line[LINE_3], iot_ip_line2);
+            Format_P10_Cmd_Secs_Line(display_line[LINE_4], p10_last_cmd_5, p10_course_secs);
+            break;
+
+        case P10_PHASE_BL_COMPLETE:
+            strcpy(display_line[LINE_1], " BL Stop  ");
+            strcpy(display_line[LINE_2], " That was ");
+            strcpy(display_line[LINE_3], "easy!! ;-)");
+            Format_P10_Time_Final_Line(display_line[LINE_4], p10_course_secs);
+            break;
+
+        case P10_PHASE_WIFI_BOOT:
+        default:
+            strcpy(display_line[LINE_1], iot_ssid);
+            strcpy(display_line[LINE_2], "IP Address");
+            strcpy(display_line[LINE_3], iot_ip_line1);
+            strcpy(display_line[LINE_4], iot_ip_line2);
+            break;
     }
 }

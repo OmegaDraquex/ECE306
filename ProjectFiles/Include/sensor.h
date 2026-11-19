@@ -51,6 +51,19 @@ extern unsigned int thresh_gray_right;
 extern volatile unsigned int ADC_Bat;
 extern volatile unsigned int bat_voltage_hundredths;
 extern volatile unsigned int ir_cal_delay_ticks;
+extern unsigned char ir_calibrated_flag;
+
+#define IR_CAL_MAGIC_VALID          (0x5A3CU)
+#define IR_CAL_DELAY_TICKS          (300U)  // 1.5s hand-clearance capture delay
+
+typedef struct {
+    unsigned int ambient_left;
+    unsigned int ambient_right;
+    unsigned int white_left;
+    unsigned int white_right;
+    unsigned int black_left;
+    unsigned int black_right;
+} IR_Calibration_FRAM_t;
 
 //------------------------------------------------------------------------------
 // Sensor, Calibration & ADC Function Prototypes
@@ -63,6 +76,8 @@ void Emitter_Off(void);
 void Emitter_Toggle(void);
 
 void Init_Calibration(void);
+void Save_IR_Calibration_To_FRAM(void);
+void Load_IR_Calibration_From_FRAM(void);
 void Advance_Calibration_Step(void);
 void Request_IR_Calibration_Step_Delayed(void);
 void Cancel_IR_Calibration_Delay(void);

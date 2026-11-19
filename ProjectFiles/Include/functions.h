@@ -20,6 +20,7 @@
 #include "Include/test_modes.h"
 #include "Include/serial.h"
 #include "Include/menus.h"
+#include "Include/project10.h"
 
 //------------------------------------------------------------------------------
 // Main Entry Point & System Initialization
@@ -156,7 +157,6 @@ void out_control_words(void);
 void Init_Motors_PWM(void);
 void All_Motors_Off(void);
 void Check_Motor_Safety(void);
-void Update_Project7_Time_Math(void);
 
 void Set_Right_Motor_Forward(unsigned int speed);
 void Set_Left_Motor_Forward(unsigned int speed);
@@ -170,10 +170,6 @@ void Spin_Counterclockwise(unsigned int left_speed, unsigned int right_speed);
 void Pivot_Right(unsigned int outside_speed);
 void Pivot_Left(unsigned int outside_speed);
 
-// Project 7 Autonomous Black Line Circle Navigation (2 Laps + Center Exit)
-void Start_Project_7(void);
-void Stop_Project_7(void);
-void Run_Project_7(void);
 void Format_Battery_Line(char *line_buf, unsigned int hundredths_val);
 
 #endif /* FUNCTIONS_H_ */

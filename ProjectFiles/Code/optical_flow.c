@@ -32,8 +32,6 @@ unsigned char flow_health_flags   = 0;
 unsigned int  flow_shutter        = 0;
 Flow_Health_t flow_health_state   = FLOW_HEALTH_DISCONN;
 
-static unsigned int  flow_stopped_ticks = 0;
-static unsigned char flow_was_moving    = FALSE;
 static unsigned char flow_stall_polls   = 0;
 
 extern volatile unsigned int DAC_data;
@@ -78,8 +76,6 @@ unsigned char Init_Flow_Sensor(void)
     flow_delta_y        = 0;
     flow_stall_polls    = 0;
     flow_drift_error    = FALSE;
-    flow_stopped_ticks  = 0;
-    flow_was_moving     = FALSE;
 
     if (!I2C_Start())
     {
@@ -203,8 +199,6 @@ unsigned char Flow_Update_Odometry(void)
 
     if (motors_active)
     {
-        flow_was_moving    = TRUE;
-        flow_stopped_ticks = 0;
         flow_drift_error   = FALSE;
 
         flow_accum_x += (long)dx;
@@ -233,18 +227,6 @@ unsigned char Flow_Update_Odometry(void)
         else
         {
             flow_drift_error = FALSE;
-        }
-
-        if (flow_was_moving)
-        {
-            flow_stopped_ticks += DIAG_TOF_POLL_TICKS;
-            if (flow_stopped_ticks >= 600 && !Is_Calibration_Active())
-            {
-                flow_accum_x       = 0;
-                flow_accum_y       = 0;
-                flow_was_moving    = FALSE;
-                flow_stopped_ticks = 0;
-            }
         }
     }
 
@@ -347,7 +329,7 @@ int Flow_Accum_To_Cm(long counts)
     long rem = (counts < 0) ? -counts : counts;
     int cm = 0;
 
-    if (cpc < 100U)
+    if (cpc < 10U)
     {
         cpc = DEFAULT_FLOW_COUNTS_PER_CM;
     }

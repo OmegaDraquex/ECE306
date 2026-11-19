@@ -86,23 +86,8 @@ void switch_control(void)
                 Project_9_Handle_SW1();
                 break;
 
-            case TEST_MODE_TOF_DIAG:
-                Start_Test_Mode_7_TOF();
-                break;
-
-            case TEST_MODE_IMU_DIAG:
-                Start_Test_Mode_0_Diag();
-                break;
-
-            case TEST_MODE_FLOW_DIAG:
-                if (Is_Calibration_Active())
-                {
-                    Stop_Calibration();
-                }
-                else
-                {
-                    Start_Flow_15cm_Shuttle(SERIAL_PORT_UCA1);
-                }
+            case TEST_MODE_SENSORS:
+                // Read-only live diagnostic screen (SW2 zeros Flow XY origin)
                 break;
 
             case TEST_MODE_IR_CAL:
@@ -110,43 +95,6 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_MOTOR_SUITE:
-                if (Is_Calibration_Active())
-                {
-                    Stop_Calibration();
-                }
-                else
-                {
-                    Start_Motor_Suite(SERIAL_PORT_UCA1);
-                }
-                break;
-
-            case TEST_MODE_TURN_CAL:
-                if (Is_Calibration_Active())
-                {
-                    Stop_Calibration();
-                }
-                else
-                {
-                    Start_Adaptive_Turn_Cal(SERIAL_PORT_UCA1);
-                }
-                break;
-
-            case TEST_MODE_SLALOM:
-                if (Is_Calibration_Active())
-                {
-                    Stop_Calibration();
-                }
-                else
-                {
-                    Start_Slalom_Navigator(SERIAL_PORT_UCA1);
-                }
-                break;
-
-            case TEST_MODE_SYS_STATUS:
-                display_changed = TRUE;
-                break;
-
-            case TEST_MODE_ROOMBA_MAP:
             default:
                 if (Is_Calibration_Active())
                 {
@@ -154,7 +102,7 @@ void switch_control(void)
                 }
                 else
                 {
-                    Start_Roomba_15s_Map(SERIAL_PORT_UCA1);
+                    Start_Motor_Suite(SERIAL_PORT_UCA1);
                 }
                 break;
         }
@@ -172,15 +120,7 @@ void switch_control(void)
                 Project_9_Handle_SW2();
                 break;
 
-            case TEST_MODE_TOF_DIAG:
-                Start_Test_Mode_7_TOF();
-                break;
-
-            case TEST_MODE_IMU_DIAG:
-                Start_Test_Mode_0_Diag();
-                break;
-
-            case TEST_MODE_FLOW_DIAG:
+            case TEST_MODE_SENSORS:
                 Stop_Calibration();
                 Flow_Reset_Origin();
                 break;
@@ -191,10 +131,6 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_MOTOR_SUITE:
-            case TEST_MODE_TURN_CAL:
-            case TEST_MODE_SLALOM:
-            case TEST_MODE_SYS_STATUS:
-            case TEST_MODE_ROOMBA_MAP:
             default:
                 Stop_Calibration();
                 All_Motors_Off();

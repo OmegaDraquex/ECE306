@@ -32,6 +32,7 @@ volatile char one_time = RESET_STATE;
 
 volatile unsigned int p7_time_tenths = STARTCOUNT;
 volatile unsigned char p7_clock_running = FALSE;
+volatile unsigned char dac_overflow_count = STARTCOUNT;
 
 extern volatile unsigned char update_display;
 extern volatile unsigned char display_changed;
@@ -62,6 +63,20 @@ __interrupt void Timer0_B0_ISR(void)
             TB3CCR1 = LCD_BACKLITE_OFF;
             P6OUT &= ~LCD_BACKLITE;
         }
+    }
+
+    // 5ms smooth DAC boost slew toward higher motor voltage (lower DAC count)
+    if ((P2OUT & DAC_ENB) && (DAC_data > DAC_target))
+    {
+        if (DAC_data > (DAC_target + 80U))
+        {
+            DAC_data -= 80U;
+        }
+        else
+        {
+            DAC_data = DAC_target;
+        }
+        SAC3DAT = DAC_data;
     }
 
     // Trigger a 4-channel ADC sweep (Thumb -> Left -> Right -> Bat) every 10 ms
@@ -113,8 +128,6 @@ __interrupt void Timer0_B0_ISR(void)
 #pragma vector = TIMER0_B1_VECTOR
 __interrupt void Timer0_B1_ISR(void)
 {
-    static unsigned char dac_overflow_count = STARTCOUNT;
-
     switch (__even_in_range(TB0IV, TB0IV_TBIFG_MAX))
     {
         case TB0IV_NONE:

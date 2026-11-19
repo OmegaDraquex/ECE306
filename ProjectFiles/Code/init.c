@@ -4,7 +4,7 @@
 //              initialization routines for safe microcontroller startup.
 //
 // Author: Anthony Bianchi
-// Date: October 2026
+// Date: November 2026
 // Built with: Code Composer Studio v12+
 //==============================================================================
 
@@ -14,6 +14,7 @@
 #include "Include/ports.h"
 #include "Include/sensor.h"
 #include "Include/test_modes.h"
+#include "Include/project10.h"
 
 extern volatile char event;
 extern volatile char state;
@@ -23,8 +24,6 @@ extern volatile unsigned char display_changed;
 extern volatile unsigned char update_display;
 extern volatile unsigned int update_display_count;
 
-extern volatile unsigned char p7_state;
-extern volatile unsigned int p7_timer;
 extern volatile unsigned int p7_time_tenths;
 extern volatile unsigned char p7_clock_running;
 
@@ -44,6 +43,8 @@ extern volatile char one_time;
 // Description: Resets all global state machine variables, interrupt flags,
 //              debounce counters, 0.2s display timer, and calibration presets
 //              prior to entering the main operating loop.
+// Inputs: None
+// Outputs: None
 //------------------------------------------------------------------------------
 void Init_Conditions(void)
 {
@@ -57,9 +58,8 @@ void Init_Conditions(void)
     update_display = FALSE;
     update_display_count = STARTCOUNT;
 
-    // Reset Project 7 state machine
-    p7_state = P7_IDLE;
-    p7_timer = STARTCOUNT;
+    // Reset Project 10 autonomous black-line state machine and display clock
+    P10_BL_Init();
     p7_time_tenths = STARTCOUNT;
     p7_clock_running = FALSE;
 

@@ -51,6 +51,15 @@ void test_bno055_burst_and_self_healing_opr_mode(void)
     ASSERT_EQ(heading, 135);
     ASSERT_EQ(yaw_rate, 20);
 
+    // Simulate brownout reset to CONFIG_MODE (0x00) -> self-heals back to IMU (0x08)
+    Mock_I2C_Set_BNO055_Opr_Mode(BNO055_OPR_MODE_CONFIG);
+    ok = BNO055_Read_Motion_Telemetry(&heading, &yaw_rate);
+    ASSERT_TRUE(ok);
+    ASSERT_EQ(bno055_opr_mode, BNO055_OPR_MODE_IMU);
+    ASSERT_EQ(Mock_I2C_Get_BNO055_Opr_Mode(), BNO055_OPR_MODE_IMU);
+    ASSERT_EQ(heading, 135);
+    ASSERT_EQ(yaw_rate, 20);
+
     TEST_PASS();
 }
 

@@ -22,6 +22,7 @@
 // Global DAC data register shadow and active target
 volatile unsigned int DAC_data   = DAC_INIT_VALUE;
 volatile unsigned int DAC_target = DAC_CRUISE_VALUE;
+extern volatile unsigned char dac_overflow_count;
 
 //------------------------------------------------------------------------------
 // Function: Init_DAC
@@ -85,15 +86,36 @@ void Init_DAC(void)
 //------------------------------------------------------------------------------
 void Set_DAC_Target(unsigned int target_dac)
 {
+    if (target_dac < DAC_TARGET_6V)  target_dac = DAC_TARGET_6V;
+    if (target_dac > DAC_INIT_VALUE) target_dac = DAC_INIT_VALUE;
     DAC_target = target_dac;
 
-    // Immediately update DAC_data and SAC3DAT so motor voltage response is instant
+#ifdef HOST_TEST
     DAC_data = target_dac;
     SAC3DAT  = DAC_data;
-
-    // Ensure DAC_ENB is high if battery voltage is present (>= 5.00V)
     if (bat_voltage_hundredths >= BAT_MIN_ENABLE_HUNDREDTHS)
     {
         P2OUT |= DAC_ENB;
     }
+#else
+    if (target_dac >= DAC_data || (DAC_data - target_dac) <= 450U)
+    {
+        // Fast->Slow reduction or small step: apply immediately
+        DAC_data = target_dac;
+        SAC3DAT  = DAC_data;
+    }
+    else if (DAC_data > 2325U)
+    {
+        // Single pre-step below 2650 from brake/idle; Timer0_B0_ISR slews the rest every 5ms
+        DAC_data = 2325U;
+        SAC3DAT  = DAC_data;
+    }
+
+    // Only assert DAC_ENB after Timer B0 power-up overflow gating and live >=5.00V battery
+    if (bat_voltage_hundredths >= BAT_MIN_ENABLE_HUNDREDTHS &&
+        dac_overflow_count >= DAC_ENABLE_OVERFLOWS)
+    {
+        P2OUT |= DAC_ENB;
+    }
+#endif
 }

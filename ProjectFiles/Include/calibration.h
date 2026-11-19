@@ -71,7 +71,7 @@
 #endif
 
 #ifndef DEFAULT_FLOW_COUNTS_PER_CM
-#define DEFAULT_FLOW_COUNTS_PER_CM   (800)   // Empirically discovered ~800 counts/cm on carpet
+#define DEFAULT_FLOW_COUNTS_PER_CM   (42)    // Empirically calibrated ~42 counts/cm on car frame (+Y forward)
 #endif
 
 #ifndef DEFAULT_TOF_OFFSET_MM
@@ -101,7 +101,7 @@
 #define TURN_DEADBAND_DEG            (2)     // Stop/snub trigger threshold (+/- 2 deg)
 #define TURN_SETTLE_TOL_DEG          (2)     // Post-settle overshoot tolerance (+/- 2 deg)
 #define TURN_SETTLE_TICKS            (20)    // 100ms stationary settle before error check
-#define TURN_MAX_CORR_ATTEMPTS       (2)     // Max overshoot micro-correction passes
+#define TURN_MAX_CORR_ATTEMPTS       (4)     // Max overshoot micro-correction passes
 #define CAL_PRE_START_TICKS          (300)   // 1.5s hands-off delay after button press
 
 // Unified Speed Tier System (all DAC voltages derived dynamically from Vmin)
@@ -127,6 +127,8 @@ typedef struct {
     int              rotated_deg;
     int              last_heading;
     unsigned char    direct_lock;
+    signed char      cmd_dir;          // +1 CW, -1 CCW (prevents 180R<->180L flip)
+    Cal_Speed_Tier_t max_tier;
     unsigned int     phase_ticks;
     unsigned char    snub_ticks_target;
     unsigned char    snub_cw;
@@ -137,89 +139,10 @@ typedef struct {
     int              final_err_deg;
 } Cal_Turn_Session_t;
 
-// Calibration State Machine Identifiers
+// Trimmed Calibration State Machine Identifiers
 typedef enum {
     CAL_STATE_IDLE = 0,
     CAL_STATE_PRE_START_DELAY,
-    CAL_STATE_VMIN_INIT,
-    CAL_STATE_VMIN_RAMP_LEFT,
-    CAL_STATE_VMIN_HOLD_LEFT,
-    CAL_STATE_VMIN_PAUSE,
-    CAL_STATE_VMIN_RAMP_RIGHT,
-    CAL_STATE_VMIN_HOLD_RIGHT,
-    CAL_STATE_VMIN_DONE,
-    CAL_STATE_SCAN360_INIT,
-    CAL_STATE_SCAN360_RUN,
-    CAL_STATE_SCAN360_ALIGN,
-    CAL_STATE_TRIM_INIT,
-    CAL_STATE_TRIM_DRIVE_FWD,
-    CAL_STATE_TRIM_PAUSE_REV,
-    CAL_STATE_TRIM_DRIVE_REV,
-    CAL_STATE_TRIM_EVALUATE,
-    CAL_STATE_TRIM_SETTLE,
-    CAL_STATE_TRIM_DONE,
-    CAL_STATE_TURN_INIT,
-    CAL_STATE_TURN_RUNNING,
-    CAL_STATE_TURN_DONE,
-    CAL_STATE_DIST_INIT,
-    CAL_STATE_DIST_RUNNING,
-    CAL_STATE_DIST_DONE,
-    CAL_STATE_TOF_TEST_INIT,
-    CAL_STATE_TOF_TEST_APPROACH,
-    CAL_STATE_TOF_TEST_DONE,
-    CAL_STATE_SHAPE_SQUARE_LEG_INIT,
-    CAL_STATE_SHAPE_SQUARE_LEG_RUN,
-    CAL_STATE_SHAPE_SQUARE_LEG_HALT,
-    CAL_STATE_SHAPE_SQUARE_TURN_INIT,
-    CAL_STATE_SHAPE_SQUARE_TURN_RUN,
-    CAL_STATE_SHAPE_HEART_LEG1_INIT,
-    CAL_STATE_SHAPE_HEART_LEG1_RUN,
-    CAL_STATE_SHAPE_HEART_ARC1_INIT,
-    CAL_STATE_SHAPE_HEART_ARC1_RUN,
-    CAL_STATE_SHAPE_HEART_CLEFT_INIT,
-    CAL_STATE_SHAPE_HEART_CLEFT_RUN,
-    CAL_STATE_SHAPE_HEART_ARC2_INIT,
-    CAL_STATE_SHAPE_HEART_ARC2_RUN,
-    CAL_STATE_SHAPE_HEART_LEG2_INIT,
-    CAL_STATE_SHAPE_HEART_LEG2_RUN,
-    CAL_STATE_SHAPE_CIRCLE_INIT,
-    CAL_STATE_SHAPE_CIRCLE_RUN,
-    CAL_STATE_SHAPE_DONE,
-    CAL_STATE_ROOMBA_INIT,
-    CAL_STATE_ROOMBA_DRIVE,
-    CAL_STATE_ROOMBA_WALL_PAUSE,
-    CAL_STATE_ROOMBA_REVERSE,
-    CAL_STATE_ROOMBA_TURN_INIT,
-    CAL_STATE_ROOMBA_TURN_RUN,
-    CAL_STATE_CRAWL_INIT,
-    CAL_STATE_CRAWL_VMIN_LEFT,
-    CAL_STATE_CRAWL_VMIN_HOLD_L,
-    CAL_STATE_CRAWL_VMIN_PAUSE,
-    CAL_STATE_CRAWL_VMIN_RIGHT,
-    CAL_STATE_CRAWL_VMIN_HOLD_R,
-    CAL_STATE_CRAWL_DRIVE_FWD,
-    CAL_STATE_CRAWL_PAUSE_REV,
-    CAL_STATE_CRAWL_DRIVE_REV,
-    CAL_STATE_CRAWL_EVALUATE,
-    CAL_STATE_CRAWL_DONE,
-    CAL_STATE_SPIN360_RUN_INIT,
-    CAL_STATE_SPIN360_RUN,
-    CAL_STATE_SPIN360_PAUSE,
-    CAL_STATE_SPIN360_DONE,
-    CAL_STATE_WALL_SCAN_INIT,
-    CAL_STATE_WALL_SCAN_RUN,
-    CAL_STATE_WALL_ALIGN,
-    CAL_STATE_WALL_APPROACH,
-    CAL_STATE_WALL_CONTACT_PAUSE,
-    CAL_STATE_STEP_BACK_DRIVE,
-    CAL_STATE_STEP_BACK_PAUSE,
-    CAL_STATE_STEP_BACK_DONE,
-    CAL_STATE_SHUTTLE_FWD_INIT,
-    CAL_STATE_SHUTTLE_FWD_RUN,
-    CAL_STATE_SHUTTLE_PAUSE,
-    CAL_STATE_SHUTTLE_REV_INIT,
-    CAL_STATE_SHUTTLE_REV_RUN,
-    CAL_STATE_SHUTTLE_DONE,
     CAL_STATE_SUITE_INIT,
     CAL_STATE_SUITE_VMIN_L_RUN,
     CAL_STATE_SUITE_VMIN_L_HOLD,
@@ -227,7 +150,6 @@ typedef enum {
     CAL_STATE_SUITE_VMIN_R_RUN,
     CAL_STATE_SUITE_VMIN_R_HOLD,
     CAL_STATE_SUITE_SCAN_INIT,
-    CAL_STATE_SUITE_SCAN_RUN,
     CAL_STATE_SUITE_SCAN_ALIGN,
     CAL_STATE_SUITE_FAST_7CM_INIT,
     CAL_STATE_SUITE_FAST_7CM_FWD,
@@ -245,27 +167,7 @@ typedef enum {
     CAL_STATE_SUITE_SLOW_18CM_FWD,
     CAL_STATE_SUITE_SLOW_18CM_PAUSE,
     CAL_STATE_SUITE_SLOW_18CM_REV,
-    CAL_STATE_SUITE_EVAL,
-    CAL_STATE_SUITE_DONE,
-    CAL_STATE_ADAPT_TURN_INIT,
-    CAL_STATE_ADAPT_TURN_RUN,
-    CAL_STATE_ADAPT_TURN_PAUSE,
-    CAL_STATE_ADAPT_TURN_DONE,
-    CAL_STATE_SLALOM_INIT,
-    CAL_STATE_SLALOM_DRIVE,
-    CAL_STATE_SLALOM_AVOID_TURN,
-    CAL_STATE_SLALOM_AVOID_FWD,
-    CAL_STATE_SLALOM_AVOID_RETURN,
-    CAL_STATE_SLALOM_LINE_REV,
-    CAL_STATE_SLALOM_LINE_TURN,
-    CAL_STATE_ROOMBA_MAP_INIT,
-    CAL_STATE_ROOMBA_MAP_DRIVE,
-    CAL_STATE_ROOMBA_MAP_WALL_PAUSE,
-    CAL_STATE_ROOMBA_MAP_REVERSE,
-    CAL_STATE_ROOMBA_MAP_TURN_INIT,
-    CAL_STATE_ROOMBA_MAP_TURN_RUN,
-    CAL_STATE_ROOMBA_MAP_DONE,
-    CAL_STATE_MASTER_AUTO
+    CAL_STATE_SUITE_DONE
 } Cal_State_t;
 
 // Vehicle Active Calibration Structure
@@ -297,21 +199,8 @@ extern volatile Cal_State_t cal_state;
 // on the MSP430 16-bit core.
 //------------------------------------------------------------------------------
 typedef struct {
-    int          scan_best_heading;   // Best open-corridor heading (degrees)
-    unsigned int scan_max_dist_mm;    // Maximum clear-path ToF distance found so far
     int          turn_target_heading; // Active closed-loop turn target heading
     int          trim_heading_error;  // Straight-line drift error after last trim run
-    unsigned int shape_leg;           // Current leg (0..3) of Square
-    unsigned int circle_accum_deg;    // Integrated rotation degrees (0..360) of Arc
-    unsigned int roomba_bump_count;   // Total wall bumps in Roomba mode
-    unsigned int roomba_current_dac;  // Live randomized DAC motor speed in Roomba mode
-    unsigned int crawl_duration_sec;  // Current crawl pass duration (2, 3, 4...)
-    int          crawl_heading_drift; // Measured heading drift in crawl pass
-    unsigned int spin_run_index;      // 360 spin run index (1..3)
-    long         spin_flow_mag;       // Optical flow magnitude for current/last spin
-    unsigned int step_index;          // Current step index (1..4)
-    unsigned int step_tof_mm;         // Held ToF reading at step pause
-    long         step_flow_y;         // Held Flow Y count at step pause
     unsigned int pre_start_ticks_left;// Countdown ticks remaining in pre-start delay
     Cal_State_t  pre_start_next_state;// Target state once pre-start delay completes
 } Cal_Display_Snapshot_t;
@@ -323,12 +212,17 @@ void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out);
 //------------------------------------------------------------------------------
 unsigned int Cal_Get_Vmin_Effective(void);
 unsigned int Cal_Get_Speed_DAC(Cal_Speed_Tier_t tier);
+unsigned int Cal_Get_Arcade_DAC(Cal_Speed_Tier_t max_tier, unsigned char mag);
 void Cal_Get_Tier_Trim(Cal_Speed_Tier_t tier, unsigned int *trim_l, unsigned int *trim_r);
 void Cal_Drive_Straight_OpenLoop(Cal_Speed_Tier_t tier, unsigned char is_forward);
+void Cal_Drive_Arcade(Cal_Speed_Tier_t tier, signed char thr_step, signed char steer_step);
+void Cal_Drive_Arcade_Locked(Cal_Speed_Tier_t tier, signed char thr_step, int target_heading, int cur_heading, int yaw_rate);
 void Cal_Reset_Straight_PID(int target_heading);
 void Cal_Drive_Straight_Locked(Cal_Speed_Tier_t tier, int target_heading, int cur_heading, int yaw_rate, unsigned char is_forward);
+void Cal_Turn_Start_Tier(Cal_Turn_Session_t *s, int start_heading, int delta_deg, unsigned char direct_lock, unsigned int timeout_ticks, Cal_Speed_Tier_t max_tier);
 void Cal_Turn_Start(Cal_Turn_Session_t *s, int start_heading, int delta_deg, unsigned char direct_lock, unsigned int timeout_ticks);
 unsigned char Cal_Turn_Step(Cal_Turn_Session_t *s, int cur_heading, int yaw_rate, unsigned int elapsed_ticks);
+long Cal_Flow_Target_Cm(int cm);
 unsigned char Is_Calibration_Finished_Hold(void);
 unsigned char Cal_Accessed_I2C_This_Tick(void);
 
@@ -337,31 +231,10 @@ unsigned char Cal_Accessed_I2C_This_Tick(void);
 //------------------------------------------------------------------------------
 void Init_Vehicle_Calibration(void);
 void Save_Vehicle_Calibration_To_FRAM(void);
-void Start_Vmin_Discovery(unsigned char target_serial_port);
-void Start_Scan360_Clear_Path(unsigned char target_serial_port);
-void Start_Straight_Trim(unsigned char target_serial_port, unsigned int speed_pct);
-void Start_Precision_Turn(unsigned char target_serial_port, int target_delta_deg);
-void Start_Precision_Distance(unsigned char target_serial_port, unsigned int distance_cm, unsigned int speed_pct);
-void Start_ToF_Obstacle_Test(unsigned char target_serial_port);
 void Start_Master_Autonomous_Calibration(unsigned char target_serial_port);
-void Start_Shape_Square(unsigned char target_serial_port);
-void Start_Shape_Heart(unsigned char target_serial_port);
-void Start_Shape_Circle(unsigned char target_serial_port);
-void Start_Roomba(unsigned char target_serial_port);
-void Stop_Roomba(void);
-unsigned char Is_Roomba_Active(void);
 void Run_Calibration_Tick(void);
 unsigned char Is_Calibration_Active(void);
 void Stop_Calibration(void);
-void Start_Crawl_Calibration(unsigned char target_serial_port);
-void Start_Flow_Spin_Test(unsigned char target_serial_port);
-void Start_Flow_Step_Test(unsigned char target_serial_port);
-void Start_Flow_15cm_Shuttle(unsigned char target_serial_port);
 void Start_Motor_Suite(unsigned char target_serial_port);
-void Start_Adaptive_Turn_Cal(unsigned char target_serial_port);
-void Start_Slalom_Navigator(unsigned char target_serial_port);
-void Start_Roomba_15s_Map(unsigned char target_serial_port);
-void Step_Back_Next(void);
-unsigned char Is_Step_Back_Paused(void);
 
 #endif /* CALIBRATION_H_ */

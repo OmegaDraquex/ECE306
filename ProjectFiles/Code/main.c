@@ -67,8 +67,9 @@ void main(void)
     // Initialize eUSCI_A0 (J9 IoT) and eUSCI_A1 (J14 USB Backchannel) dual UARTs
     Init_Serial();
 
-    // Initialize Calibration parameters
+    // Initialize Calibration parameters (Motor trims + persistent IR thresholds)
     Init_Vehicle_Calibration();
+    Load_IR_Calibration_From_FRAM();
 
     // Keep IR Emitter OFF at startup to conserve battery
     Emitter_Off();

@@ -129,10 +129,9 @@ SECTIONS
     {
         GROUP(READ_WRITE_MEMORY)
         {
-            .TI.persistent : {}              /* For #pragma persistent            */
             .cio           : {}              /* C I/O Buffer                      */
             .sysmem        : {}              /* Dynamic memory allocation area    */
-        } PALIGN(0x0400), RUN_START(fram_rw_start) RUN_END(fram_rx_start)
+        } RUN_START(fram_rw_start) RUN_END(fram_rx_start)
 
         GROUP(READ_ONLY_MEMORY)
         {
@@ -172,6 +171,7 @@ SECTIONS
     .tinyram    : {} > TINYRAM              /* Tiny RAM                          */
 
     /* MSP430 INFO memory segments */
+    .TI.persistent : {} > INFO
     .info : type = NOINIT{} > INFO
 
 

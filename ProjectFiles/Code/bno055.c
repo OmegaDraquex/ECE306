@@ -239,13 +239,13 @@ unsigned char I2C_Probe_Address(unsigned char addr_7bit)
     if (addr_7bit == 0x30)
     {
         // XIAO SAMD21 bridge only registers Wire.onRequest(requestEvent),
-        // so it must be probed with a 4-byte Read packet (0x61)!
+        // so it must be probed with an 8-byte Read packet (0x61)!
         ack = I2C_Write_Byte((unsigned char)((addr_7bit << 1) | 0x01));
         if (ack)
         {
-            for (i = 0; i < 4; i++)
+            for (i = 0; i < 8; i++)
             {
-                (void)I2C_Read_Byte((i == 3) ? FALSE : TRUE);
+                (void)I2C_Read_Byte((i == 7) ? FALSE : TRUE);
             }
         }
     }
@@ -717,11 +717,58 @@ int BNO055_Get_Yaw_Rate(void)
 //              collisions during rapid rotation. If both values read 0, verifies
 //              OPR_MODE (0x3D) and self-heals if reset to CONFIG_MODE (0x00).
 //------------------------------------------------------------------------------
+// Shared decoder + OPR_MODE brownout self-healing helper for 4-byte burst reads
+static void BNO055_Decode_Motion_Buf(const unsigned char *buf,
+                                     int *heading_deg, int *yaw_rate_dps)
+{
+    static unsigned char bno_zero_polls = 0;
+    int raw_yaw = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
+    unsigned int raw_heading = ((unsigned int)buf[3] << 8) | (unsigned int)buf[2];
+
+    if (raw_yaw == 0 && raw_heading == 0U)
+    {
+        if ((++bno_zero_polls & 0x07U) == 1U)
+        {
+            unsigned char mode_rb = 0;
+            if (BNO055_Read_Register(BNO055_OPR_MODE_ADDR, &mode_rb))
+            {
+                bno055_opr_mode = (unsigned char)(mode_rb & 0x0FU);
+                if (bno055_opr_mode != BNO055_OPR_MODE_IMU)
+                {
+                    if (BNO055_Write_Register(BNO055_OPR_MODE_ADDR, BNO055_OPR_MODE_IMU))
+                    {
+                        unsigned char retry_buf[4];
+                        __delay_cycles(200000);
+                        bno055_opr_mode = BNO055_OPR_MODE_IMU;
+                        if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, retry_buf, 4))
+                        {
+                            raw_yaw = (int)(short)((unsigned int)retry_buf[0] | ((unsigned int)retry_buf[1] << 8));
+                            raw_heading = ((unsigned int)retry_buf[3] << 8) | (unsigned int)retry_buf[2];
+                        }
+                    }
+                }
+            }
+        }
+    }
+    else
+    {
+        bno_zero_polls = 0;
+    }
+
+    bno055_current_yaw_rate = (raw_yaw >> 4);
+    bno055_current_heading  = (int)(raw_heading >> 4);
+    while (bno055_current_heading >= 360)
+    {
+        bno055_current_heading -= 360;
+    }
+
+    if (heading_deg) *heading_deg = bno055_current_heading;
+    if (yaw_rate_dps) *yaw_rate_dps = bno055_current_yaw_rate;
+}
+
 unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
 {
     unsigned char buf[4];
-    unsigned int raw_heading;
-    int raw_yaw;
 
     if (!bno055_present)
     {
@@ -732,18 +779,7 @@ unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
 
     if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 4))
     {
-        raw_yaw = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
-        bno055_current_yaw_rate = (raw_yaw >> 4);
-
-        raw_heading = ((unsigned int)buf[3] << 8) | (unsigned int)buf[2];
-        bno055_current_heading = (int)(raw_heading >> 4);
-        while (bno055_current_heading >= 360)
-        {
-            bno055_current_heading -= 360;
-        }
-
-        if (heading_deg) *heading_deg = bno055_current_heading;
-        if (yaw_rate_dps) *yaw_rate_dps = bno055_current_yaw_rate;
+        BNO055_Decode_Motion_Buf(buf, heading_deg, yaw_rate_dps);
         return TRUE;
     }
 
@@ -751,17 +787,7 @@ unsigned char BNO055_Read_Motion_Telemetry(int *heading_deg, int *yaw_rate_dps)
     I2C_Bus_Recover();
     if (BNO055_Read_Bytes(BNO055_GYR_DATA_Z_LSB_ADDR, buf, 4))
     {
-        raw_yaw = (int)(short)((unsigned int)buf[0] | ((unsigned int)buf[1] << 8));
-        bno055_current_yaw_rate = (raw_yaw >> 4);
-
-        raw_heading = ((unsigned int)buf[3] << 8) | (unsigned int)buf[2];
-        bno055_current_heading = (int)(raw_heading >> 4);
-        while (bno055_current_heading >= 360)
-        {
-            bno055_current_heading -= 360;
-        }
-        if (heading_deg) *heading_deg = bno055_current_heading;
-        if (yaw_rate_dps) *yaw_rate_dps = bno055_current_yaw_rate;
+        BNO055_Decode_Motion_Buf(buf, heading_deg, yaw_rate_dps);
         return TRUE;
     }
 

@@ -11,65 +11,76 @@
 #include "Include/functions.h"
 #include "Include/calibration.h"
 #include "Include/bno055.h"
+#include "Include/project10.h"
 #include "test/mocks/mock_i2c.h"
 
-extern unsigned int dynamic_net_volt;
 extern volatile unsigned int DAC_target;
 extern unsigned char left_bridge_dir;
 extern unsigned char right_bridge_dir;
-extern unsigned int dynamic_intercept_decel;
-extern unsigned int dynamic_turn_init_max;
-extern unsigned int dynamic_step_timeout;
-extern unsigned int dynamic_exit_turn_ticks;
-extern unsigned int dynamic_exit_drive_ticks;
-extern unsigned int measured_intercept_ticks;
 extern volatile unsigned int time_ticks_5ms;
 
-void test_kinematic_battery_compensation_math(void)
+void test_p10_5state_line_follow_steering(void)
 {
-    TEST_CASE("Kinematic Time Compensation Math & Clamping");
+    TEST_CASE("Project 10 5-State IR Line Following & Offline Spin Recovery");
 
-    // Case 1: Nominal battery voltage (7.60V -> 760 hundredths)
-    bat_voltage_hundredths = 760;
-    measured_intercept_ticks = 180;
-    Update_Project7_Time_Math();
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    time_ticks_5ms = 200;
+    Init_Motors_PWM();
+    Init_Calibration();
+    Init_Vehicle_Calibration();
+    car_cal.trim_slow_left  = 10;
+    car_cal.trim_slow_right = 20;
+    P10_BL_Init();
 
-    // V_net = 760 - 120 = 640 (= P7_REF_NET_VOLT)
-    ASSERT_EQ(dynamic_net_volt, P7_REF_NET_VOLT);
-    ASSERT_EQ(dynamic_intercept_decel, P7_INTERCEPT_DECEL_TICKS);
-    ASSERT_EQ(dynamic_turn_init_max, P7_TURN_INIT_MAX_TICKS);
-    ASSERT_EQ(dynamic_step_timeout, P7_STEP_TIMEOUT_TICKS);
-    ASSERT_EQ(dynamic_exit_turn_ticks, P7_EXIT_TURN_TICKS);
+    thresh_gray_left  = 700;
+    thresh_gray_right = 700;
+    thresh_black_left  = 900;
+    thresh_black_right = 900;
 
-    // Case 2: Fresh charged batteries (8.40V -> 840 hundredths)
-    // Faster motors -> Scaled maneuver times must shorten proportionally!
-    bat_voltage_hundredths = 840;
-    Update_Project7_Time_Math();
-    // V_net = 840 - 120 = 720. Ratio = 640 / 720 ~= 0.888
-    ASSERT_EQ(dynamic_net_volt, 720);
-    ASSERT_TRUE(dynamic_intercept_decel < P7_INTERCEPT_DECEL_TICKS);
-    ASSERT_TRUE(dynamic_turn_init_max < P7_TURN_INIT_MAX_TICKS);
+    // Put car directly on white -> black with 0cm lab blanking and reach TRAVEL cleanly
+    ADC_Left_Det = 500; ADC_Right_Det = 500;
+    P10_BL_Start(0, P10_BL_LINE_DIR_CCW, P10_BL_BLANK_LAB_CM);
+    for (unsigned int i = 0; i < P10_BL_WHITE_CONFIRM_TICKS; i++) { time_ticks_5ms++; P10_BL_Tick(1U); }
+    ADC_Left_Det = 950; ADC_Right_Det = 950;
+    for (unsigned int i = 0; i < P10_BL_BLACK_CONFIRM_TICKS + P7_DEADTIME_TICKS + 1U; i++) { time_ticks_5ms++; P10_BL_Tick(1U); }
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_INTERCEPT);
+    P10_BL_Tick(P10_BL_PAUSE_TICKS);
+    P10_BL_Tick(P10_BL_ALIGN_MIN_TICKS + 1U);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TURN);
+    P10_BL_Tick(P10_BL_PAUSE_TICKS);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TRAVEL);
 
-    // Case 3: Over-voltage clamped at 8.40V (e.g. 9.00V)
-    bat_voltage_hundredths = 900;
-    Update_Project7_Time_Math();
-    ASSERT_EQ(dynamic_net_volt, 840 - P7_MOTOR_DEADZONE_HUNDREDTHS);
+    // 1. Center -> both forward at SPEED_TIER_SLOW trim
+    ADC_Left_Det = 950; ADC_Right_Det = 950;
+    P10_BL_Tick(1U);
+    ASSERT_EQ(DAC_target, Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
+    ASSERT_EQ(LEFT_FORWARD_SPEED, PWM_FULL - 10);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, PWM_FULL - 20);
 
-    // Case 4: Depleted batteries clamped at 6.40V (e.g. 5.50V)
-    bat_voltage_hundredths = 550;
-    Update_Project7_Time_Math();
-    ASSERT_EQ(dynamic_net_volt, 640 - P7_MOTOR_DEADZONE_HUNDREDTHS);
+    // 2. Left sees black -> Left WHEEL_OFF, Right forward
+    ADC_Left_Det = 950; ADC_Right_Det = 500;
+    P10_BL_Tick(1U);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, PWM_FULL - 20);
 
-    // Case 5: Exit drive clamping bounds (120 min, 260 max)
-    measured_intercept_ticks = 10;
-    bat_voltage_hundredths = 840;
-    Update_Project7_Time_Math();
-    ASSERT_EQ(dynamic_exit_drive_ticks, P7_EXIT_DRIVE_MIN_TICKS); // 120
+    // 3. Right sees black -> Left forward, Right WHEEL_OFF
+    ADC_Left_Det = 500; ADC_Right_Det = 950;
+    P10_BL_Tick(1U);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, PWM_FULL - 10);
+    ASSERT_EQ(RIGHT_FORWARD_SPEED, WHEEL_OFF);
 
-    measured_intercept_ticks = 800;
-    Update_Project7_Time_Math();
-    ASSERT_EQ(dynamic_exit_drive_ticks, P7_EXIT_DRIVE_MAX_TICKS); // 260
+    // 4. Both white (offline) -> dead-time then spin toward last seen side (RIGHT -> CW)
+    ADC_Left_Det = 500; ADC_Right_Det = 500;
+    P10_BL_Tick(1U);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+    for (int i = 0; i <= P7_DEADTIME_TICKS; i++) { time_ticks_5ms++; P10_BL_Tick(1U); }
+    ASSERT_EQ(DAC_target, Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
+    ASSERT_EQ(LEFT_FORWARD_SPEED, PWM_FULL - 10);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, PWM_FULL - 20);
 
+    P10_BL_Abort();
     TEST_PASS();
 }
 
@@ -313,7 +324,7 @@ void test_zero_pwm_stops_bridge_cleanly(void)
 void run_motors_tests(void)
 {
     TEST_SUITE_START("Motor Drive, Kinematics & H-Bridge Safety");
-    test_kinematic_battery_compensation_math();
+    test_p10_5state_line_follow_steering();
     test_hbridge_deadtime_guard();
     test_deadtime_timer_rollover();
     test_motor_safety_shoot_through_check();

@@ -16,6 +16,7 @@
 #include "Include/ports.h"
 #include "Include/functions.h"
 #include "Include/sensor.h"
+#include "Include/project10.h"
 
 char thousands = '0';
 char hundreds  = '0';
@@ -48,6 +49,20 @@ unsigned int thresh_gray_right  = GRAY_LINE_THRESHOLD_R;
 
 volatile unsigned int ir_cal_delay_ticks = 0;
 static unsigned int ir_cal_last_tick     = 0;
+unsigned char ir_calibrated_flag         = FALSE;
+
+#pragma PERSISTENT(fram_ir_cal)
+IR_Calibration_FRAM_t fram_ir_cal = {
+    DEFAULT_AMBIENT_L,
+    DEFAULT_AMBIENT_R,
+    DEFAULT_WHITE_L,
+    DEFAULT_WHITE_R,
+    DEFAULT_BLACK_L,
+    DEFAULT_BLACK_R
+};
+
+#pragma PERSISTENT(fram_ir_magic)
+unsigned int fram_ir_magic = 0x0000U;
 
 extern volatile unsigned int time_ticks_5ms;
 extern volatile unsigned char display_changed;
@@ -235,7 +250,7 @@ void Emitter_Toggle(void)
 
 void Init_Calibration(void)
 {
-    ir_cal_delay_ticks = 0;
+    ir_cal_delay_ticks = RESET_STATE;
     cal_step           = CAL_STEP_LIVE;
     cal_ambient_left  = DEFAULT_AMBIENT_L;
     cal_ambient_right = DEFAULT_AMBIENT_R;
@@ -248,6 +263,65 @@ void Init_Calibration(void)
     thresh_black_right = BLACK_LINE_THRESHOLD_R;
     thresh_gray_left   = GRAY_LINE_THRESHOLD_L;
     thresh_gray_right  = GRAY_LINE_THRESHOLD_R;
+    ir_calibrated_flag = FALSE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Save_IR_Calibration_To_FRAM
+// Description: Persists measured Ambient/White/Black IR thresholds into FRAM.
+// Inputs: None (reads cal_ambient_*, cal_white_*, cal_black_*)
+// Outputs: None (sets fram_ir_cal, fram_ir_magic, ir_calibrated_flag)
+//------------------------------------------------------------------------------
+void Save_IR_Calibration_To_FRAM(void)
+{
+#ifdef __MSP430FR2355__
+    unsigned int prev_frwp = SYSCFG0 & (PFWP | DFWP);
+    SYSCFG0 = FRWPPW;
+#endif
+    fram_ir_cal.ambient_left  = cal_ambient_left;
+    fram_ir_cal.ambient_right = cal_ambient_right;
+    fram_ir_cal.white_left    = cal_white_left;
+    fram_ir_cal.white_right   = cal_white_right;
+    fram_ir_cal.black_left    = cal_black_left;
+    fram_ir_cal.black_right   = cal_black_right;
+    fram_ir_magic             = IR_CAL_MAGIC_VALID;
+#ifdef __MSP430FR2355__
+    SYSCFG0 = FRWPPW | prev_frwp;
+#endif
+    ir_calibrated_flag = TRUE;
+}
+
+//------------------------------------------------------------------------------
+// Function: Load_IR_Calibration_From_FRAM
+// Description: Restores FRAM-persisted IR calibration at boot if valid spans
+//              exist; otherwise retains safe compiled defaults.
+// Inputs: None
+// Outputs: None
+//------------------------------------------------------------------------------
+void Load_IR_Calibration_From_FRAM(void)
+{
+    if (fram_ir_magic == IR_CAL_MAGIC_VALID)
+    {
+        unsigned char l_ok = (fram_ir_cal.black_left <= ADC_MAX_10BIT) &&
+                             (fram_ir_cal.black_left > fram_ir_cal.white_left) &&
+                             ((fram_ir_cal.black_left - fram_ir_cal.white_left) >= MIN_CAL_SPAN);
+        unsigned char r_ok = (fram_ir_cal.black_right <= ADC_MAX_10BIT) &&
+                             (fram_ir_cal.black_right > fram_ir_cal.white_right) &&
+                             ((fram_ir_cal.black_right - fram_ir_cal.white_right) >= MIN_CAL_SPAN);
+        if (l_ok && r_ok)
+        {
+            cal_ambient_left  = fram_ir_cal.ambient_left;
+            cal_ambient_right = fram_ir_cal.ambient_right;
+            cal_white_left    = fram_ir_cal.white_left;
+            cal_white_right   = fram_ir_cal.white_right;
+            cal_black_left    = fram_ir_cal.black_left;
+            cal_black_right   = fram_ir_cal.black_right;
+            Compute_Calibration_Thresholds();
+            ir_calibrated_flag = TRUE;
+            return;
+        }
+    }
+    Init_Calibration();
 }
 
 void Compute_Calibration_Thresholds(void)
@@ -309,6 +383,8 @@ void Advance_Calibration_Step(void)
             cal_black_left  = ADC_Left_Det;
             cal_black_right = ADC_Right_Det;
             Compute_Calibration_Thresholds();
+            Save_IR_Calibration_To_FRAM();
+            P10_Notify_IR_Calibrated();
             Emitter_Off();
             cal_step = CAL_STEP_SUMMARY;
             break;

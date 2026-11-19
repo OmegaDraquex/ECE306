@@ -90,11 +90,12 @@ All 3 sensors operate simultaneously on the single shared I2C bus:
     - **Open-Corridor Deepest Path:** When looking down an open room exceeding ~2.0 meters, the sensor returns `raw_dist >= 2000` / `8190 mm` and status `VL53L0X_RANGE_OUT_OF_BOUNDS`, rendering **`OUT RANGE`** on the screen (clearest open path signature).
 - **Seeed Studio XIAO SAMD21 (PMW3901 Optical Flow Bridge):** Address `0x30` (Write `0x60`, Read `0x61`).
   - *Firmware:* `Arduino_Bridge/XIAO_PMW3901_I2C_Bridge/XIAO_PMW3901_I2C_Bridge.ino`.
+  - *Physical Mounting & Lever-Arm Compensation:* Mounted ~3/4 back toward the rear and **`~7.5 cm` (`~1 in` outside chassis edge) to the LEFT** of the axle centerline (`0.1309 cm/deg` = `(d_hdg * cpc * 1072) >> 13`). Clockwise rotation (`+d_hdg`) sweeps the left sensor forward (`+Y`), so both Wi-Fi odometry (`IoT_Update_Flow_Odometry`) and the open-loop Motor Calibration Suite (`Cal_Get_Suite_Linear_Flow_Y`) subtract this rotational arc using BNO055 $\Delta\theta$.
   - *Trust Level:* **CALIBRATED FOR LINEAR TRANSLATION**:
-    - Empirically discovered scale factor on low-pile carpet: **`800 counts/cm`** (`DEFAULT_FLOW_COUNTS_PER_CM = 800`, $80\text{ counts/mm}$, $R^2 = 0.9527$).
-    - Zeroed at bumper contact and accumulated over reverse steps:
-      $$\text{Distance (cm)} = \frac{|\Delta Y|}{800}$$
-    - Rotation: In-place pivots produce near-zero linear translation counts ($\Delta X \approx 0, \Delta Y \approx 0$). Optical flow is strictly used for linear odometry.
+    - Empirically discovered scale factor on low-pile carpet: **`42 counts/cm`** (`DEFAULT_FLOW_COUNTS_PER_CM = 42`, ~`4.2 counts/mm`).
+    - Distance conversion (after rotational lever-arm removal):
+      $$\text{Distance (cm)} = \frac{|\Delta Y_{\text{net}}|}{42}$$
+    - Rotation: Pure in-place pivots disable XY integration and subtract rotational lever-arm sweep on sweeping curves.
 
 > [!WARNING]
 > **CRITICAL SENSOR REALITY:**
@@ -160,7 +161,8 @@ Use `Set_DAC_Target(val)` to dynamically change physical vehicle speed.
 - **Background Executive:** `Run_Project_9()` runs in the cooperative foreground loop across **all** thumbwheel modes (Mode 0 through Mode 5) so wireless commands and telemetry remain live regardless of which screen is displayed on the LCD.
 
 ### 4.2 Command Protocol & Parser Rules
-- **Standard Motion Command:** `^1234<Dir><4digits>` (e.g., `^1234F0002` = Forward 2.0s, `^1234R0090` = Turn Right 90°).
+- **Standard Motion Command:** `^1234<Dir><4digits>` (e.g., `^1234F0002` = Forward 2.0s, `^1234R0090` = Turn Right 90°, `^1234D0030` = Forward exact 30 cm via optical flow).
+- **Continuous Cadence Arcade Drive:** `^1234G<T><S><Tier><0>` where `T` (`1..9`, centered at `'5'`) is throttle `[-4..+4]`, `S` (`1..9`, centered at `'5'`) is steering `[-4..+4]`, and `Tier` (`0..3`) caps max SAC3 DAC tier. Magnitude scales SAC3 DAC proportionally (`Cal_Get_Arcade_DAC`), active wheels always run at `PWM_FULL - trim`, arcs gate the inside wheel with 4-phase `WHEEL_OFF` cadence (no low-PWM motor choking), straight `G` holds 9-DOF heading lock (`Cal_Drive_Arcade_Locked`), and forward driving (`F`, `D`, forward `G`) stops automatically on 2 consecutive valid VL53L0X obstacle reads `<= 55 mm`.
 - **Emergency Stop:** `^1234S0000` (instantly cuts PWM to 0, sets DAC to 2725 brake, and purges all queues).
 - **Master Autonomous Calibration:** `^1234C0000` (or `^C` on backchannel UART):
   - Purges all queued motion commands.

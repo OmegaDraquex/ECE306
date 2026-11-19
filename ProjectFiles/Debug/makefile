@@ -2,18 +2,37 @@
 # Automatically-generated file. Do not edit!
 ################################################################################
 
-CG_TOOL_ROOT := /Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS
+SHELL = cmd.exe
+
+CG_TOOL_ROOT := C:/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS
 
 GEN_OPTS__FLAG := 
 GEN_CMDS__FLAG := 
 
 ORDERED_OBJS += \
+"./Code/Display.obj" \
+"./Code/bno055.obj" \
+"./Code/calibration.obj" \
+"./Code/clocks.obj" \
+"./Code/dac.obj" \
+"./Code/init.obj" \
+"./Code/interrupts_timers.obj" \
+"./Code/interupt_ports.obj" \
+"./Code/led.obj" \
 "./Code/main.obj" \
+"./Code/menus.obj" \
+"./Code/motors.obj" \
+"./Code/optical_flow.obj" \
+"./Code/ports.obj" \
+"./Code/sensor.obj" \
+"./Code/serial.obj" \
+"./Code/switch.obj" \
+"./Code/system.obj" \
+"./Code/test_modes.obj" \
+"./Code/timers.obj" \
+"./Code/vl53l0x.obj" \
 "../Compiled/LCD.obj" \
-"../Compiled/clocks.obj" \
-"../Compiled/ports.obj" \
 "../Compiled/switches.obj" \
-"../Compiled/system.obj" \
 "../Compiled/timersB0.obj" \
 "../lnk_msp430fr2355.cmd" \
 $(GEN_CMDS__FLAG) \
@@ -22,8 +41,8 @@ $(GEN_CMDS__FLAG) \
 
 -include ../makefile.init
 
-RM := rm -rf
-RMDIR := rm -rf
+RM := DEL /F
+RMDIR := RMDIR /S/Q
 
 # All of the sources participating in the build are defined here
 -include sources.mk
@@ -143,15 +162,15 @@ all: $(OBJS) $(CMD_SRCS) $(GEN_CMDS)
 ProjectFiles.out: $(OBJS) $(CMD_SRCS) $(GEN_CMDS)
 	@echo 'Building target: "$@"'
 	@echo 'Invoking: MSP430 Linker'
-	"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/bin/cl430" -vmspx --use_hw_mpy=F5 --advice:power=all --advice:hw_config=all --define=__MSP430FR2355__ --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE -g --printf_support=minimal --diag_warning=225 --diag_wrap=off --display_error_number --silicon_errata=CPU21 --silicon_errata=CPU22 --silicon_errata=CPU40 -z -m"ProjectFiles.map" --heap_size=160 --stack_size=160 --cinit_hold_wdt=on -i"/Applications/ti/ccs1281/ccs/ccs_base/msp430/include" -i"/Applications/ti/ccs1281/ccs/ccs_base/msp430/lib/FR2xx" -i"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/lib" -i"/Applications/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/include" --priority --reread_libs --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE --diag_wrap=off --display_error_number --warn_sections --xml_link_info="ProjectFiles_linkInfo.xml" --use_hw_mpy=F5 --rom_model -o "ProjectFiles.out" $(ORDERED_OBJS)
+	"C:/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/bin/cl430" -vmspx --use_hw_mpy=F5 --advice:power=all --advice:hw_config=all --define=__MSP430FR2355__ --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE -g --printf_support=minimal --diag_warning=225 --diag_wrap=off --display_error_number --silicon_errata=CPU21 --silicon_errata=CPU22 --silicon_errata=CPU40 -z -m"ProjectFiles.map" --heap_size=0 --stack_size=512 --cinit_hold_wdt=on -i"C:/ti/ccs1281/ccs/ccs_base/msp430/include" -i"C:/ti/ccs1281/ccs/ccs_base/msp430/lib/FR2xx" -i"C:/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/lib" -i"C:/ti/ccs1281/ccs/tools/compiler/ti-cgt-msp430_21.6.1.LTS/include" --priority --reread_libs --define=_FRWP_ENABLE --define=_INFO_FRWP_ENABLE --diag_wrap=off --display_error_number --warn_sections --xml_link_info="ProjectFiles_linkInfo.xml" --use_hw_mpy=F5 --rom_model -o "ProjectFiles.out" $(ORDERED_OBJS)
 	@echo 'Finished building target: "$@"'
 	@echo ' '
 
 # Other Targets
 clean:
 	-$(RM) $(EXE_OUTPUTS__QUOTED)
-	-$(RM) "Code/main.obj" 
-	-$(RM) "Code/main.d" 
+	-$(RM) "Code\Display.obj" "Code\bno055.obj" "Code\calibration.obj" "Code\clocks.obj" "Code\dac.obj" "Code\init.obj" "Code\interrupts_timers.obj" "Code\interupt_ports.obj" "Code\led.obj" "Code\main.obj" "Code\menus.obj" "Code\motors.obj" "Code\optical_flow.obj" "Code\ports.obj" "Code\sensor.obj" "Code\serial.obj" "Code\switch.obj" "Code\system.obj" "Code\test_modes.obj" "Code\timers.obj" "Code\vl53l0x.obj" 
+	-$(RM) "Code\Display.d" "Code\bno055.d" "Code\calibration.d" "Code\clocks.d" "Code\dac.d" "Code\init.d" "Code\interrupts_timers.d" "Code\interupt_ports.d" "Code\led.d" "Code\main.d" "Code\menus.d" "Code\motors.d" "Code\optical_flow.d" "Code\ports.d" "Code\sensor.d" "Code\serial.d" "Code\switch.d" "Code\system.d" "Code\test_modes.d" "Code\timers.d" "Code\vl53l0x.d" 
 	-@echo 'Finished clean'
 	-@echo ' '
 
