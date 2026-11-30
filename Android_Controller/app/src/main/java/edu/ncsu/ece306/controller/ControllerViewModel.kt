@@ -134,7 +134,10 @@ data class ControllerUiState(
     val arrivedPad: Int = 0,
     val nextPad: Int = 1,
     val tofGuardEnabled: Boolean = true,
+    val tofStopMm: Int = 130,
     val irCalibrated: Boolean = false,
+    val irLeft: Int? = null,
+    val irRight: Int? = null,
     val blStage: Int = 0,
     val blLaps: Int = 0,
     val courseSecs: Int = 0,
@@ -162,12 +165,14 @@ class ControllerViewModel : ViewModel() {
 
     @Volatile
     private var activeArcadeCmd: String? = null
+    @Volatile
+    private var arcadeEpoch: Long = 0L
     private val arcadeWake = Channel<Unit>(Channel.CONFLATED)
 
     companion object {
         private const val PIN = "1234"
         private const val HOLD_REFRESH_MS = 140L // Refresh well inside 800ms firmware lease
-        private const val MIN_ARCADE_SEND_GAP_MS = 45L
+        private const val MIN_ARCADE_SEND_GAP_MS = 75L
         private const val MAX_LOGS = 200
         private const val MAX_POINTS = 1500
         private const val MAX_WALL_DOTS = 600
@@ -327,6 +332,7 @@ class ControllerViewModel : ViewModel() {
                 },
                 onTelemetry = { tel -> handleTelemetry(tel) },
                 onDisconnected = { reason ->
+                    arcadeEpoch++
                     holdJob?.cancel()
                     holdJob = null
                     activeArcadeCmd = null
@@ -421,7 +427,10 @@ class ControllerViewModel : ViewModel() {
                 isMoving = tel.isMoving,
                 isStuck = tel.isStuck,
                 tofGuardEnabled = tel.tofGuardEnabled,
+                tofStopMm = tel.tofStopMm ?: state.tofStopMm,
                 irCalibrated = tel.irCalibrated,
+                irLeft = tel.irLeft ?: state.irLeft,
+                irRight = tel.irRight ?: state.irRight,
                 blStage = tel.blStage,
                 blLaps = tel.blLaps,
                 courseSecs = tel.courseSecs,
@@ -470,19 +479,27 @@ class ControllerViewModel : ViewModel() {
         _ui.update { it.copy(arcadeThr = thr, arcadeSteer = steer, isStuck = false) }
 
         if (holdJob?.isActive != true) {
+            val jobEpoch = ++arcadeEpoch
             appendLog("> $cmd (arcade)")
             holdJob = viewModelScope.launch {
                 var lastSentCmd = ""
                 var lastSentAtMs = 0L
-                while (isActive && _ui.value.status == ConnectionStatus.CONNECTED) {
+                while (isActive &&
+                    _ui.value.status == ConnectionStatus.CONNECTED &&
+                    arcadeEpoch == jobEpoch
+                ) {
                     val wire = activeArcadeCmd ?: break
                     val now = android.os.SystemClock.elapsedRealtime()
                     val elapsed = now - lastSentAtMs
                     if (wire != lastSentCmd && elapsed < MIN_ARCADE_SEND_GAP_MS) {
                         delay(MIN_ARCADE_SEND_GAP_MS - elapsed)
                     }
+                    if (arcadeEpoch != jobEpoch) break
                     val finalWire = activeArcadeCmd ?: break
-                    if (!tcp.sendCommand(finalWire)) break
+                    val ok = tcp.sendCommandIf(finalWire) {
+                        arcadeEpoch == jobEpoch && activeArcadeCmd != null
+                    }
+                    if (!ok) break
                     lastSentCmd = finalWire
                     lastSentAtMs = android.os.SystemClock.elapsedRealtime()
                     withTimeoutOrNull(HOLD_REFRESH_MS) { arcadeWake.receive() }
@@ -495,6 +512,7 @@ class ControllerViewModel : ViewModel() {
 
     fun stopArcade(sendStop: Boolean = true) {
         val wasActive = activeArcadeCmd != null || holdJob?.isActive == true
+        arcadeEpoch++
         holdJob?.cancel()
         holdJob = null
         activeArcadeCmd = null
@@ -528,6 +546,7 @@ class ControllerViewModel : ViewModel() {
     }
 
     fun sendStop() {
+        arcadeEpoch++
         holdJob?.cancel()
         holdJob = null
         activeArcadeCmd = null
@@ -538,6 +557,7 @@ class ControllerViewModel : ViewModel() {
     }
 
     fun sendCalibrate() {
+        arcadeEpoch++
         holdJob?.cancel()
         holdJob = null
         activeArcadeCmd = null
@@ -576,6 +596,27 @@ class ControllerViewModel : ViewModel() {
         val next = !_ui.value.tofGuardEnabled
         _ui.update { it.copy(tofGuardEnabled = next) }
         sendImmediate("^${PIN}T%04d".format(Locale.US, if (next) 1 else 0))
+    }
+
+    fun sendCalibrateTofStop() {
+        if (_ui.value.status != ConnectionStatus.CONNECTED || _ui.value.blStage in 1..6) return
+        stopArcade(sendStop = false)
+        _ui.update { it.copy(tofGuardEnabled = true, isStuck = false) }
+        sendImmediate("^${PIN}T0002")
+    }
+
+    fun sendResetTofStop() {
+        if (_ui.value.status != ConnectionStatus.CONNECTED || _ui.value.blStage in 1..6) return
+        stopArcade(sendStop = false)
+        _ui.update { it.copy(tofGuardEnabled = true, tofStopMm = 130) }
+        sendImmediate("^${PIN}T0003")
+    }
+
+    fun sendIrCalStep(step: Int) {
+        if (_ui.value.status != ConnectionStatus.CONNECTED || _ui.value.blStage in 1..6) return
+        stopArcade(sendStop = false)
+        val s = step.coerceIn(0, 4)
+        sendImmediate("^${PIN}K%04d".format(Locale.US, s))
     }
 
     fun togglePad8Timer() {

@@ -171,6 +171,7 @@ fun ControllerScreen(vm: ControllerViewModel = viewModel()) {
             onArrivedPad = vm::sendArrivedPad,
             onClearPad = vm::sendClearPad,
             onToggleTofGuard = vm::toggleTofGuard,
+            onCalibrateTofStop = vm::sendCalibrateTofStop,
             onTogglePad8Timer = vm::togglePad8Timer,
             onSetBlApproachSide = vm::setBlApproachSide,
             onSetBlApproachDeg = vm::setBlApproachDeg,
@@ -179,6 +180,7 @@ fun ControllerScreen(vm: ControllerViewModel = viewModel()) {
             onSendBlIntercept = vm::sendBlIntercept,
             onSendBlExit = { vm.sendBlExit(0) },
             onCourseReset = vm::sendCourseReset,
+            onIrCalStep = vm::sendIrCalStep,
         )
     }
 }
@@ -917,6 +919,7 @@ private fun ControlDeck(
     onArrivedPad: (Int) -> Unit,
     onClearPad: () -> Unit,
     onToggleTofGuard: () -> Unit,
+    onCalibrateTofStop: () -> Unit,
     onTogglePad8Timer: () -> Unit,
     onSetBlApproachSide: (Int) -> Unit,
     onSetBlApproachDeg: (Int) -> Unit,
@@ -925,6 +928,7 @@ private fun ControlDeck(
     onSendBlIntercept: () -> Unit,
     onSendBlExit: () -> Unit,
     onCourseReset: () -> Unit,
+    onIrCalStep: (Int) -> Unit,
 ) {
     val enabled = state.status == ConnectionStatus.CONNECTED
     val isBlLocked = state.blStage in 1..6
@@ -1052,7 +1056,7 @@ private fun ControlDeck(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (state.tofGuardEnabled) "TOF ON" else "TOF OFF",
+                            text = if (state.tofGuardEnabled) "TOF ${state.tofStopMm}mm" else "TOF OFF",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (state.tofGuardEnabled) Color(0xFF38BDF8) else Color(0xFFF59E0B),
@@ -1238,32 +1242,56 @@ private fun ControlDeck(
                     }
                 }
 
-                // Utility Row: Read Angle, Zero Map, Calibrate
+                // Utility Row: Read Angle, Zero Map, Set ToF Stop, Calibrate
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     OutlinedButton(
                         onClick = onProbe,
                         enabled = enabled,
                         modifier = Modifier.weight(1f).height(38.dp),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
                     ) {
-                        Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Angle", fontSize = 12.sp)
+                        Icon(Icons.Rounded.Explore, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Angle", fontSize = 11.sp, maxLines = 1)
                     }
 
                     OutlinedButton(
                         onClick = onZeroMap,
                         modifier = Modifier.weight(1f).height(38.dp),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
                     ) {
-                        Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Zero Map", fontSize = 12.sp)
+                        Icon(Icons.Rounded.MyLocation, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(3.dp))
+                        Text("Zero", fontSize = 11.sp, maxLines = 1)
+                    }
+
+                    OutlinedButton(
+                        onClick = onCalibrateTofStop,
+                        enabled = rcEnabled,
+                        modifier = Modifier.weight(1f).height(38.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                        border = BorderStroke(1.dp, if (rcEnabled) Color(0xFF38BDF8) else Color(0xFF334155)),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = "Set ToF Stop",
+                            tint = if (rcEnabled) Color(0xFF38BDF8) else Color(0xFF475569),
+                            modifier = Modifier.size(14.dp),
+                        )
+                        Spacer(Modifier.width(3.dp))
+                        Text(
+                            text = "SetToF",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (rcEnabled) Color(0xFF38BDF8) else Color(0xFF475569),
+                            maxLines = 1,
+                        )
                     }
 
                     OutlinedButton(
@@ -1271,21 +1299,22 @@ private fun ControlDeck(
                         enabled = rcEnabled,
                         modifier = Modifier.weight(1f).height(38.dp),
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 6.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
                         border = BorderStroke(1.dp, if (rcEnabled) Color(0xFFF59E0B) else Color(0xFF334155)),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = "Calibrate",
                             tint = if (rcEnabled) Color(0xFFF59E0B) else Color(0xFF475569),
-                            modifier = Modifier.size(15.dp),
+                            modifier = Modifier.size(14.dp),
                         )
-                        Spacer(Modifier.width(4.dp))
+                        Spacer(Modifier.width(3.dp))
                         Text(
                             text = "CAL",
-                            fontSize = 12.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (rcEnabled) Color(0xFFF59E0B) else Color(0xFF475569),
+                            maxLines = 1,
                         )
                     }
                 }
@@ -1300,6 +1329,7 @@ private fun ControlDeck(
                     onClearPad = onClearPad,
                     onTogglePad8Timer = onTogglePad8Timer,
                     onToggleTofGuard = onToggleTofGuard,
+                    onCalibrateTofStop = onCalibrateTofStop,
                     onSetBlApproachSide = onSetBlApproachSide,
                     onSetBlApproachDeg = onSetBlApproachDeg,
                     onSetBlLineTurnDir = onSetBlLineTurnDir,
@@ -1308,6 +1338,7 @@ private fun ControlDeck(
                     onSendBlExit = onSendBlExit,
                     onStop = onStop,
                     onCourseReset = onCourseReset,
+                    onIrCalStep = onIrCalStep,
                 )
             }
         }
@@ -1324,6 +1355,7 @@ private fun Project10DeckTab(
     onClearPad: () -> Unit,
     onTogglePad8Timer: () -> Unit,
     onToggleTofGuard: () -> Unit,
+    onCalibrateTofStop: () -> Unit,
     onSetBlApproachSide: (Int) -> Unit,
     onSetBlApproachDeg: (Int) -> Unit,
     onSetBlLineTurnDir: (Int) -> Unit,
@@ -1332,6 +1364,7 @@ private fun Project10DeckTab(
     onSendBlExit: () -> Unit,
     onStop: () -> Unit,
     onCourseReset: () -> Unit,
+    onIrCalStep: (Int) -> Unit,
 ) {
     val isBlActive = state.blStage in 1..6
 
@@ -1447,10 +1480,67 @@ private fun Project10DeckTab(
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
             ) {
                 Text(
-                    text = if (state.tofGuardEnabled) "TOF ON" else "TOF OFF",
+                    text = if (state.tofGuardEnabled) "TOF ${state.tofStopMm}mm" else "TOF OFF",
                     fontSize = 11.sp,
                     color = if (state.tofGuardEnabled) Color(0xFF38BDF8) else Color(0xFFF59E0B),
                 )
+            }
+            OutlinedButton(
+                onClick = onCalibrateTofStop,
+                enabled = rcEnabled,
+                modifier = Modifier.height(32.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                border = BorderStroke(1.dp, if (rcEnabled) Color(0xFF38BDF8) else Color(0xFF334155)),
+            ) {
+                Text(
+                    text = "SetToF",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (rcEnabled) Color(0xFF38BDF8) else Color(0xFF475569),
+                )
+            }
+        }
+
+        // Row 3b: Wireless IR Calibration (works remotely from Band 0 without touching SW1/SW2)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            StatusPill(
+                text = "IR ${state.irLeft ?: "--"}/${state.irRight ?: "--"}",
+                color = if (state.irCalibrated) Color(0xFF14532D) else Color(0xFF1E293B),
+            )
+            listOf(
+                0 to "LED",
+                1 to "1.Amb",
+                2 to "2.Wht",
+                3 to "3.Blk",
+                4 to "Rst",
+            ).forEach { (step, label) ->
+                OutlinedButton(
+                    onClick = { onIrCalStep(step) },
+                    enabled = rcEnabled,
+                    modifier = Modifier.height(30.dp),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        when {
+                            !rcEnabled -> Color(0xFF334155)
+                            step in 1..3 -> Color(0xFF22C55E)
+                            step == 0 -> Color(0xFF38BDF8)
+                            else -> Color(0xFF64748B)
+                        },
+                    ),
+                ) {
+                    Text(
+                        text = label,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (rcEnabled) Color.White else Color(0xFF475569),
+                    )
+                }
             }
         }
 

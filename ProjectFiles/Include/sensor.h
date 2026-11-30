@@ -55,6 +55,11 @@ extern unsigned char ir_calibrated_flag;
 
 #define IR_CAL_MAGIC_VALID          (0x5A3CU)
 #define IR_CAL_DELAY_TICKS          (300U)  // 1.5s hand-clearance capture delay
+#define IR_CAL_SETTLE_TICKS         (10U)   // 50ms photodiode/ADC settle (10x 5ms)
+#define IR_REMOTE_CMD_NONE          (0U)
+#define IR_REMOTE_CMD_AMBIENT       (1U)
+#define IR_REMOTE_CMD_WHITE         (2U)
+#define IR_REMOTE_CMD_BLACK         (3U)
 
 typedef struct {
     unsigned int ambient_left;
@@ -80,6 +85,7 @@ void Save_IR_Calibration_To_FRAM(void);
 void Load_IR_Calibration_From_FRAM(void);
 void Advance_Calibration_Step(void);
 void Request_IR_Calibration_Step_Delayed(void);
+void Request_IR_Calibration_Remote(unsigned char cmd);
 void Cancel_IR_Calibration_Delay(void);
 void Run_IR_Cal_Tick(void);
 void Compute_Calibration_Thresholds(void);

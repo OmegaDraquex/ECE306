@@ -48,6 +48,7 @@ static unsigned char  bl_white_ticks      = RESET_STATE;
 static unsigned char  bl_black_ticks      = RESET_STATE;
 static unsigned char  bl_white_board_seen = FALSE;
 static unsigned char  bl_first_hit        = DETECTOR_NONE;
+static unsigned char  bl_first_gray       = DETECTOR_NONE;
 static unsigned char  bl_circle_dir       = DIR_CCW;
 static unsigned char  bl_last_line_side   = DETECTOR_LEFT;
 static unsigned char  bl_was_offline      = FALSE;
@@ -339,6 +340,7 @@ static void P10_Reset_Runtime_Vars(void)
     bl_black_ticks      = RESET_STATE;
     bl_white_board_seen = FALSE;
     bl_first_hit        = DETECTOR_NONE;
+    bl_first_gray       = DETECTOR_NONE;
     bl_was_offline      = FALSE;
     bl_gentle_toggle    = RESET_STATE;
     bl_lap_count        = RESET_STATE;
@@ -348,6 +350,25 @@ static void P10_Reset_Runtime_Vars(void)
     bl_circle_accum_deg = RESET_STATE;
     bl_flow_counts      = 0L;
     bl_flow_prev_hdg    = -1;
+}
+
+//------------------------------------------------------------------------------
+// Function: P10_Refresh_IMU_Now
+// Description: Refreshes cached BNO055 heading/yaw once when exiting stationary
+//              pauses so braking skid does not bias subsequent turn tracking.
+// Inputs: None
+// Outputs: None
+//------------------------------------------------------------------------------
+static void P10_Refresh_IMU_Now(void)
+{
+    int h = 0;
+    int yr = 0;
+    if (bno055_present && BNO055_Read_Motion_Telemetry(&h, &yr))
+    {
+        bl_cached_hdg = h;
+        bl_cached_yaw = yr;
+        bl_accessed_i2c = TRUE;
+    }
 }
 
 //------------------------------------------------------------------------------
@@ -660,6 +681,7 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             bl_white_ticks   = RESET_STATE;
             bl_black_ticks   = RESET_STATE;
             bl_white_board_seen = FALSE;
+            bl_first_gray       = DETECTOR_NONE;
             Emitter_On();
             bl_state = BL_STATE_APPROACH;
             display_changed = TRUE;
@@ -704,11 +726,39 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
                 }
                 else
                 {
-                    if (adc_l >= thresh_black_left || adc_r >= thresh_black_right)
+                    unsigned char l_black = (adc_l >= thresh_black_left) ? TRUE : FALSE;
+                    unsigned char r_black = (adc_r >= thresh_black_right) ? TRUE : FALSE;
+                    unsigned char l_gray  = (adc_l >= thresh_gray_left) ? TRUE : FALSE;
+                    unsigned char r_gray  = (adc_r >= thresh_gray_right) ? TRUE : FALSE;
+
+                    if (bl_first_gray == DETECTOR_NONE)
+                    {
+                        if (l_gray && !r_gray)      bl_first_gray = DETECTOR_LEFT;
+                        else if (r_gray && !l_gray) bl_first_gray = DETECTOR_RIGHT;
+                    }
+
+                    if (l_black || r_black)
                     {
                         if (++bl_black_ticks >= P10_BL_BLACK_CONFIRM_TICKS)
                         {
-                            bl_first_hit = (adc_l >= adc_r) ? DETECTOR_LEFT : DETECTOR_RIGHT;
+                            if (l_black && !r_black)
+                            {
+                                bl_first_hit = DETECTOR_LEFT;
+                            }
+                            else if (r_black && !l_black)
+                            {
+                                bl_first_hit = DETECTOR_RIGHT;
+                            }
+                            else if (bl_first_gray != DETECTOR_NONE)
+                            {
+                                bl_first_hit = bl_first_gray;
+                            }
+                            else
+                            {
+                                unsigned int l_margin = adc_l - thresh_black_left;
+                                unsigned int r_margin = adc_r - thresh_black_right;
+                                bl_first_hit = (l_margin >= r_margin) ? DETECTOR_LEFT : DETECTOR_RIGHT;
+                            }
                             All_Motors_Off();
                             Set_DAC_Target(DAC_BRAKE_VALUE);
                             bl_state_ticks = RESET_STATE;
@@ -719,6 +769,10 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
                     else
                     {
                         bl_black_ticks = RESET_STATE;
+                        if (!l_gray && !r_gray)
+                        {
+                            bl_first_gray = DETECTOR_NONE;
+                        }
                     }
                 }
             }
@@ -769,8 +823,11 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
                 }
                 else
                 {
-                    bl_circle_dir = (bl_first_hit == DETECTOR_RIGHT) ? DIR_CW : DIR_CCW;
+                    // Left hits angled '/' line first -> acute forward turn is CW;
+                    // Right hits angled '\' line first -> acute forward turn is CCW.
+                    bl_circle_dir = (bl_first_hit == DETECTOR_LEFT) ? DIR_CW : DIR_CCW;
                 }
+                P10_Refresh_IMU_Now();
                 bl_turn_start_hdg = bl_cached_hdg;
                 bl_imu_div        = RESET_STATE;
                 bl_state_ticks    = RESET_STATE;
@@ -832,6 +889,7 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             Set_DAC_Target(DAC_BRAKE_VALUE);
             if (bl_state_ticks >= P10_BL_PAUSE_TICKS)
             {
+                P10_Refresh_IMU_Now();
                 bl_prev_hdg       = bl_cached_hdg;
                 bl_monotone_deg   = RESET_STATE;
                 bl_reverse_deg    = RESET_STATE;
@@ -917,6 +975,7 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             Set_DAC_Target(DAC_BRAKE_VALUE);
             if (bl_state_ticks >= P10_BL_PAUSE_TICKS)
             {
+                P10_Refresh_IMU_Now();
                 bl_prev_hdg         = bl_cached_hdg;
                 bl_circle_accum_deg = RESET_STATE;
                 bl_lap_count        = RESET_STATE;
@@ -939,6 +998,12 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
                 int step = (bl_circle_dir == DIR_CW) ? d_hdg : -d_hdg;
                 bl_prev_hdg = bl_cached_hdg;
                 bl_circle_accum_deg += step;
+
+                if (bl_circle_accum_deg <= P10_BL_CIRCLE_FLIP_DEG)
+                {
+                    bl_circle_dir = (bl_circle_dir == DIR_CW) ? DIR_CCW : DIR_CW;
+                    bl_circle_accum_deg = -bl_circle_accum_deg;
+                }
 
                 while (bl_circle_accum_deg >= P10_BL_LAP_DEGREES)
                 {

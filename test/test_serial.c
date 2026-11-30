@@ -1304,6 +1304,115 @@ void test_project10_tof_guard_toggle_and_extended_tel(void)
     TEST_PASS();
 }
 
+void test_arcade_g_zero_buffering_burst(void)
+{
+    TEST_CASE("Arcade G Zero-Buffering Latest-State-Wins & Soft-Stop G5510");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 0, 0);
+    Init_BNO055();
+    time_ticks_5ms = 200;
+    bat_voltage_hundredths = 800; ADC_Bat = 820;
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    UCA0IFG |= UCTXIFG;
+    iot_fsm_state = IOT_STATE_READY;
+
+    // 1. Burst 4 concatenated G commands while idle -> collapses to 1 latest queued entry (G9520 Fast Fwd)
+    Inject_UCA0_String("+IPD,0,40:^1234G6510^1234G7510^1234G8510^1234G9520\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(iot_cmd_queue_count, 1);
+
+    time_ticks_5ms += 1; Run_Project_9();
+    ASSERT_EQ(iot_cmd_queue_count, 0);
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_EQ(DAC_target, Cal_Get_Speed_DAC(SPEED_TIER_FAST));
+    ASSERT_EQ(strcmp(p10_last_cmd_5, "G9520"), 0);
+
+    // 2. Burst 3 concatenated G commands mid-drive -> active state updates in-place with zero queuing
+    Inject_UCA0_String("+IPD,0,30:^1234G5110^1234G5210^1234G5900\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(iot_cmd_queue_count, 0);
+    for (int i = 0; i < P7_DEADTIME_TICKS + 2; i++) { time_ticks_5ms += 1; Run_Project_9(); }
+    ASSERT_EQ(DAC_target, Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0 && RIGHT_REVERSE_SPEED > 0);
+    ASSERT_EQ(strcmp(p10_last_cmd_5, "G5900"), 0);
+
+    // 3. Neutral arcade stick (^1234G5510) immediately halts motors & drops to READY
+    Inject_UCA0_String("+IPD,0,10:^1234G5510\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+    ASSERT_EQ(iot_cmd_queue_count, 0);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+    ASSERT_EQ(DAC_target, DAC_BRAKE_VALUE);
+
+    TEST_PASS();
+}
+
+void test_project10_tof_stop_calibration_and_fram(void)
+{
+    TEST_CASE("ToF Close-Stop Calibration ^1234T0002 (Median+15mm), FRAM & ^1234T0003 Reset");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 45, 0);
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 70);
+    Mock_I2C_Set_VL53L0X_Ready(TRUE);
+    Init_BNO055(); Init_VL53L0X();
+    time_ticks_5ms = 200;
+    bat_voltage_hundredths = 800; ADC_Bat = 820;
+    Init_Menus(); Init_Motors_PWM(); Init_Vehicle_Calibration(); Init_Serial();
+    iot_fsm_state = IOT_STATE_READY;
+
+    // Place car 70mm raw (+6 offset = 76mm + 15mm coast safety margin = 91mm) and send T0002
+    Inject_UCA0_String("+IPD,0,10:^1234T0002\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(cal_state, CAL_STATE_TOF_STOP_CAL);
+    for (int i = 0; i < 8 && cal_state == CAL_STATE_TOF_STOP_CAL; i++)
+    {
+        time_ticks_5ms += 1;
+        Run_Calibration_Tick();
+    }
+    ASSERT_EQ(cal_state, CAL_STATE_TOF_STOP_DONE);
+    ASSERT_EQ(car_cal.tof_stop_mm, 91U);
+    ASSERT_TRUE(iot_tof_guard_enabled);
+
+    // FRAM restore verification
+    car_cal.tof_stop_mm = 250U;
+    Init_Vehicle_Calibration();
+    ASSERT_EQ(car_cal.tof_stop_mm, 91U);
+
+    // Extended #TEL advertises calibrated S=91
+    char tel[96];
+    IoT_Format_Telemetry_Line(tel, sizeof(tel));
+    ASSERT_TRUE(strstr(tel, " S=91") != NULL);
+
+    // Driving forward at 110mm raw (116mm cal > 91mm) stays moving; 80mm raw (86mm <= 91mm) stops
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 110);
+    Inject_UCA0_String("+IPD,0,10:^1234F0003\r\n");
+    Process_Serial_IO();
+    for (int i = 0; i < 20; i++) { time_ticks_5ms += 1; Run_Project_9(); }
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_EXECUTING_CMD);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0);
+
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 80);
+    for (int i = 0; i < 20 && iot_fsm_state == IOT_STATE_EXECUTING_CMD; i++)
+    {
+        time_ticks_5ms += 1;
+        Run_Project_9();
+    }
+    ASSERT_EQ(iot_fsm_state, IOT_STATE_READY);
+    ASSERT_EQ(strcmp(iot_active_cmd_str, " TOF STOP "), 0);
+
+    // Reset back to default 130mm via ^1234T0003
+    Inject_UCA0_String("+IPD,0,10:^1234T0003\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(car_cal.tof_stop_mm, DEFAULT_TOF_STOP_MM);
+
+    TEST_PASS();
+}
+
 void Run_Serial_Tests(void)
 {
     TEST_SUITE_START("Dual-UART Driver & Project 10 ESP32-WROOM IoT Engine");
@@ -1334,4 +1443,6 @@ void Run_Serial_Tests(void)
     test_project10_ir_cal_fram_and_waiting_input();
     test_project10_pad_arrival_clear_and_course_reset();
     test_project10_tof_guard_toggle_and_extended_tel();
+    test_arcade_g_zero_buffering_burst();
+    test_project10_tof_stop_calibration_and_fram();
 }

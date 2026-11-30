@@ -78,6 +78,19 @@
 #define DEFAULT_TOF_OFFSET_MM        (6)     // Empirically discovered +6mm sensor standoff offset
 #endif
 
+#ifndef DEFAULT_TOF_STOP_MM
+#define DEFAULT_TOF_STOP_MM          (130U)  // Default calibrated forward collision stop distance (mm)
+#endif
+
+#define TOF_STOP_MIN_MM              (35U)
+#define TOF_STOP_MAX_MM              (600U)
+#define TOF_STOP_COAST_MARGIN_MM     (15U)   // Braking-coast safety buffer added on calibration
+#define TOF_STOP_CAL_SAMPLES         (3U)
+#define TOF_STOP_CAL_TIMEOUT_TICKS   (120U)  // 600ms max capture window
+#define TOF_STOP_DONE_HOLD_TICKS     (400U)  // 2.0s LCD confirmation hold
+#define SUITE_TOF_CLEARANCE_MIN_MM   (220U)  // Min front clearance required for 3-speed trim legs
+#define SUITE_TOF_CHECK_TIMEOUT_TICKS (60U)  // 300ms timeout fallback for post-align ToF confirm
+
 // Base PWM duty values (Timer B3 CCR registers, period = PWM_PERIOD = 1000)
 // PWM IS NEVER USED FOR SPEED CONTROL. SPEED IS CONTROLLED BY SAC3 12-BIT DAC.
 #define CAL_PWM_FULL                 (PWM_FULL)
@@ -99,9 +112,27 @@
 // Precision Turn Parameters
 #define TURN_DECEL_ANGLE_DEG         (25)    // Begin deceleration when within 25 degrees
 #define TURN_DEADBAND_DEG            (2)     // Stop/snub trigger threshold (+/- 2 deg)
-#define TURN_SETTLE_TOL_DEG          (2)     // Post-settle overshoot tolerance (+/- 2 deg)
-#define TURN_SETTLE_TICKS            (20)    // 100ms stationary settle before error check
-#define TURN_MAX_CORR_ATTEMPTS       (4)     // Max overshoot micro-correction passes
+#define TURN_SETTLE_TOL_DEG          (3)     // Post-settle overshoot tolerance (+/- 3 deg)
+#define TURN_SETTLE_TICKS            (22)    // 110ms stationary settle before error check
+#define TURN_MAX_CORR_ATTEMPTS       (3)     // Max overshoot micro-correction passes
+#define TURN_SNUB_MIN_YAW_DPS        (90)    // Apply active counter-torque snub only if |yaw| > 90 dps
+#define TURN_SNUB_STOP_YAW_DPS       (25)    // Cut snub early once |yaw| drops <= 25 dps
+#define TURN_SNUB_FAST_YAW_DPS       (200)
+#define TURN_SNUB_FAST_EXTRA_TICKS   (4U)
+#define TURN_SNUB_MED_EXTRA_TICKS    (2U)
+#define TURN_SLOW_ZONE_DEG           (55)
+#define TURN_GLIDE_ZONE_DEG          (20)
+#define TURN_GLIDE_STALL_DPS         (12)
+#define TURN_CORR_STALL_TICKS        (8U)
+#define TURN_CORR_STALL_DPS          (5)
+#define TURN_CORR_SMALL_ERR_DEG      (8)
+#define TURN_CORR_MED_ERR_DEG        (20)
+#define TURN_CORR_SMALL_MAX_TICKS    (26U)
+#define TURN_CORR_MED_MAX_TICKS      (45U)
+#define TURN_CORR_LARGE_MAX_TICKS    (75U)
+#define TURN_CORR_MIN_MAX_TICKS      (12U)
+#define TURN_CORR_COAST_MIN_DPS      (25)
+#define TURN_CORR_FAST_YAW_DPS       (50)
 #define CAL_PRE_START_TICKS          (300)   // 1.5s hands-off delay after button press
 
 // Unified Speed Tier System (all DAC voltages derived dynamically from Vmin)
@@ -132,9 +163,12 @@ typedef struct {
     unsigned int     phase_ticks;
     unsigned char    snub_ticks_target;
     unsigned char    snub_cw;
+    unsigned char    spin_cw;          // Active spin direction (1=CW, 0=CCW)
     unsigned char    corr_attempts;
     unsigned int     total_ticks;
     unsigned int     timeout_ticks;
+    int              corr_start_err;   // Signed error at start of correction jog
+    signed char      prev_settle_sign; // Prior settle error sign for oscillation damping
     int              first_settle_err;
     int              final_err_deg;
 } Cal_Turn_Session_t;
@@ -167,7 +201,9 @@ typedef enum {
     CAL_STATE_SUITE_SLOW_18CM_FWD,
     CAL_STATE_SUITE_SLOW_18CM_PAUSE,
     CAL_STATE_SUITE_SLOW_18CM_REV,
-    CAL_STATE_SUITE_DONE
+    CAL_STATE_SUITE_DONE,
+    CAL_STATE_TOF_STOP_CAL,
+    CAL_STATE_TOF_STOP_DONE
 } Cal_State_t;
 
 // Vehicle Active Calibration Structure
@@ -187,6 +223,7 @@ typedef struct {
     unsigned int flow_counts_per_cm;
     int          tof_offset_mm;
     int          turn_decel_deg;
+    unsigned int tof_stop_mm;
 } Vehicle_Calibration_t;
 
 extern Vehicle_Calibration_t car_cal;
@@ -199,10 +236,13 @@ extern volatile Cal_State_t cal_state;
 // on the MSP430 16-bit core.
 //------------------------------------------------------------------------------
 typedef struct {
-    int          turn_target_heading; // Active closed-loop turn target heading
-    int          trim_heading_error;  // Straight-line drift error after last trim run
-    unsigned int pre_start_ticks_left;// Countdown ticks remaining in pre-start delay
-    Cal_State_t  pre_start_next_state;// Target state once pre-start delay completes
+    int           turn_target_heading;  // Active closed-loop turn target heading
+    int           trim_heading_error;   // Straight-line drift error after last trim run
+    unsigned int  pre_start_ticks_left; // Countdown ticks remaining in pre-start delay
+    Cal_State_t   pre_start_next_state; // Target state once pre-start delay completes
+    unsigned char suite_blocked_abort;  // Non-zero if Suite stopped due to close obstacle
+    unsigned char tof_cal_ok;           // Non-zero if last ToF stop calibration succeeded
+    unsigned int  tof_cal_saved_mm;     // Active calibrated ToF stop threshold (mm)
 } Cal_Display_Snapshot_t;
 
 void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out);
@@ -236,5 +276,7 @@ void Run_Calibration_Tick(void);
 unsigned char Is_Calibration_Active(void);
 void Stop_Calibration(void);
 void Start_Motor_Suite(unsigned char target_serial_port);
+void Start_Tof_Stop_Calibration(unsigned char target_serial_port, unsigned char use_pre_delay);
+void Reset_Tof_Stop_Default(void);
 
 #endif /* CALIBRATION_H_ */

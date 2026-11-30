@@ -17,6 +17,7 @@
 #include "Include/ports.h"
 #include "Include/functions.h"
 #include "Include/bno055.h"
+#include "Include/serial.h"
 
 // Connection and live telemetry flags
 unsigned char bno055_present     = FALSE;
@@ -58,6 +59,7 @@ static unsigned char SCL_High_CheckStretch(void)
         {
             return FALSE;
         }
+        Serial_Poll_UCA0_RX();
     }
     return TRUE;
 }
@@ -120,6 +122,7 @@ void I2C_Bus_Recover(void)
             __delay_cycles(200);
             SCL_High_CheckStretch();
             __delay_cycles(200);
+            Serial_Poll_UCA0_RX();
         }
 
         // Issue a clean STOP condition at the end of the 9-clock frame
@@ -393,6 +396,7 @@ unsigned char I2C_Write_Byte(unsigned char data)
 
         SCL_Low();
         I2C_DELAY();
+        Serial_Poll_UCA0_RX();
         data <<= 1;
     }
 
@@ -410,6 +414,7 @@ unsigned char I2C_Write_Byte(unsigned char data)
 
     SCL_Low();
     I2C_DELAY();
+    Serial_Poll_UCA0_RX();
 
     return ack;
 }
@@ -442,6 +447,7 @@ unsigned char I2C_Read_Byte(unsigned char ack)
 
         SCL_Low();
         I2C_DELAY();
+        Serial_Poll_UCA0_RX();
     }
 
     if (ack)
@@ -464,6 +470,7 @@ unsigned char I2C_Read_Byte(unsigned char ack)
     __delay_cycles(160); // Hold ACK/NACK 20us after SCL falling edge before releasing SDA!
     SDA_High();
     I2C_DELAY();
+    Serial_Poll_UCA0_RX();
 
     return data;
 }

@@ -302,7 +302,7 @@ void test_fsm_sw1_ir_cal_1500ms_and_sw2_reset(void)
 
 void test_fsm_sw1_and_sw2_calibration_modes_toggle(void)
 {
-    TEST_CASE("Band 1 Read-Only & Band 3 Motor Suite SW1 Toggle + SW2 Emergency Stop");
+    TEST_CASE("Band 1 ToF Stop Cal & Band 3 Motor Suite SW1 Trigger + SW2 Abort");
 
     Mock_Reset_All_Registers();
     Init_Motors_PWM();
@@ -310,10 +310,15 @@ void test_fsm_sw1_and_sw2_calibration_modes_toggle(void)
     fsm_reset_modes();
     Stop_Calibration();
 
-    // Band 1 Sensors is strictly read-only on SW1; SW2 resets Flow origin
+    // Band 1 Sensors SW1 starts 1.5s delayed ToF stop calibration; SW2 cancels cleanly
     ADC_Thumb = 300;
     Run_Selected_Test_Mode();
     sw1_pressed_flag = TRUE;
+    Switches_Process();
+    ASSERT_TRUE(Is_Calibration_Active());
+    ASSERT_EQ(cal_state, CAL_STATE_PRE_START_DELAY);
+
+    sw2_pressed_flag = TRUE;
     Switches_Process();
     ASSERT_FALSE(Is_Calibration_Active());
 

@@ -41,7 +41,8 @@ Vehicle_Calibration_t fram_cal = {
     DEFAULT_CRAWL_TRIM_RIGHT,
     DEFAULT_FLOW_COUNTS_PER_CM,
     DEFAULT_TOF_OFFSET_MM,
-    DEFAULT_TURN_DECEL_DEG
+    DEFAULT_TURN_DECEL_DEG,
+    DEFAULT_TOF_STOP_MM
 };
 
 #pragma PERSISTENT(fram_cal_magic)
@@ -52,7 +53,6 @@ Vehicle_Calibration_t car_cal;
 volatile Cal_State_t cal_state = CAL_STATE_IDLE;
 
 // Internal state tracking
-static unsigned char cal_output_port = SERIAL_PORT_UCA1;
 static unsigned int  cal_ticks = 0;
 static unsigned int  cal_sub_timer = 0;
 static unsigned int  current_dac = DAC_INIT_VALUE;
@@ -73,46 +73,17 @@ static int           cached_cal_heading = 0;
 static int           cached_cal_yaw = 0;
 static unsigned char imu_poll_div = 0;
 static unsigned char flow_poll_div = 0;
+static unsigned char suite_tof_phase = 0;
+static unsigned char suite_tof_blocked_hits = 0;
+static unsigned char suite_blocked_abort = FALSE;
+static unsigned char tof_cal_flushed = FALSE;
+static unsigned char tof_cal_count = 0;
+static unsigned int  tof_cal_samples[TOF_STOP_CAL_SAMPLES];
+static unsigned char tof_cal_ok = FALSE;
 
 extern volatile unsigned int time_ticks_5ms;
 extern volatile unsigned char display_changed;
 extern char display_line[DISPLAY_LINES][MAX_CHARS];
-
-//------------------------------------------------------------------------------
-// Helper: Print formatted string over designated telemetry port (USB or Wi-Fi)
-//------------------------------------------------------------------------------
-static void Cal_Puts(const char *str)
-{
-    Serial_Puts(SERIAL_PORT_UCA1, str);
-    if (cal_output_port == SERIAL_PORT_UCA0)
-    {
-        Serial_Puts(SERIAL_PORT_UCA0, str);
-    }
-}
-// Helper functions for printing hex values
-static void Serial_Print_Hex_Byte_Port(unsigned char port, unsigned char val)
-{
-    static const char hex_chars[] = "0123456789ABCDEF";
-    char buf[3];
-    buf[0] = hex_chars[(val >> 4) & 0x0F];
-    buf[1] = hex_chars[val & 0x0F];
-    buf[2] = '\0';
-    Serial_Puts(SERIAL_PORT_UCA1, buf);
-    if (port == SERIAL_PORT_UCA0)
-    {
-        Serial_Puts(SERIAL_PORT_UCA0, buf);
-    }
-}
-
-static void Serial_Print_Hex_Word_Port(unsigned char port, unsigned int val)
-{
-    Serial_Print_Hex_Byte_Port(port, (unsigned char)(val >> 8));
-    Serial_Print_Hex_Byte_Port(port, (unsigned char)(val & 0xFF));
-}
-
-#define Serial_Print_Hex_Byte(v) Serial_Print_Hex_Byte_Port(cal_output_port, (v))
-#define Serial_Print_Hex_Word(v) Serial_Print_Hex_Word_Port(cal_output_port, (v))
-
 
 //------------------------------------------------------------------------------
 // Helper: Unified Speed Tier & Trim Accessors (Zero arbitrary DAC constants)
@@ -263,18 +234,12 @@ void Cal_Drive_Straight_Locked(Cal_Speed_Tier_t tier, int target_heading,
                            cur_heading, yaw_rate, is_forward);
 }
 
-static void Apply_Trimmed_Spin_CW(void)
+static void Apply_Trimmed_Spin(unsigned char cw)
 {
     unsigned int eff_l = (PWM_FULL > car_cal.pwm_trim_left) ? (PWM_FULL - car_cal.pwm_trim_left) : PWM_FULL;
     unsigned int eff_r = (PWM_FULL > car_cal.pwm_trim_right) ? (PWM_FULL - car_cal.pwm_trim_right) : PWM_FULL;
-    Spin_Clockwise(eff_l, eff_r);
-}
-
-static void Apply_Trimmed_Spin_CCW(void)
-{
-    unsigned int eff_l = (PWM_FULL > car_cal.pwm_trim_left) ? (PWM_FULL - car_cal.pwm_trim_left) : PWM_FULL;
-    unsigned int eff_r = (PWM_FULL > car_cal.pwm_trim_right) ? (PWM_FULL - car_cal.pwm_trim_right) : PWM_FULL;
-    Spin_Counterclockwise(eff_l, eff_r);
+    if (cw) Spin_Clockwise(eff_l, eff_r);
+    else    Spin_Counterclockwise(eff_l, eff_r);
 }
 
 //------------------------------------------------------------------------------
@@ -408,9 +373,12 @@ void Cal_Turn_Start_Tier(Cal_Turn_Session_t *s, int start_heading, int delta_deg
     s->phase_ticks       = 0;
     s->snub_ticks_target = 0;
     s->snub_cw           = 0;
+    s->spin_cw           = (delta_deg >= 0) ? 1U : 0U;
     s->corr_attempts     = 0;
     s->total_ticks       = 0;
     s->timeout_ticks     = (timeout_ticks > 0) ? timeout_ticks : 800U;
+    s->corr_start_err    = 0;
+    s->prev_settle_sign  = 0;
     s->first_settle_err  = 0;
     s->final_err_deg     = 0;
 
@@ -478,35 +446,45 @@ unsigned char Cal_Turn_Step(Cal_Turn_Session_t *s, int cur_heading, int yaw_rate
         {
             int decel_cfg    = (car_cal.turn_decel_deg >= 6 && car_cal.turn_decel_deg <= 45)
                                ? car_cal.turn_decel_deg : DEFAULT_TURN_DECEL_DEG;
-            int crawl_thresh = decel_cfg + 10;    // 35 deg at default 25
-            int slow_thresh  = crawl_thresh << 1; // 70 deg at default 25
             int delta_cfg    = decel_cfg - DEFAULT_TURN_DECEL_DEG;
             int trim_lead    = (delta_cfg >= 0) ? (delta_cfg >> 1) : -((-delta_cfg) >> 1);
             int lead_deg     = 2 + (abs_yaw >> 3) + trim_lead;
             if (lead_deg < 2)  lead_deg = 2;
-            if (lead_deg > 30) lead_deg = 30;
+            if (lead_deg > 28) lead_deg = 28;
 
             if (s->direct_lock && (abs_err <= TURN_DEADBAND_DEG || abs_err <= lead_deg))
             {
-                s->snub_ticks_target = (abs_yaw > 250) ? 7 : (abs_yaw > 120) ? 6 : (abs_yaw > 45) ? 4 : 2;
-                s->snub_cw           = (err < 0) ? 1 : 0; // Counter-torque opposes error side
-                s->phase_ticks       = 0;
-                s->phase             = TURN_PHASE_SNUB;
-                Set_DAC_Target(Cal_Get_Speed_DAC((s->snub_ticks_target >= 6) ? SPEED_TIER_SLOW : SPEED_TIER_CRAWL));
-                if (s->snub_cw) Apply_Trimmed_Spin_CW();
-                else Apply_Trimmed_Spin_CCW();
+                if (abs_yaw > TURN_SNUB_MIN_YAW_DPS)
+                {
+                    unsigned char moving_cw = (yaw_rate > 0) ? 1U : ((yaw_rate < 0) ? 0U : s->spin_cw);
+                    unsigned char extra     = (abs_yaw > TURN_SNUB_FAST_YAW_DPS)
+                                              ? TURN_SNUB_FAST_EXTRA_TICKS : TURN_SNUB_MED_EXTRA_TICKS;
+                    s->snub_ticks_target = (unsigned char)(P7_DEADTIME_TICKS + extra);
+                    s->snub_cw           = moving_cw ? 0U : 1U;
+                    s->phase_ticks       = 0;
+                    s->phase             = TURN_PHASE_SNUB;
+                    Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
+                    Apply_Trimmed_Spin(s->snub_cw);
+                }
+                else
+                {
+                    All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    s->phase_ticks = 0;
+                    s->phase       = TURN_PHASE_SETTLE;
+                }
             }
             else
             {
-                if (!s->direct_lock || abs_err > slow_thresh)
+                if (!s->direct_lock || abs_err > TURN_SLOW_ZONE_DEG)
                 {
                     Set_DAC_Target(Cal_Get_Speed_DAC(s->max_tier));
                 }
-                else if (abs_err > crawl_thresh)
+                else if (abs_err > TURN_GLIDE_ZONE_DEG)
                 {
                     Set_DAC_Target(Cal_Get_Speed_DAC((s->max_tier < SPEED_TIER_SLOW) ? s->max_tier : SPEED_TIER_SLOW));
                 }
-                else if (abs_err > 6 && s->phase_ticks >= 25 && abs_yaw < 5)
+                else if (abs_yaw < TURN_GLIDE_STALL_DPS && s->phase_ticks >= 4U)
                 {
                     Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
                 }
@@ -515,22 +493,19 @@ unsigned char Cal_Turn_Step(Cal_Turn_Session_t *s, int cur_heading, int yaw_rate
                     Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
                 }
 
-                if (s->direct_lock)
-                {
-                    if (err > 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
-                else
-                {
-                    if (s->cmd_dir >= 0) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
+                s->spin_cw = s->direct_lock ? ((err > 0) ? 1U : 0U) : ((s->cmd_dir >= 0) ? 1U : 0U);
+                Apply_Trimmed_Spin(s->spin_cw);
             }
             break;
         }
 
         case TURN_PHASE_SNUB:
-            if (s->phase_ticks >= s->snub_ticks_target)
+        {
+            unsigned char yaw_arrested = (s->snub_cw == 0U)
+                                         ? ((yaw_rate <= TURN_SNUB_STOP_YAW_DPS) ? TRUE : FALSE)
+                                         : ((yaw_rate >= -TURN_SNUB_STOP_YAW_DPS) ? TRUE : FALSE);
+            if (s->phase_ticks >= s->snub_ticks_target ||
+                (s->phase_ticks > P7_DEADTIME_TICKS && yaw_arrested))
             {
                 All_Motors_Off();
                 Set_DAC_Target(DAC_BRAKE_VALUE);
@@ -539,10 +514,10 @@ unsigned char Cal_Turn_Step(Cal_Turn_Session_t *s, int cur_heading, int yaw_rate
             }
             else
             {
-                if (s->snub_cw) Apply_Trimmed_Spin_CW();
-                else Apply_Trimmed_Spin_CCW();
+                Apply_Trimmed_Spin(s->snub_cw);
             }
             break;
+        }
 
         case TURN_PHASE_SETTLE:
             All_Motors_Off();
@@ -559,53 +534,62 @@ unsigned char Cal_Turn_Step(Cal_Turn_Session_t *s, int cur_heading, int yaw_rate
                     s->phase = TURN_PHASE_DONE;
                     return TRUE;
                 }
-                // Overshoot or undershoot outside deadband -> active self-correction pass
+                // Overshoot or undershoot outside tolerance -> ballistic micro-jog pass
                 s->corr_attempts++;
-                s->phase_ticks = 0;
-                s->snub_cw     = (err > 0) ? 1 : 0; // Store initial correction direction (1=CW, 0=CCW)
-                s->phase       = TURN_PHASE_CORRECT;
+                s->corr_start_err = err;
+                s->phase_ticks    = 0;
+                s->snub_cw        = (err > 0) ? 1U : 0U;
+                s->phase          = TURN_PHASE_CORRECT;
                 Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
-                if (err > 0) Apply_Trimmed_Spin_CW();
-                else Apply_Trimmed_Spin_CCW();
+                Apply_Trimmed_Spin(s->snub_cw);
             }
             break;
 
         case TURN_PHASE_CORRECT:
         {
+            unsigned int abs_start = (unsigned int)((s->corr_start_err < 0) ? -s->corr_start_err : s->corr_start_err);
+            unsigned char oscillated = (s->prev_settle_sign != 0 &&
+                                        ((s->corr_start_err > 0 && s->prev_settle_sign < 0) ||
+                                         (s->corr_start_err < 0 && s->prev_settle_sign > 0)))
+                                       ? TRUE : FALSE;
+            unsigned int max_corr_ticks;
             unsigned char crossed_target = ((s->snub_cw && err <= 0) || (!s->snub_cw && err >= 0)) ? TRUE : FALSE;
-            if (s->phase_ticks >= 100)
+            unsigned char coast_cutoff;
+            unsigned char fast_cutoff;
+
+            if (abs_start <= TURN_CORR_SMALL_ERR_DEG)      max_corr_ticks = TURN_CORR_SMALL_MAX_TICKS;
+            else if (abs_start <= TURN_CORR_MED_ERR_DEG)   max_corr_ticks = TURN_CORR_MED_MAX_TICKS;
+            else                                           max_corr_ticks = TURN_CORR_LARGE_MAX_TICKS;
+
+            if (oscillated)
             {
+                max_corr_ticks -= (max_corr_ticks >> 2);
+                if (max_corr_ticks < TURN_CORR_MIN_MAX_TICKS) max_corr_ticks = TURN_CORR_MIN_MAX_TICKS;
+            }
+
+            coast_cutoff = (abs_yaw >= TURN_CORR_COAST_MIN_DPS &&
+                            abs_err <= (int)(abs_start >> 1) &&
+                            abs_err <= TURN_CORR_SMALL_ERR_DEG) ? TRUE : FALSE;
+            fast_cutoff  = (abs_yaw > TURN_CORR_FAST_YAW_DPS &&
+                            abs_err <= (TURN_SETTLE_TOL_DEG + (abs_yaw >> 4))) ? TRUE : FALSE;
+
+            if (s->phase_ticks >= max_corr_ticks || abs_err <= TURN_DEADBAND_DEG ||
+                crossed_target || coast_cutoff || fast_cutoff)
+            {
+                s->prev_settle_sign = (s->corr_start_err > 0) ? 1 : -1;
                 All_Motors_Off();
                 Set_DAC_Target(DAC_BRAKE_VALUE);
                 s->phase_ticks = 0;
                 s->phase = TURN_PHASE_SETTLE;
             }
-            else if (abs_err <= 2 || crossed_target || (abs_yaw > 45 && abs_err <= 8))
-            {
-                if (abs_yaw > 35)
-                {
-                    s->snub_ticks_target = (abs_yaw > 100) ? 3 : 2;
-                    s->snub_cw           = (s->snub_cw ? 0 : 1);
-                    s->phase_ticks       = 0;
-                    s->phase             = TURN_PHASE_SNUB;
-                    Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
-                    if (s->snub_cw) Apply_Trimmed_Spin_CW();
-                    else Apply_Trimmed_Spin_CCW();
-                }
-                else
-                {
-                    All_Motors_Off();
-                    Set_DAC_Target(DAC_BRAKE_VALUE);
-                    s->phase_ticks = 0;
-                    s->phase = TURN_PHASE_SETTLE;
-                }
-            }
             else
             {
-                // Breakaway pulse while stalled outside deadband; drop right back to CRAWL once turning
-                Set_DAC_Target(Cal_Get_Speed_DAC((s->phase_ticks >= 10 && abs_yaw < 5 && abs_err > TURN_SETTLE_TOL_DEG) ? SPEED_TIER_SLOW : SPEED_TIER_CRAWL));
-                if (s->snub_cw) Apply_Trimmed_Spin_CW();
-                else Apply_Trimmed_Spin_CCW();
+                Cal_Speed_Tier_t jog_tier = (s->phase_ticks >= TURN_CORR_STALL_TICKS &&
+                                             abs_yaw < TURN_CORR_STALL_DPS &&
+                                             abs_err > TURN_SETTLE_TOL_DEG)
+                                            ? SPEED_TIER_SLOW : SPEED_TIER_CRAWL;
+                Set_DAC_Target(Cal_Get_Speed_DAC(jog_tier));
+                Apply_Trimmed_Spin(s->snub_cw);
             }
             break;
         }
@@ -707,24 +691,32 @@ void Init_Vehicle_Calibration(void)
             car_cal.crawl_trim_left  = DEFAULT_CRAWL_TRIM_LEFT;
             car_cal.crawl_trim_right = DEFAULT_CRAWL_TRIM_RIGHT;
         }
+        if (car_cal.tof_stop_mm < TOF_STOP_MIN_MM || car_cal.tof_stop_mm > TOF_STOP_MAX_MM)
+        {
+            car_cal.tof_stop_mm = DEFAULT_TOF_STOP_MM;
+        }
     }
     else
     {
-        car_cal.dac_vmin_left       = DEFAULT_DAC_VMIN_LEFT;
-        car_cal.dac_vmin_right      = DEFAULT_DAC_VMIN_RIGHT;
-        car_cal.trim_fast_left      = DEFAULT_TRIM_FAST_LEFT;
-        car_cal.trim_fast_right     = DEFAULT_TRIM_FAST_RIGHT;
-        car_cal.trim_med_left       = DEFAULT_TRIM_MED_LEFT;
-        car_cal.trim_med_right      = DEFAULT_TRIM_MED_RIGHT;
-        car_cal.trim_slow_left      = DEFAULT_TRIM_SLOW_LEFT;
-        car_cal.trim_slow_right     = DEFAULT_TRIM_SLOW_RIGHT;
-        car_cal.pwm_trim_left       = DEFAULT_PWM_TRIM_LEFT;
-        car_cal.pwm_trim_right      = DEFAULT_PWM_TRIM_RIGHT;
-        car_cal.crawl_trim_left     = DEFAULT_CRAWL_TRIM_LEFT;
-        car_cal.crawl_trim_right    = DEFAULT_CRAWL_TRIM_RIGHT;
-        car_cal.flow_counts_per_cm  = DEFAULT_FLOW_COUNTS_PER_CM;
-        car_cal.tof_offset_mm       = DEFAULT_TOF_OFFSET_MM;
-        car_cal.turn_decel_deg      = DEFAULT_TURN_DECEL_DEG;
+        static const Vehicle_Calibration_t default_cal = {
+            DEFAULT_DAC_VMIN_LEFT,
+            DEFAULT_DAC_VMIN_RIGHT,
+            DEFAULT_TRIM_FAST_LEFT,
+            DEFAULT_TRIM_FAST_RIGHT,
+            DEFAULT_TRIM_MED_LEFT,
+            DEFAULT_TRIM_MED_RIGHT,
+            DEFAULT_TRIM_SLOW_LEFT,
+            DEFAULT_TRIM_SLOW_RIGHT,
+            DEFAULT_PWM_TRIM_LEFT,
+            DEFAULT_PWM_TRIM_RIGHT,
+            DEFAULT_CRAWL_TRIM_LEFT,
+            DEFAULT_CRAWL_TRIM_RIGHT,
+            DEFAULT_FLOW_COUNTS_PER_CM,
+            DEFAULT_TOF_OFFSET_MM,
+            DEFAULT_TURN_DECEL_DEG,
+            DEFAULT_TOF_STOP_MM
+        };
+        car_cal = default_cal;
     }
     cal_state = CAL_STATE_IDLE;
 }
@@ -755,11 +747,14 @@ void Save_Vehicle_Calibration_To_FRAM(void)
 void Get_Cal_Display_Snapshot(Cal_Display_Snapshot_t *out)
 {
     if (!out) return;
-    out->turn_target_heading = turn_target_heading;
-    out->trim_heading_error  = trim_heading_error;
+    out->turn_target_heading  = turn_target_heading;
+    out->trim_heading_error   = trim_heading_error;
     out->pre_start_ticks_left = (cal_state == CAL_STATE_PRE_START_DELAY && CAL_PRE_START_TICKS > cal_sub_timer) ?
                                 (CAL_PRE_START_TICKS - cal_sub_timer) : 0;
     out->pre_start_next_state = pre_start_next_state;
+    out->suite_blocked_abort  = suite_blocked_abort;
+    out->tof_cal_ok           = tof_cal_ok;
+    out->tof_cal_saved_mm     = car_cal.tof_stop_mm;
 }
 
 //------------------------------------------------------------------------------
@@ -772,7 +767,7 @@ unsigned char Is_Calibration_Active(void)
 
 unsigned char Is_Calibration_Finished_Hold(void)
 {
-    return (cal_state == CAL_STATE_SUITE_DONE);
+    return (cal_state == CAL_STATE_SUITE_DONE || cal_state == CAL_STATE_TOF_STOP_DONE);
 }
 
 unsigned char Cal_Accessed_I2C_This_Tick(void)
@@ -784,7 +779,7 @@ unsigned char Cal_Accessed_I2C_This_Tick(void)
 
 static void Start_With_Pre_Delay(Cal_State_t next_state, unsigned char target_serial_port)
 {
-    cal_output_port = target_serial_port;
+    (void)target_serial_port;
     All_Motors_Off();
     Set_DAC_Target(DAC_BRAKE_VALUE);
     pre_start_next_state = next_state;
@@ -818,7 +813,42 @@ void Start_Master_Autonomous_Calibration(unsigned char target_serial_port)
 void Start_Motor_Suite(unsigned char target_serial_port)
 {
     Start_With_Pre_Delay(CAL_STATE_SUITE_INIT, target_serial_port);
-    Cal_Puts("\r\n[SUITE] 3-Speed Start (1.5s delay)\r\n");
+}
+
+//------------------------------------------------------------------------------
+// Function: Start_Tof_Stop_Calibration
+// Description: Captures 3 fresh VL53L0X samples at the robot's stationary
+//              placement and saves median + offset + 15mm coast margin to FRAM.
+//------------------------------------------------------------------------------
+void Start_Tof_Stop_Calibration(unsigned char target_serial_port, unsigned char use_pre_delay)
+{
+    (void)target_serial_port;
+    All_Motors_Off();
+    Set_DAC_Target(DAC_BRAKE_VALUE);
+    tof_cal_flushed = FALSE;
+    tof_cal_count   = 0U;
+    tof_cal_ok      = FALSE;
+    if (use_pre_delay)
+    {
+        Start_With_Pre_Delay(CAL_STATE_TOF_STOP_CAL, target_serial_port);
+    }
+    else
+    {
+        pre_start_next_state = CAL_STATE_IDLE;
+        cal_ticks            = 0;
+        cal_sub_timer        = 0;
+        imu_poll_div         = 0;
+        flow_poll_div        = 0;
+        cal_state            = CAL_STATE_TOF_STOP_CAL;
+        Display_Trigger_Backlight();
+        display_changed      = TRUE;
+    }
+}
+
+void Reset_Tof_Stop_Default(void)
+{
+    car_cal.tof_stop_mm = DEFAULT_TOF_STOP_MM;
+    Save_Vehicle_Calibration_To_FRAM();
 }
 
 static void Cal_Halt_Brake(void)
@@ -838,9 +868,6 @@ static void Cal_Suite_Step_Vmin_Ramp(unsigned int l_pwm, unsigned int r_pwm, int
         if (++consec_breakaway >= 2)
         {
             *out_vmin = current_dac;
-            Cal_Puts("[SUITE] Vmin: ");
-            Serial_Print_Hex_Word(current_dac);
-            Cal_Puts("\r\n");
             cal_sub_timer = 0;
             cal_state = hold_state;
             return;
@@ -989,7 +1016,9 @@ void Run_Calibration_Tick(void)
     cal_sub_timer++;
 
     // Smart IMU polling cadence: 100ms (20 ticks) in static waits/done holds, 10ms (2 ticks) in active control
-    if (cal_state == CAL_STATE_PRE_START_DELAY || Is_Calibration_Finished_Hold())
+    if (cal_state == CAL_STATE_PRE_START_DELAY ||
+        cal_state == CAL_STATE_TOF_STOP_CAL ||
+        Is_Calibration_Finished_Hold())
     {
         imu_interval = (cal_state == CAL_STATE_PRE_START_DELAY && cal_sub_timer >= (CAL_PRE_START_TICKS - 3)) ? 1 : 20;
     }
@@ -1034,6 +1063,7 @@ void Run_Calibration_Tick(void)
         //----------------------------------------------------------------------
         case CAL_STATE_SUITE_INIT:
             suite_start_heading = heading;
+            suite_blocked_abort = FALSE;
             current_dac = DAC_INIT_VALUE;
             Set_DAC_Target(current_dac);
             cal_sub_timer = 0;
@@ -1041,7 +1071,6 @@ void Run_Calibration_Tick(void)
             consec_breakaway = 0;
             Move_Forward(PWM_DRIVE_LEFT, WHEEL_OFF);
             cal_state = CAL_STATE_SUITE_VMIN_L_RUN;
-            Cal_Puts("\r\n[SUITE] Vmin Left Ramp Start\r\n");
             break;
 
         case CAL_STATE_SUITE_VMIN_L_RUN:
@@ -1070,7 +1099,6 @@ void Run_Calibration_Tick(void)
                 consec_breakaway = 0;
                 Move_Forward(WHEEL_OFF, PWM_DRIVE_RIGHT);
                 cal_state = CAL_STATE_SUITE_VMIN_R_RUN;
-                Cal_Puts("[SUITE] Vmin Right Ramp Start\r\n");
             }
             break;
 
@@ -1092,9 +1120,11 @@ void Run_Calibration_Tick(void)
             break;
 
         // Re-align directly back to original suite_start_heading (no 360 room scan)
-        // and verify forward obstacle clearance before 3-speed runs.
+        // and verify fresh post-alignment ToF clearance before 3-speed runs.
         case CAL_STATE_SUITE_SCAN_INIT:
             cal_sub_timer = 0;
+            suite_tof_phase = 0;
+            suite_tof_blocked_hits = 0;
             Cal_Turn_Start(&cal_turn_sess, heading,
                            PID_Compute_Heading_Error(suite_start_heading, heading),
                            TRUE, 500U);
@@ -1102,26 +1132,72 @@ void Run_Calibration_Tick(void)
             break;
 
         case CAL_STATE_SUITE_SCAN_ALIGN:
-            if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
+            if (suite_tof_phase == 0U)
             {
-                All_Motors_Off();
-                Set_DAC_Target(DAC_BRAKE_VALUE);
-                cal_sub_timer = 0;
-                flow_poll_div = 0;
-                if (vl53l0x_present)
+                if (Cal_Turn_Step(&cal_turn_sess, heading, yaw_rate, 1U))
                 {
-                    unsigned int fwd_d = VL53L0X_Read_Distance_mm();
-                    cal_accessed_i2c = TRUE;
-                    if (fwd_d >= 20 && fwd_d < 220)
+                    Cal_Halt_Brake();
+                    cal_sub_timer = 0;
+                    flow_poll_div = 0;
+                    if (!vl53l0x_present)
                     {
-                        Save_Vehicle_Calibration_To_FRAM();
-                        Cal_Puts("[SUITE] Blocked ahead (<220mm)! Vmin saved.\r\n");
-                        Display_Trigger_Backlight();
-                        cal_state = CAL_STATE_SUITE_DONE;
+                        cal_state = CAL_STATE_SUITE_FAST_7CM_INIT;
+                    }
+                    else
+                    {
+                        suite_tof_phase = 1U;
+                        suite_tof_blocked_hits = 0U;
+                    }
+                }
+            }
+            else if (suite_tof_phase == 1U)
+            {
+                unsigned char fresh = FALSE;
+                Cal_Halt_Brake();
+                (void)VL53L0X_Poll_Distance_mm(&fresh);
+                cal_accessed_i2c = TRUE;
+                if (!fresh)
+                {
+                    (void)VL53L0X_Start_Range_Async();
+                }
+                suite_tof_phase = 2U;
+                cal_sub_timer = 0;
+            }
+            else
+            {
+                unsigned char fresh = FALSE;
+                unsigned int fwd_d;
+                Cal_Halt_Brake();
+                fwd_d = VL53L0X_Poll_Distance_mm(&fresh);
+                cal_accessed_i2c = TRUE;
+                if (fresh)
+                {
+                    if (vl53l0x_range_status == VL53L0X_RANGE_VALID &&
+                        fwd_d >= 20U && fwd_d < SUITE_TOF_CLEARANCE_MIN_MM)
+                    {
+                        if (++suite_tof_blocked_hits >= 2U)
+                        {
+                            suite_blocked_abort = TRUE;
+                            Save_Vehicle_Calibration_To_FRAM();
+                            IoT_Request_Telemetry();
+                            Display_Trigger_Backlight();
+                            cal_sub_timer = 0;
+                            cal_state = CAL_STATE_SUITE_DONE;
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        cal_sub_timer = 0;
+                        cal_state = CAL_STATE_SUITE_FAST_7CM_INIT;
                         break;
                     }
                 }
-                cal_state = CAL_STATE_SUITE_FAST_7CM_INIT;
+                if (cal_sub_timer >= SUITE_TOF_CHECK_TIMEOUT_TICKS)
+                {
+                    cal_sub_timer = 0;
+                    cal_state = CAL_STATE_SUITE_FAST_7CM_INIT;
+                }
             }
             break;
 
@@ -1229,7 +1305,7 @@ void Run_Calibration_Tick(void)
                     car_cal.pwm_trim_left    = car_cal.trim_med_left;
                     car_cal.pwm_trim_right   = car_cal.trim_med_right;
                     Save_Vehicle_Calibration_To_FRAM();
-                    Cal_Puts("\r\n[SUITE] All 3 Speeds Done & Saved to FRAM!\r\n");
+                    IoT_Request_Telemetry();
                     Display_Trigger_Backlight();
                     cal_sub_timer = 0;
                     cal_state = CAL_STATE_SUITE_DONE;
@@ -1241,6 +1317,87 @@ void Run_Calibration_Tick(void)
             All_Motors_Off();
             Set_DAC_Target(DAC_BRAKE_VALUE);
             if (cal_sub_timer >= 600)
+            {
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_IDLE;
+                display_changed = TRUE;
+            }
+            break;
+
+        //----------------------------------------------------------------------
+        // ToF Close-Stop Distance Calibration (3-Sample Median + Safety Buffer)
+        //----------------------------------------------------------------------
+        case CAL_STATE_TOF_STOP_CAL:
+        {
+            unsigned char fresh = FALSE;
+            unsigned int raw_d;
+            Cal_Halt_Brake();
+
+            if (!vl53l0x_present && bat_voltage_hundredths >= BAT_MIN_ENABLE_HUNDREDTHS)
+            {
+                Init_VL53L0X();
+                cal_accessed_i2c = TRUE;
+            }
+            if (!vl53l0x_present || cal_sub_timer >= TOF_STOP_CAL_TIMEOUT_TICKS)
+            {
+                tof_cal_ok = FALSE;
+                IoT_Request_Telemetry();
+                Display_Trigger_Backlight();
+                cal_sub_timer = 0;
+                cal_state = CAL_STATE_TOF_STOP_DONE;
+                display_changed = TRUE;
+                break;
+            }
+
+            raw_d = VL53L0X_Poll_Distance_mm(&fresh);
+            cal_accessed_i2c = TRUE;
+            if (!tof_cal_flushed)
+            {
+                if (!fresh)
+                {
+                    (void)VL53L0X_Start_Range_Async();
+                }
+                tof_cal_flushed = TRUE;
+                break;
+            }
+
+            if (fresh && vl53l0x_range_status == VL53L0X_RANGE_VALID &&
+                raw_d >= 20U && raw_d <= TOF_STOP_MAX_MM)
+            {
+                tof_cal_samples[tof_cal_count++] = raw_d;
+                if (tof_cal_count >= TOF_STOP_CAL_SAMPLES)
+                {
+                    unsigned int a = tof_cal_samples[0];
+                    unsigned int b = tof_cal_samples[1];
+                    unsigned int c = tof_cal_samples[2];
+                    unsigned int tmp;
+                    int cal_mm;
+
+                    if (a > b) { tmp = a; a = b; b = tmp; }
+                    if (b > c) { tmp = b; b = c; c = tmp; }
+                    if (a > b) { tmp = a; a = b; b = tmp; }
+
+                    cal_mm = (int)b + car_cal.tof_offset_mm + (int)TOF_STOP_COAST_MARGIN_MM;
+                    if (cal_mm < (int)TOF_STOP_MIN_MM) cal_mm = (int)TOF_STOP_MIN_MM;
+                    if (cal_mm > (int)TOF_STOP_MAX_MM) cal_mm = (int)TOF_STOP_MAX_MM;
+
+                    car_cal.tof_stop_mm = (unsigned int)cal_mm;
+                    Save_Vehicle_Calibration_To_FRAM();
+                    iot_tof_guard_enabled = TRUE;
+                    tof_cal_ok = TRUE;
+                    IoT_Request_Telemetry();
+                    Display_Trigger_Backlight();
+                    cal_sub_timer = 0;
+                    cal_state = CAL_STATE_TOF_STOP_DONE;
+                    display_changed = TRUE;
+                }
+            }
+            break;
+        }
+
+        case CAL_STATE_TOF_STOP_DONE:
+            Cal_Halt_Brake();
+            if (cal_sub_timer >= TOF_STOP_DONE_HOLD_TICKS)
             {
                 cal_sub_timer = 0;
                 cal_state = CAL_STATE_IDLE;

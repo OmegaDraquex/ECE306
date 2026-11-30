@@ -16,6 +16,7 @@
 #include "Include/ports.h"
 #include "Include/functions.h"
 #include "Include/sensor.h"
+#include "Include/serial.h"
 #include "Include/project10.h"
 
 char thousands = '0';
@@ -49,6 +50,7 @@ unsigned int thresh_gray_right  = GRAY_LINE_THRESHOLD_R;
 
 volatile unsigned int ir_cal_delay_ticks = 0;
 static unsigned int ir_cal_last_tick     = 0;
+static unsigned char ir_remote_cmd       = IR_REMOTE_CMD_NONE;
 unsigned char ir_calibrated_flag         = FALSE;
 
 #pragma PERSISTENT(fram_ir_cal)
@@ -251,6 +253,7 @@ void Emitter_Toggle(void)
 void Init_Calibration(void)
 {
     ir_cal_delay_ticks = RESET_STATE;
+    ir_remote_cmd      = IR_REMOTE_CMD_NONE;
     cal_step           = CAL_STEP_LIVE;
     cal_ambient_left  = DEFAULT_AMBIENT_L;
     cal_ambient_right = DEFAULT_AMBIENT_R;
@@ -267,6 +270,20 @@ void Init_Calibration(void)
 }
 
 //------------------------------------------------------------------------------
+// Function: IR_Span_Is_Valid
+// Description: Verifies non-inverted contrast >= MIN_CAL_SPAN on both detectors.
+// Inputs: w_l, b_l, w_r, b_r - White and Black 10-bit ADC thresholds
+// Outputs: TRUE when both channels are valid, FALSE otherwise
+//------------------------------------------------------------------------------
+static unsigned char IR_Span_Is_Valid(unsigned int w_l, unsigned int b_l,
+                                      unsigned int w_r, unsigned int b_r)
+{
+    unsigned char l_ok = (b_l <= ADC_MAX_10BIT) && (b_l > w_l) && ((b_l - w_l) >= MIN_CAL_SPAN);
+    unsigned char r_ok = (b_r <= ADC_MAX_10BIT) && (b_r > w_r) && ((b_r - w_r) >= MIN_CAL_SPAN);
+    return (l_ok && r_ok) ? TRUE : FALSE;
+}
+
+//------------------------------------------------------------------------------
 // Function: Save_IR_Calibration_To_FRAM
 // Description: Persists measured Ambient/White/Black IR thresholds into FRAM.
 // Inputs: None (reads cal_ambient_*, cal_white_*, cal_black_*)
@@ -274,6 +291,12 @@ void Init_Calibration(void)
 //------------------------------------------------------------------------------
 void Save_IR_Calibration_To_FRAM(void)
 {
+    if (!IR_Span_Is_Valid(cal_white_left, cal_black_left, cal_white_right, cal_black_right))
+    {
+        ir_calibrated_flag = FALSE;
+        return;
+    }
+
 #ifdef __MSP430FR2355__
     unsigned int prev_frwp = SYSCFG0 & (PFWP | DFWP);
     SYSCFG0 = FRWPPW;
@@ -300,26 +323,19 @@ void Save_IR_Calibration_To_FRAM(void)
 //------------------------------------------------------------------------------
 void Load_IR_Calibration_From_FRAM(void)
 {
-    if (fram_ir_magic == IR_CAL_MAGIC_VALID)
+    if (fram_ir_magic == IR_CAL_MAGIC_VALID &&
+        IR_Span_Is_Valid(fram_ir_cal.white_left, fram_ir_cal.black_left,
+                         fram_ir_cal.white_right, fram_ir_cal.black_right))
     {
-        unsigned char l_ok = (fram_ir_cal.black_left <= ADC_MAX_10BIT) &&
-                             (fram_ir_cal.black_left > fram_ir_cal.white_left) &&
-                             ((fram_ir_cal.black_left - fram_ir_cal.white_left) >= MIN_CAL_SPAN);
-        unsigned char r_ok = (fram_ir_cal.black_right <= ADC_MAX_10BIT) &&
-                             (fram_ir_cal.black_right > fram_ir_cal.white_right) &&
-                             ((fram_ir_cal.black_right - fram_ir_cal.white_right) >= MIN_CAL_SPAN);
-        if (l_ok && r_ok)
-        {
-            cal_ambient_left  = fram_ir_cal.ambient_left;
-            cal_ambient_right = fram_ir_cal.ambient_right;
-            cal_white_left    = fram_ir_cal.white_left;
-            cal_white_right   = fram_ir_cal.white_right;
-            cal_black_left    = fram_ir_cal.black_left;
-            cal_black_right   = fram_ir_cal.black_right;
-            Compute_Calibration_Thresholds();
-            ir_calibrated_flag = TRUE;
-            return;
-        }
+        cal_ambient_left  = fram_ir_cal.ambient_left;
+        cal_ambient_right = fram_ir_cal.ambient_right;
+        cal_white_left    = fram_ir_cal.white_left;
+        cal_white_right   = fram_ir_cal.white_right;
+        cal_black_left    = fram_ir_cal.black_left;
+        cal_black_right   = fram_ir_cal.black_right;
+        Compute_Calibration_Thresholds();
+        ir_calibrated_flag = TRUE;
+        return;
     }
     Init_Calibration();
 }
@@ -415,9 +431,40 @@ void Request_IR_Calibration_Step_Delayed(void)
     Display_Trigger_Backlight();
 }
 
+//------------------------------------------------------------------------------
+// Function: Request_IR_Calibration_Remote
+// Description: Triggers a non-blocking remote IR capture after a 50ms LED
+//              & photodiode settle delay so stale ADC samples are rejected.
+// Inputs: cmd - IR_REMOTE_CMD_AMBIENT, _WHITE, or _BLACK
+// Outputs: None
+//------------------------------------------------------------------------------
+void Request_IR_Calibration_Remote(unsigned char cmd)
+{
+    if (cmd == IR_REMOTE_CMD_AMBIENT)
+    {
+        Emitter_Off();
+        ir_remote_cmd      = cmd;
+        ir_cal_delay_ticks = IR_CAL_SETTLE_TICKS;
+        ir_cal_last_tick   = time_ticks_5ms;
+    }
+    else if (cmd == IR_REMOTE_CMD_WHITE || cmd == IR_REMOTE_CMD_BLACK)
+    {
+        Emitter_On();
+        ir_remote_cmd      = cmd;
+        ir_cal_delay_ticks = IR_CAL_SETTLE_TICKS;
+        ir_cal_last_tick   = time_ticks_5ms;
+    }
+    else
+    {
+        Cancel_IR_Calibration_Delay();
+    }
+    Display_Trigger_Backlight();
+}
+
 void Cancel_IR_Calibration_Delay(void)
 {
     ir_cal_delay_ticks = 0;
+    ir_remote_cmd      = IR_REMOTE_CMD_NONE;
 }
 
 void Run_IR_Cal_Tick(void)
@@ -437,9 +484,49 @@ void Run_IR_Cal_Tick(void)
     else
     {
         ir_cal_delay_ticks = 0;
-        Advance_Calibration_Step();
-        Display_Trigger_Backlight();
-        display_changed = TRUE;
+        if (ir_remote_cmd != IR_REMOTE_CMD_NONE)
+        {
+            unsigned int l_det = 0;
+            unsigned int r_det = 0;
+            unsigned char rc = ir_remote_cmd;
+            ir_remote_cmd = IR_REMOTE_CMD_NONE;
+            Get_Line_Sensors_Atomic(&l_det, &r_det);
+
+            if (rc == IR_REMOTE_CMD_AMBIENT)
+            {
+                cal_ambient_left  = l_det;
+                cal_ambient_right = r_det;
+                Emitter_Off();
+            }
+            else if (rc == IR_REMOTE_CMD_WHITE)
+            {
+                cal_white_left  = l_det;
+                cal_white_right = r_det;
+                Compute_Calibration_Thresholds();
+                Emitter_Off();
+            }
+            else if (rc == IR_REMOTE_CMD_BLACK)
+            {
+                cal_black_left  = l_det;
+                cal_black_right = r_det;
+                Compute_Calibration_Thresholds();
+                Save_IR_Calibration_To_FRAM();
+                if (ir_calibrated_flag)
+                {
+                    P10_Notify_IR_Calibrated();
+                }
+                Emitter_Off();
+            }
+            IoT_Request_Telemetry();
+            Display_Trigger_Backlight();
+            display_changed = TRUE;
+        }
+        else
+        {
+            Advance_Calibration_Step();
+            Display_Trigger_Backlight();
+            display_changed = TRUE;
+        }
     }
 }
 

@@ -659,7 +659,7 @@ void test_int_project10_full_autonomous_e2e(void)
     // Car enters white board (5 ticks) then hits black tape (2 ticks + deadtime) -> INTERCEPT
     ADC_Left_Det = 400; ADC_Right_Det = 400;
     int_step_system(6);
-    ADC_Left_Det = 960; ADC_Right_Det = 400; // Left edge hit -> Auto picks CCW
+    ADC_Left_Det = 400; ADC_Right_Det = 960; // Right edge hit -> Auto picks CCW
     int_step_system(P10_BL_BLACK_CONFIRM_TICKS + P7_DEADTIME_TICKS);
     ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_INTERCEPT);
     ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);

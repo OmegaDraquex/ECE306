@@ -98,6 +98,7 @@ void Start_Selected_Test_Mode(void)
             break;
 
         case TEST_MODE_SENSORS:
+            Start_Tof_Stop_Calibration(SERIAL_PORT_UCA1, TRUE);
             break;
 
         case TEST_MODE_IR_CAL:
@@ -215,6 +216,7 @@ void Run_Selected_Test_Mode(void)
 
     // Background ESP32 Wi-Fi, RC motion executive & Project 10 BL across ALL modes
     Run_Project_9();
+    Run_IR_Cal_Tick();
 
     if (Is_Calibration_Active())
     {
@@ -241,7 +243,6 @@ void Run_Selected_Test_Mode(void)
             break;
 
         case TEST_MODE_IR_CAL:
-            Run_IR_Cal_Tick();
             break;
 
         case TEST_MODE_MOTOR_SUITE:
@@ -332,17 +333,7 @@ void Run_Test_Mode_Sensors(void)
 //------------------------------------------------------------------------------
 void Start_Test_Mode_Cal(void)
 {
-    All_Motors_Off();
-    Set_DAC_Target(DAC_BRAKE_VALUE);
-    Emitter_Off();
-    Ensure_LCD_4Line();
-    I2C_Bus_Recover();
-    if (!bno055_present)      Init_BNO055();
-    if (!vl53l0x_present)     Init_VL53L0X();
-    if (!flow_sensor_present) Init_Flow_Sensor();
-    test_timer = RESET_STATE;
-    mode_last_ticks = time_ticks_5ms;
-    display_changed = TRUE;
+    Start_Test_Mode_Sensors();
 }
 
 //------------------------------------------------------------------------------
@@ -394,6 +385,8 @@ static const char * Cal_State_Label(Cal_State_t state)
     if (state >= CAL_STATE_SUITE_MED_18CM_INIT && state <= CAL_STATE_SUITE_MED_18CM_REV)   return "MED TRIM  ";
     if (state >= CAL_STATE_SUITE_SLOW_18CM_INIT && state <= CAL_STATE_SUITE_SLOW_18CM_REV) return "SLW TRIM  ";
     if (state == CAL_STATE_SUITE_DONE)      return "SUT DONE  ";
+    if (state == CAL_STATE_TOF_STOP_CAL)    return "TOF CALIB ";
+    if (state == CAL_STATE_TOF_STOP_DONE)   return "TOF STOP  ";
     return "CAL IDLE  ";
 }
 
@@ -492,7 +485,44 @@ static void Cal_Process_Display(void)
         return;
     }
 
-    strcpy(display_line[LINE_1], Cal_State_Label(state));
+    if (state == CAL_STATE_TOF_STOP_CAL)
+    {
+        strcpy(display_line[LINE_1], "TOF CALIB ");
+        strcpy(display_line[LINE_2], "HOLD STILL");
+        strcpy(display_line[LINE_3], "SAMPLING  ");
+        strcpy(display_line[LINE_4], "SW2: ABORT");
+        display_changed = TRUE;
+        return;
+    }
+
+    if (state == CAL_STATE_TOF_STOP_DONE)
+    {
+        if (snap.tof_cal_ok)
+        {
+            strcpy(display_line[LINE_1], "TOF SAVED ");
+            Format_Line_Val5(display_line[LINE_2], "STOP:", (int)snap.tof_cal_saved_mm, FALSE, 'm');
+            strcpy(display_line[LINE_3], "GUARD: ON ");
+            strcpy(display_line[LINE_4], "FRAM OK!  ");
+        }
+        else
+        {
+            strcpy(display_line[LINE_1], "TOF ERR!  ");
+            strcpy(display_line[LINE_2], "NO TARGET ");
+            strcpy(display_line[LINE_3], "PLACE WALL");
+            strcpy(display_line[LINE_4], "35..600mm ");
+        }
+        display_changed = TRUE;
+        return;
+    }
+
+    if (state == CAL_STATE_SUITE_DONE && snap.suite_blocked_abort)
+    {
+        strcpy(display_line[LINE_1], "BLK <22cm ");
+    }
+    else
+    {
+        strcpy(display_line[LINE_1], Cal_State_Label(state));
+    }
     Format_Line_Val5(display_line[LINE_2], "HDG: ", bno055_current_heading, FALSE, 'D');
     Format_Line_Val5(display_line[LINE_3], "DRF:", snap.trim_heading_error, TRUE, 'D');
 

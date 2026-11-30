@@ -18,6 +18,7 @@ void run_fsm_tests(void);
 void Run_Serial_Tests(void);
 void run_calibration_tests(void);
 void run_integration_unified_tests(void);
+void run_project10_audit_tests(void);
 
 int main(void)
 {
@@ -34,6 +35,7 @@ int main(void)
     Run_Serial_Tests();
     run_calibration_tests();
     run_integration_unified_tests();
+    run_project10_audit_tests();
 
     printf("\n====================================================================\n");
     printf("  TEST EXECUTION SUMMARY\n");

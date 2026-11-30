@@ -180,6 +180,7 @@ unsigned char Serial_Putc(unsigned char port, unsigned char c);
 void Serial_Puts(unsigned char port, const char *str);
 unsigned char Serial_Getc(unsigned char port, unsigned char *c);
 void Serial_Broadcast(const char *str);
+void Serial_Poll_UCA0_RX(void);
 void Process_Serial_IO(void);
 
 // Hardware Interrupt Handlers

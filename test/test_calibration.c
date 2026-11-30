@@ -24,6 +24,8 @@
 #include "Include/test_modes.h"
 #include "test/mocks/mock_i2c.h"
 
+extern char display_line[DISPLAY_LINES][MAX_CHARS];
+
 extern volatile Cal_State_t cal_state;
 extern Vehicle_Calibration_t car_cal;
 extern Vehicle_Calibration_t fram_cal;
@@ -323,6 +325,111 @@ void test_calibration_tick_noop_when_clock_static(void)
     TEST_PASS();
 }
 
+void test_calibration_suite_stale_tof_does_not_abort_trim(void)
+{
+    TEST_CASE("Motor Suite Flushes Stale Pre-Align ToF & Shows BLK Banner Only on Fresh Block");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_BNO055();
+    Init_VL53L0X();
+    Init_Flow_Sensor();
+    // Stale 90mm read captured before alignment while car angled toward side wall
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 90);
+    Mock_I2C_Set_VL53L0X_Ready(TRUE);
+    Mock_I2C_Set_BNO055_Present(TRUE, 120, 0);
+    time_ticks_5ms = 200;
+    Init_Motors_PWM();
+    Init_Vehicle_Calibration();
+
+    Start_Motor_Suite(SERIAL_PORT_UCA1);
+    cal_run_ticks(CAL_PRE_START_TICKS + 1);
+    cal_run_ticks(260); Mock_I2C_Set_BNO055_Present(TRUE, 120, 6); cal_run_ticks(4);
+    Mock_I2C_Set_BNO055_Present(TRUE, 120, 0); cal_run_ticks(30 + 100);
+    cal_run_ticks(260); Mock_I2C_Set_BNO055_Present(TRUE, 120, -6); cal_run_ticks(4);
+    Mock_I2C_Set_BNO055_Present(TRUE, 120, 0); cal_run_ticks(30);
+    ASSERT_EQ(cal_state, CAL_STATE_SUITE_SCAN_ALIGN);
+
+    // Run 23 ticks (phase 0 align completes, enters phase 1 flush) while still stale 90mm,
+    // then switch to fresh post-align 800mm clear corridor before phase 2 reads!
+    cal_run_ticks(23);
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 800);
+    cal_run_ticks(5);
+    ASSERT_TRUE(cal_state >= CAL_STATE_SUITE_FAST_7CM_INIT &&
+                cal_state <= CAL_STATE_SUITE_FAST_7CM_FWD);
+    Stop_Calibration();
+
+    // Now test genuine 100mm post-align block sets suite_blocked_abort & LCD "BLK <22cm "
+    Mock_I2C_Set_VL53L0X_Present(TRUE, 100);
+    Start_Motor_Suite(SERIAL_PORT_UCA1);
+    cal_run_ticks(CAL_PRE_START_TICKS + 1);
+    cal_run_ticks(260); Mock_I2C_Set_BNO055_Present(TRUE, 120, 6); cal_run_ticks(4);
+    Mock_I2C_Set_BNO055_Present(TRUE, 120, 0); cal_run_ticks(30 + 100);
+    cal_run_ticks(260); Mock_I2C_Set_BNO055_Present(TRUE, 120, -6); cal_run_ticks(4);
+    Mock_I2C_Set_BNO055_Present(TRUE, 120, 0); cal_run_ticks(30);
+    for (int i = 0; i < 35 && cal_state == CAL_STATE_SUITE_SCAN_ALIGN; i++)
+    {
+        cal_run_ticks(1);
+    }
+    ASSERT_EQ(cal_state, CAL_STATE_SUITE_DONE);
+    Test_Modes_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_1], "BLK <22cm "), 0);
+    Stop_Calibration();
+
+    TEST_PASS();
+}
+
+void test_turn_no_deadtime_snub_and_ballistic_convergence(void)
+{
+    TEST_CASE("Turns Skip Snub <=90dps, Oppose Spin >90dps, Early-Cut & Converge <=3deg");
+
+    Mock_Reset_All_Registers();
+    Mock_I2C_Reset();
+    Init_Motors_PWM();
+    Init_Vehicle_Calibration();
+
+    // A: Moderate yaw (<= 90 dps) goes directly to SETTLE (zero wasted deadtime snub)
+    Cal_Turn_Session_t s;
+    Cal_Turn_Start(&s, 0, 90, TRUE, 600);
+    ASSERT_FALSE(Cal_Turn_Step(&s, 88, 75, 1U));
+    ASSERT_EQ(s.phase, TURN_PHASE_SETTLE);
+
+    // B: Fast CW spin (>90 dps) overshoots to 95 (err = -5) while still moving CW (+140 dps):
+    // Snub must STILL oppose spin (snub_cw = 0 CCW, NOT CW!), span past deadtime, and cut on yaw <= 25
+    Cal_Turn_Start(&s, 0, 90, TRUE, 600);
+    ASSERT_FALSE(Cal_Turn_Step(&s, 50, 180, 1U)); // Establishes spin_cw = 1
+    ASSERT_FALSE(Cal_Turn_Step(&s, 95, 140, 1U)); // Overshoots at 140 dps -> SNUB opposing CW
+    ASSERT_EQ(s.phase, TURN_PHASE_SNUB);
+    ASSERT_EQ(s.snub_cw, 0);
+    ASSERT_TRUE(s.snub_ticks_target >= P7_DEADTIME_TICKS + 2U);
+    for (int i = 0; i < P7_DEADTIME_TICKS; i++)
+    {
+        Cal_Turn_Step(&s, 96, 80, 1U);
+    }
+    ASSERT_EQ(s.phase, TURN_PHASE_SNUB);
+    // As soon as yaw drops <= 25 dps past deadtime, snub cuts early into SETTLE
+    Cal_Turn_Step(&s, 96, 15, 1U);
+    ASSERT_EQ(s.phase, TURN_PHASE_SETTLE);
+
+    // C: Settle sees -6 deg overshoot -> ballistic micro-jog cuts off halfway at coast_cutoff -> lands in +/-3 deg
+    for (int i = 0; i < TURN_SETTLE_TICKS; i++)
+    {
+        Cal_Turn_Step(&s, 96, 0, 1U);
+    }
+    ASSERT_EQ(s.phase, TURN_PHASE_CORRECT);
+    Cal_Turn_Step(&s, 93, -30, 1U); // Halfway (3 <= 6>>1) with yaw >= 25 dps -> cuts early to SETTLE
+    ASSERT_EQ(s.phase, TURN_PHASE_SETTLE);
+    unsigned char done = FALSE;
+    for (int i = 0; i < TURN_SETTLE_TICKS + 2 && !done; i++)
+    {
+        done = Cal_Turn_Step(&s, 91, 0, 1U); // Coasts to 91 deg (+1 deg error <= +/-3 tol)
+    }
+    ASSERT_TRUE(done);
+    ASSERT_EQ(s.final_err_deg, -1);
+
+    TEST_PASS();
+}
+
 void run_calibration_tests(void)
 {
     printf("\n=== Running Test Suite: Kinematics Calibration & Dual-Network Wi-Fi ===\n");
@@ -334,4 +441,6 @@ void run_calibration_tests(void)
     test_calibration_fram_persistence_and_corruption_guard();
     test_calibration_uneven_suspension_vmin_everywhere();
     test_calibration_tick_noop_when_clock_static();
+    test_calibration_suite_stale_tof_does_not_abort_trim();
+    test_turn_no_deadtime_snub_and_ballistic_convergence();
 }

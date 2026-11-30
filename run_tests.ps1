@@ -39,6 +39,7 @@ $srcs = @(
     "test/test_serial.c",
     "test/test_calibration.c",
     "test/test_integration_unified.c",
+    "test/test_project10_audit.c",
     "test/main_test.c"
 )
 

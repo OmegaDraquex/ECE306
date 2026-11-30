@@ -87,7 +87,9 @@ void switch_control(void)
                 break;
 
             case TEST_MODE_SENSORS:
-                // Read-only live diagnostic screen (SW2 zeros Flow XY origin)
+                // SW1 triggers 1.5s delayed ToF Close-Stop calibration (SW2 aborts/zeros XY)
+                if (Is_Calibration_Active()) Stop_Calibration();
+                else Start_Tof_Stop_Calibration(SERIAL_PORT_UCA1, TRUE);
                 break;
 
             case TEST_MODE_IR_CAL:

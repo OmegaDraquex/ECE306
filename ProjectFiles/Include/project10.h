@@ -103,6 +103,7 @@ typedef enum {
 #define P10_BL_SCURVE_REVERSE_DEG       (25)    // Reverse arc resetting S-curve tally
 #define P10_BL_CIRCLE_FALLBACK_TICKS    (2400U) // 12.0s fallback if IMU unavailable
 #define P10_BL_LAP_DEGREES              (360)   // Degrees per complete circle lap
+#define P10_BL_CIRCLE_FLIP_DEG          (-90)   // Auto-flip threshold if circling wrong dir
 #define P10_BL_MAX_LAP_DISPLAY          (99U)   // Clamp reported lap count
 #define P10_BL_EXIT_SETTLE_TICKS        (20U)   // 100ms stationary settle pre-exit turn
 #define P10_BL_EXIT_TURN_DEG            (90)    // Outward 90-deg turn off circle

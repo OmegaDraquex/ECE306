@@ -3,6 +3,7 @@ package edu.ncsu.ece306.controller
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -11,6 +12,7 @@ import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.Executors
 
 data class MapPoint(
     val timeDs: Int,
@@ -31,6 +33,9 @@ data class CarTelemetry(
     val blLaps: Int = 0,
     val courseSecs: Int = 0,
     val arrivedPad: Int = 0,
+    val tofStopMm: Int? = null,
+    val irLeft: Int? = null,
+    val irRight: Int? = null,
 ) {
     val isMoving: Boolean get() = (flags and 0x01) != 0
     val isStuck: Boolean get() = (flags and 0x02) != 0
@@ -50,13 +55,16 @@ class CarTcpClient {
 
     private var readerJob: Job? = null
     private val sendLock = Any()
+    private val txDispatcher = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "car-tcp-tx").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
 
     companion object {
         private val MAP_REGEX = Regex(
             """^#MAP,T=([0-9A-Fa-f]+),X=([+-]?[0-9A-Fa-f]+),Y=([+-]?[0-9A-Fa-f]+),H=([0-9A-Fa-f]+),EV=([0-9A-Fa-f]+)"""
         )
         private val TEL_REGEX = Regex(
-            """#TEL\s+A=(-?\d+)\s+D=(-?\d+)\s+V=(-?\d+)\s+X=(-?\d+)\s+Y=(-?\d+)\s+F=(-?\d+)(?:\s+B=(\d+)\s+L=(\d+)\s+T=(\d+)\s+P=(\d+))?"""
+            """#TEL\s+A=(-?\d+)\s+D=(-?\d+)\s+V=(-?\d+)\s+X=(-?\d+)\s+Y=(-?\d+)\s+F=(-?\d+)(?:\s+B=(\d+)\s+L=(\d+)\s+T=(\d+)\s+P=(\d+)(?:\s+S=(\d+))?(?:\s+IL=(\d+)\s+IR=(\d+))?)?"""
         )
 
         fun parseMapLine(line: String): MapPoint? {
@@ -88,6 +96,9 @@ class CarTcpClient {
                     blLaps = match.groupValues[8].toIntOrNull() ?: 0,
                     courseSecs = match.groupValues[9].toIntOrNull() ?: 0,
                     arrivedPad = match.groupValues[10].toIntOrNull() ?: 0,
+                    tofStopMm = match.groupValues.getOrNull(11)?.toIntOrNull(),
+                    irLeft = match.groupValues.getOrNull(12)?.toIntOrNull(),
+                    irRight = match.groupValues.getOrNull(13)?.toIntOrNull(),
                 )
             } catch (_: Exception) {
                 null
@@ -152,8 +163,12 @@ class CarTcpClient {
         }
     }
 
-    suspend fun sendCommand(cmd: String): Boolean = withContext(Dispatchers.IO) {
+    suspend fun sendCommand(cmd: String): Boolean = sendCommandIf(cmd) { true }
+
+    suspend fun sendCommandIf(cmd: String, guard: () -> Boolean): Boolean = withContext(txDispatcher) {
+        if (!guard()) return@withContext false
         synchronized(sendLock) {
+            if (!guard()) return@withContext false
             val out = output ?: return@withContext false
             return@withContext try {
                 val wire = if (cmd.endsWith("\r\n")) cmd else "$cmd\r\n"
