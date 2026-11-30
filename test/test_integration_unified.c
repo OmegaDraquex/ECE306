@@ -666,7 +666,7 @@ void test_int_project10_full_autonomous_e2e(void)
     Test_Modes_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_1], "Intercept "), 0);
 
-    // Hold full 12.0s (2400 ticks) pause -> starts BL Turn alignment
+    // Hold full 5.0s (1000 ticks) pause -> starts BL Turn alignment
     int_step_system(P10_BL_PAUSE_TICKS - 1);
     ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_INTERCEPT);
     int_step_system(1);
@@ -674,14 +674,14 @@ void test_int_project10_full_autonomous_e2e(void)
     Test_Modes_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_1], " BL Turn  "), 0);
 
-    // Complete alignment turn onto black center -> enters 12.0s BL Turn pause
+    // Complete alignment turn onto black center -> enters 5.0s BL Turn pause
     Mock_I2C_Set_BNO055_Present(TRUE, 20, -20);
     ADC_Left_Det = 960; ADC_Right_Det = 960;
     int_step_system(P10_BL_ALIGN_MIN_TICKS + 2);
     ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
     ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TURN);
 
-    // Hold 12.0s post-turn pause -> enters BL Travel
+    // Hold 5.0s post-turn pause -> enters BL Travel
     int_step_system(P10_BL_PAUSE_TICKS);
     ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TRAVEL);
     Test_Modes_Process_Display();
@@ -695,7 +695,7 @@ void test_int_project10_full_autonomous_e2e(void)
     Test_Modes_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_1], "BL Circle "), 0);
 
-    // Hold 12.0s BL Circle pause -> enters circling -> drive 2 full 360-deg CCW circles (CW direction was flipped to CCW on S-curve!)
+    // Hold 5.0s BL Circle pause -> enters circling -> drive 2 full 360-deg CCW circles (CW direction was flipped to CCW on S-curve!)
     int_step_system(P10_BL_PAUSE_TICKS);
     ASSERT_EQ(P10_BL_Get_Lap_Count(), 0U);
     for (int deg = 0; deg < 720; deg += 10)
@@ -723,9 +723,11 @@ void test_int_project10_full_autonomous_e2e(void)
     Mock_I2C_Set_BNO055_Present(TRUE, exit_tgt, 0);
     int_step_system(35);
 
-    // Drive >= 85 cm (85 * 42 = 3570 counts) over 5 polls (4 ticks each) -> BL Stop!
+    // Drive >= 85 cm (85 * 42 = 3570 counts) over >= 0.80s (P10_BL_EXIT_MIN_TICKS) -> BL Stop!
     Mock_I2C_Set_Flow_Bridge(TRUE, 0, 900);
     int_step_system(24);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_EXIT); // Minimum drive guard prevents early stop
+    int_step_system(P10_BL_EXIT_MIN_TICKS);
     ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_STOP);
     ASSERT_FALSE(P10_BL_Is_Active());
     ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
@@ -733,11 +735,11 @@ void test_int_project10_full_autonomous_e2e(void)
     ASSERT_FALSE(p10_timer_running);
 
     unsigned int frozen_secs = p10_course_secs;
-    ASSERT_TRUE(frozen_secs >= 36U); // >= 3 x 12s pauses
+    ASSERT_TRUE(frozen_secs >= 15U); // >= 3 x 5s pauses
     Test_Modes_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_1], " BL Stop  "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_2], " That was "), 0);
-    ASSERT_EQ(strcmp(display_line[LINE_3], "easy!! ;-)"), 0);
+    ASSERT_EQ(strcmp(display_line[LINE_2], "  Course  "), 0);
+    ASSERT_EQ(strcmp(display_line[LINE_3], " Complete "), 0);
     ASSERT_EQ(strncmp(display_line[LINE_4], "Time: ", 6), 0);
 
     int_step_system(400);

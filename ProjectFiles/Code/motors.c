@@ -372,6 +372,26 @@ static void P10_Refresh_IMU_Now(void)
 }
 
 //------------------------------------------------------------------------------
+// Function: P10_Reset_Flow_Leg
+// Description: Drains any pending XIAO SAMD21 optical flow deltas over I2C and
+//              zeros cumulative linear leg distance & heading reference.
+// Inputs: None
+// Outputs: None
+//------------------------------------------------------------------------------
+static void P10_Reset_Flow_Leg(void)
+{
+    if (flow_sensor_present)
+    {
+        Flow_Update_Odometry();
+        Flow_Reset_Origin();
+        bl_accessed_i2c = TRUE;
+    }
+    bl_flow_counts   = 0L;
+    bl_flow_prev_hdg = bl_cached_hdg;
+    bl_flow_div      = RESET_STATE;
+}
+
+//------------------------------------------------------------------------------
 // Function: P10_Accumulate_Linear_Flow
 // Description: Integrates forward optical flow distance with lever-arm removal.
 // Inputs: elapsed_ticks - 5ms ticks since previous call
@@ -544,13 +564,7 @@ void P10_BL_Start(int aim_turn_deg, unsigned char line_turn_dir, unsigned char b
         bl_cached_yaw = yr;
         bl_accessed_i2c = TRUE;
     }
-    if (flow_sensor_present)
-    {
-        Flow_Reset_Origin();
-        Flow_Update_Odometry();
-        bl_accessed_i2c = TRUE;
-    }
-    bl_flow_prev_hdg = bl_cached_hdg;
+    P10_Reset_Flow_Leg();
 
     if (aim_turn_deg != 0)
     {
@@ -674,9 +688,7 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             Set_DAC_Target(DAC_BRAKE_VALUE);
             bl_drive_hdg = bl_cached_hdg;
             Cal_Reset_Straight_PID(bl_drive_hdg);
-            bl_flow_counts   = 0L;
-            bl_flow_prev_hdg = bl_cached_hdg;
-            bl_flow_div      = RESET_STATE;
+            P10_Reset_Flow_Leg();
             bl_state_ticks   = RESET_STATE;
             bl_white_ticks   = RESET_STATE;
             bl_black_ticks   = RESET_STATE;
@@ -1055,13 +1067,7 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             Set_DAC_Target(DAC_BRAKE_VALUE);
             bl_drive_hdg = bl_cached_hdg;
             Cal_Reset_Straight_PID(bl_drive_hdg);
-            if (flow_sensor_present)
-            {
-                Flow_Reset_Origin();
-            }
-            bl_flow_counts   = 0L;
-            bl_flow_prev_hdg = bl_cached_hdg;
-            bl_flow_div      = RESET_STATE;
+            P10_Reset_Flow_Leg();
             bl_state_ticks   = RESET_STATE;
             bl_state         = BL_STATE_EXIT_DRIVE;
             break;
@@ -1071,7 +1077,8 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             Cal_Drive_Straight_Locked(SPEED_TIER_MED, bl_drive_hdg,
                                       bl_cached_hdg, bl_cached_yaw, TRUE);
 
-            if ((flow_sensor_present && bl_flow_counts >= Cal_Flow_Target_Cm(P10_BL_EXIT_DRIVE_CM)) ||
+            if ((flow_sensor_present && bl_state_ticks >= P10_BL_EXIT_MIN_TICKS &&
+                 bl_flow_counts >= Cal_Flow_Target_Cm(P10_BL_EXIT_DRIVE_CM)) ||
                 (bl_state_ticks >= P10_BL_EXIT_DRIVE_TIMEOUT_TICKS))
             {
                 All_Motors_Off();

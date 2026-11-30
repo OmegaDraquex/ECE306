@@ -728,7 +728,7 @@ void test_p10a_26_close_tof_40mm_never_aborts_active_black_line(void)
 // 27
 void test_p10a_27_all_three_mandatory_12s_pauses_verified(void)
 {
-    TEST_CASE("P10 Audit 27: Intercept, BL Turn & BL Circle Each Hold Exact 12.0s (2400 Ticks)");
+    TEST_CASE("P10 Audit 27: Intercept, BL Turn & BL Circle Each Hold Exact 5.0s (1000 Ticks)");
     p10_audit_reset();
     P10_BL_Start(0, P10_BL_LINE_DIR_CCW, P10_BL_BLANK_LAB_CM);
     ADC_Left_Det = 400; ADC_Right_Det = 400;
@@ -773,7 +773,7 @@ void test_p10a_27_all_three_mandatory_12s_pauses_verified(void)
 // 28
 void test_p10a_28_fresh_imu_refreshed_at_end_of_intercept_pause(void)
 {
-    TEST_CASE("P10 Audit 28: Post-Brake Skid Does Not Bias Align Heading Budget After 12s Pause");
+    TEST_CASE("P10 Audit 28: Post-Brake Skid Does Not Bias Align Heading Budget After 5s Pause");
     p10_audit_reset();
     Mock_I2C_Set_BNO055_Present(TRUE, 0, 0);
     P10_BL_Start(0, P10_BL_LINE_DIR_CCW, P10_BL_BLANK_LAB_CM);
@@ -1226,7 +1226,7 @@ void test_p10a_45_rerun_intercept_from_bl_complete_restarts_timer(void)
     Mock_I2C_Set_BNO055_Present(TRUE, 90, 0);
     p10_audit_step(35U);
     Mock_I2C_Set_Flow_Bridge(TRUE, 0, 1200);
-    p10_audit_step(20U);
+    p10_audit_step(P10_BL_EXIT_MIN_TICKS + 10U);
 
     ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_STOP);
     ASSERT_EQ(p10_phase, P10_PHASE_BL_COMPLETE);
@@ -1271,7 +1271,7 @@ void test_p10a_46_pin_never_exposed_on_lcd_and_timer_caps_999(void)
 // 47
 void test_p10a_47_16bit_rollover_mid_12s_pause_and_ir_settle(void)
 {
-    TEST_CASE("P10 Audit 47: 16-Bit time_ticks_5ms Rollover Mid 12s Pause & IR Settle");
+    TEST_CASE("P10 Audit 47: 16-Bit time_ticks_5ms Rollover Mid 5s Pause & IR Settle");
     p10_audit_reset();
     time_ticks_5ms = UINT_MAX - 3U;
     ADC_Left_Det = 450; ADC_Right_Det = 460;
@@ -1361,9 +1361,38 @@ void test_p10a_50_demo_backlight_stays_alive_across_long_pauses(void)
     TEST_PASS();
 }
 
+// 51
+void test_p10a_51_exit_flushes_stale_xiao_circling_counts_and_drives_full_2ft(void)
+{
+    TEST_CASE("P10 Audit 51: Exit Turn Flushes Stale XIAO Flow & Drives Full >=0.8s + 85cm");
+    p10_audit_reset();
+    p10_audit_reach_travel(P10_BL_LINE_DIR_CCW);
+    p10_audit_step(P10_BL_CIRCLE_FALLBACK_TICKS + P10_BL_PAUSE_TICKS);
+
+    // Inject huge stale optical-flow counts accumulated while circling
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 20000);
+    P10_BL_Request_Exit(P10_BL_EXIT_AUTO);
+    p10_audit_step(P10_BL_EXIT_SETTLE_TICKS + 1U);
+    Mock_I2C_Set_BNO055_Present(TRUE, 90, 0);
+    p10_audit_step(35U); // Transitions EXIT_TURN -> EXIT_DRIVE and flushes stale 20000 counts
+
+    // Switch flow to realistic 120 counts/poll: must still be driving well past 1st poll & <0.80s
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 120);
+    p10_audit_step(30U);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_EXIT);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0 && RIGHT_FORWARD_SPEED > 0);
+
+    // Once past P10_BL_EXIT_MIN_TICKS (160) with >= 3570 counts accumulated, stops in BL Stop
+    p10_audit_step(P10_BL_EXIT_MIN_TICKS);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_STOP);
+    ASSERT_FALSE(P10_BL_Is_Active());
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    TEST_PASS();
+}
+
 void run_project10_audit_tests(void)
 {
-    TEST_SUITE_START("Project 10 Demo-Day Comprehensive 50-Test Audit");
+    TEST_SUITE_START("Project 10 Demo-Day Comprehensive 51-Test Audit");
 
     test_p10a_01_ir_remote_led_preview_and_tel();
     test_p10a_02_ir_remote_ambient_50ms_settle_rejects_stale_adc();
@@ -1421,4 +1450,5 @@ void run_project10_audit_tests(void)
     test_p10a_48_emergency_stop_aborts_every_bl_stage();
     test_p10a_49_pad_arrival_bounds_and_rejects_pad08_or_9();
     test_p10a_50_demo_backlight_stays_alive_across_long_pauses();
+    test_p10a_51_exit_flushes_stale_xiao_circling_counts_and_drives_full_2ft();
 }

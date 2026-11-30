@@ -3049,7 +3049,7 @@ void P10_Notify_IR_Calibrated(void)
 //------------------------------------------------------------------------------
 // Function: P10_Notify_BL_Complete
 // Description: Freezes course seconds counter and displays Project 10 finish
-//              banner ("BL Stop" / "That was" / "easy!! ;-)" / "Time: xxxs").
+//              banner ("BL Stop" / "Course" / "Complete" / "Time: xxxs").
 // Inputs: None
 // Outputs: None
 //------------------------------------------------------------------------------
@@ -3149,8 +3149,8 @@ void Project9_Process_Display(void)
 
         case P10_PHASE_BL_COMPLETE:
             strcpy(display_line[LINE_1], " BL Stop  ");
-            strcpy(display_line[LINE_2], " That was ");
-            strcpy(display_line[LINE_3], "easy!! ;-)");
+            strcpy(display_line[LINE_2], "  Course  ");
+            strcpy(display_line[LINE_3], " Complete ");
             Format_P10_Time_Final_Line(display_line[LINE_4], p10_course_secs);
             break;
 

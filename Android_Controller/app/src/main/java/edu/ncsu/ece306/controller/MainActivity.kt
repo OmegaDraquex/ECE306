@@ -515,8 +515,8 @@ private fun BlStatusOverlay(
 ) {
     val stageTitle = when (state.blStage) {
         1 -> "BL START — APPROACHING"
-        2 -> "INTERCEPT — 12s TA PAUSE"
-        3 -> "BL TURN — ALIGN & 12s PAUSE"
+        2 -> "INTERCEPT — 5s TA PAUSE"
+        3 -> "BL TURN — ALIGN & 5s PAUSE"
         4 -> "BL TRAVEL — FOLLOWING LINE"
         5 -> "BL CIRCLE — LOOPING"
         6 -> "BL EXIT — CLEARING >2 FT"

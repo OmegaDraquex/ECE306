@@ -86,7 +86,7 @@ typedef enum {
 #define P10_BL_BLANK_TICKS_PER_CM       (8U)    // Timeout fallback (~1.4s for 35cm)
 
 // Autonomous Black-Line Timing & Thresholds (5 ms TB0CCR0 ticks)
-#define P10_BL_PAUSE_TICKS              (2400U) // 12.0s mandatory TA pause (10-20s rule)
+#define P10_BL_PAUSE_TICKS              (1000U) // 5.0s TA verification pause (1000 * 5ms)
 #define P10_BL_WHITE_CONFIRM_TICKS      (5U)    // 25ms both-white confirm on white board
 #define P10_BL_BLACK_CONFIRM_TICKS      (2U)    // 10ms black line hit debounce
 #define P10_BL_APPROACH_TIMEOUT_TICKS   (1600U) // 8.0s approach timeout safety
@@ -109,6 +109,7 @@ typedef enum {
 #define P10_BL_EXIT_TURN_DEG            (90)    // Outward 90-deg turn off circle
 #define P10_BL_TURN_TIMEOUT_TICKS       (700U)  // 3.5s closed-loop turn timeout
 #define P10_BL_EXIT_DRIVE_CM            (85)    // ~2.8 ft away from circle (> 2 ft rule)
+#define P10_BL_EXIT_MIN_TICKS           (160U)  // 0.80s min exit drive before optical flow stop
 #define P10_BL_EXIT_DRIVE_TIMEOUT_TICKS (700U)  // 3.5s drive timeout if flow absent
 #define P10_BL_IMU_POLL_TICKS           (2U)    // 100 Hz BNO055 poll interval (10ms)
 #define P10_BL_FLOW_POLL_TICKS          (4U)    // 50 Hz PMW3901 poll interval (20ms)
