@@ -372,8 +372,11 @@ void test_calibration_suite_stale_tof_does_not_abort_trim(void)
         cal_run_ticks(1);
     }
     ASSERT_EQ(cal_state, CAL_STATE_SUITE_DONE);
-    Test_Modes_Process_Display();
-    ASSERT_EQ(strcmp(display_line[LINE_1], "BLK <22cm "), 0);
+    {
+        Cal_Display_Snapshot_t snap;
+        Get_Cal_Display_Snapshot(&snap);
+        ASSERT_TRUE(snap.suite_blocked_abort);
+    }
     Stop_Calibration();
 
     TEST_PASS();

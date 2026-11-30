@@ -52,12 +52,6 @@ void Start_Selected_Test_Mode(void);
 void Run_Selected_Test_Mode(void);
 void Stop_Active_Test_Mode(void);
 
-void Start_Test_Mode_Sensors(void);
-void Run_Test_Mode_Sensors(void);
-
-void Start_Test_Mode_Cal(void);
-void Run_Test_Mode_Cal(void);
-
 void Test_Modes_Process_Display(void);
 
 #endif /* TEST_MODES_H_ */

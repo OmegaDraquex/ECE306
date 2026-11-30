@@ -120,7 +120,11 @@ void I2C_Bus_Recover(void)
         {
             SCL_Low();
             __delay_cycles(200);
-            SCL_High_CheckStretch();
+            if (!SCL_High_CheckStretch())
+            {
+                __bis_SR_register(sr & GIE);
+                return;
+            }
             __delay_cycles(200);
             Serial_Poll_UCA0_RX();
         }
@@ -130,7 +134,12 @@ void I2C_Bus_Recover(void)
         __delay_cycles(200);
         SDA_Low();
         __delay_cycles(200);
-        SCL_High_CheckStretch();
+        if (!SCL_High_CheckStretch())
+        {
+            SDA_High();
+            __bis_SR_register(sr & GIE);
+            return;
+        }
         __delay_cycles(200);
         SDA_High();
         __delay_cycles(400);

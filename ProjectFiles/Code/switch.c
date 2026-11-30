@@ -65,80 +65,26 @@ void disable_switch_SW2(void)
 //------------------------------------------------------------------------------
 void switch_control(void)
 {
-    unsigned char mode;
-
     if (!sw1_pressed_flag && !sw2_pressed_flag)
     {
         return;
     }
 
     Display_Trigger_Backlight();
-    mode = Get_Selected_Test_Mode();
 
-    // Handle Switch 1 actuation
+    // Handle Switch 1 actuation (Band 0: advance boot / IP refresh)
     if (sw1_pressed_flag)
     {
         sw1_pressed_flag = FALSE;
-
-        switch (mode)
-        {
-            case TEST_MODE_PROJECT_9:
-                Project_9_Handle_SW1();
-                break;
-
-            case TEST_MODE_SENSORS:
-                // SW1 triggers 1.5s delayed ToF Close-Stop calibration (SW2 aborts/zeros XY)
-                if (Is_Calibration_Active()) Stop_Calibration();
-                else Start_Tof_Stop_Calibration(SERIAL_PORT_UCA1, TRUE);
-                break;
-
-            case TEST_MODE_IR_CAL:
-                Request_IR_Calibration_Step_Delayed();
-                break;
-
-            case TEST_MODE_MOTOR_SUITE:
-            default:
-                if (Is_Calibration_Active())
-                {
-                    Stop_Calibration();
-                }
-                else
-                {
-                    Start_Motor_Suite(SERIAL_PORT_UCA1);
-                }
-                break;
-        }
+        Project_9_Handle_SW1();
         display_changed = TRUE;
     }
 
-    // Handle Switch 2 actuation
+    // Handle Switch 2 actuation (Band 0: emergency stop & ESP32 reset)
     if (sw2_pressed_flag)
     {
         sw2_pressed_flag = FALSE;
-
-        switch (mode)
-        {
-            case TEST_MODE_PROJECT_9:
-                Project_9_Handle_SW2();
-                break;
-
-            case TEST_MODE_SENSORS:
-                Stop_Calibration();
-                Flow_Reset_Origin();
-                break;
-
-            case TEST_MODE_IR_CAL:
-                Cancel_IR_Calibration_Delay();
-                Init_Calibration();
-                break;
-
-            case TEST_MODE_MOTOR_SUITE:
-            default:
-                Stop_Calibration();
-                All_Motors_Off();
-                Set_DAC_Target(DAC_BRAKE_VALUE);
-                break;
-        }
+        Project_9_Handle_SW2();
         display_changed = TRUE;
     }
 }

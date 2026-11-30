@@ -301,9 +301,9 @@ void test_p10a_08_ir_remote_works_in_band0_and_band1_without_dial(void)
 {
     TEST_CASE("P10 Audit 08: Remote IR Calibration Works in Band 0 & Band 1 Unattended");
     p10_audit_reset();
-    ADC_Thumb = 350; // Band 1 (Sensors)
+    ADC_Thumb = 350; // Thumbwheel moved, but Band 0 remains locked
     p10_audit_step(1U);
-    ASSERT_EQ(current_test_mode, TEST_MODE_SENSORS);
+    ASSERT_EQ(current_test_mode, TEST_MODE_PROJECT_9);
 
     ADC_Left_Det = 450; ADC_Right_Det = 460;
     p10_audit_inject_uca0("+IPD,0,10:^1234K0002\r\n");

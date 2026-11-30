@@ -386,25 +386,19 @@ void test_int_cal_i2c_flag_suppresses_redundant_probe(void)
     TEST_PASS();
 }
 
-// 15. IR Calibration SW1 Delayed Countdown Renders LCD + Restores Backlight
+// 15. IR Calibration Remote Delayed Capture Completes & Restores Backlight
 void test_int_ir_cal_delayed_capture_lcd_and_backlight(void)
 {
-    TEST_CASE("Int 15: Band 2 IR Cal Delayed Capture Renders WAIT LCD & Completes");
+    TEST_CASE("Int 15: Remote IR Cal Delayed Capture Completes & Wakes Backlight");
     int_reset_baseline();
-    ADC_Thumb = 600; // Band 2 (IR Cal)
-    int_step_system(1);
-    Advance_Calibration_Step(); // -> CAL_STEP_AMBIENT preview
-
     ADC_Left_Det = 123; ADC_Right_Det = 129;
-    sw1_pressed_flag = TRUE;
-    int_step_system(1);
-    Test_Modes_Process_Display();
-    ASSERT_EQ(strncmp(display_line[LINE_2], "WAIT 1.", 7), 0);
+    int_inject_uca0("+IPD,0,10:^1234K0001\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(ir_cal_delay_ticks, IR_CAL_SETTLE_TICKS);
 
-    // Expire backlight early then let 1.5s capture finish -> must wake backlight!
+    // Expire backlight early then let capture finish -> must wake backlight!
     backlight_timer_ticks = 0; TB3CCR1 = LCD_BACKLITE_OFF;
-    int_step_system(300);
-    ASSERT_EQ(cal_step, CAL_STEP_WHITE);
+    int_step_system(IR_CAL_SETTLE_TICKS);
     ASSERT_EQ(cal_ambient_left, 123);
     ASSERT_EQ(TB3CCR1, LCD_BACKLITE_DIM);
     TEST_PASS();
@@ -580,18 +574,18 @@ void test_int_straight_lock_windup_bounded(void)
     TEST_PASS();
 }
 
-// 24. Dial Exit Unlocks SUITE_DONE Passive Hold
+// 24. Band 0 Stays Active When Thumbwheel Rotated During SUITE_DONE
 void test_int_dial_exits_all_done_passive_holds(void)
 {
-    TEST_CASE("Int 24: Dial Turn Immediately Dismisses SUITE_DONE Hold");
+    TEST_CASE("Int 24: Band 0 Stays Locked Even When ADC_Thumb Changes");
     int_reset_baseline();
     ADC_Thumb = 900; int_step_system(1);
     cal_state = CAL_STATE_SUITE_DONE;
     ASSERT_TRUE(Is_Calibration_Finished_Hold());
-    ADC_Thumb = 300; // Dial -> Band 1 Sensors
+    ADC_Thumb = 300;
     int_step_system(1);
-    ASSERT_FALSE(Is_Calibration_Active());
-    ASSERT_EQ(current_test_mode, TEST_MODE_SENSORS);
+    ASSERT_EQ(current_test_mode, TEST_MODE_PROJECT_9);
+    Stop_Calibration();
     TEST_PASS();
 }
 

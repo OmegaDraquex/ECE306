@@ -630,11 +630,11 @@ void test_project9_wifi_active_in_all_modes_and_disconnect_reconnect(void)
     iot_fsm_state = IOT_STATE_READY;
     P3OUT |= IOT_LINK_CPU;
 
-    // Dial rotated to Band 3 (Motor Suite)
+    // Dial rotated to 900, Band 0 stays active
     ADC_Thumb = 900;
     time_ticks_5ms = 100;
     Run_Selected_Test_Mode();
-    ASSERT_EQ(current_test_mode, TEST_MODE_MOTOR_SUITE);
+    ASSERT_EQ(current_test_mode, TEST_MODE_PROJECT_9);
 
     // ESP32 reports WIFI DISCONNECT while robot is in Band 4 -> FSM must transition to QUERY_WIFI!
     Inject_UCA0_String("WIFI DISCONNECT\r\n");
