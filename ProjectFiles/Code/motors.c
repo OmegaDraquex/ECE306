@@ -43,6 +43,7 @@ static unsigned int   bl_imu_div          = RESET_STATE;
 static unsigned int   bl_flow_div         = RESET_STATE;
 static unsigned char  bl_accessed_i2c     = FALSE;
 static unsigned char  bl_cfg_line_dir     = P10_BL_LINE_DIR_AUTO;
+static unsigned char  bl_pad8_track       = FALSE;
 static unsigned char  bl_blank_cm         = P10_BL_BLANK_PAD8_CM;
 static unsigned char  bl_white_ticks      = RESET_STATE;
 static unsigned char  bl_black_ticks      = RESET_STATE;
@@ -54,6 +55,7 @@ static unsigned char  bl_last_line_side   = DETECTOR_LEFT;
 static unsigned char  bl_was_offline      = FALSE;
 static unsigned char  bl_gentle_toggle    = RESET_STATE;
 static unsigned char  bl_lap_count        = RESET_STATE;
+static unsigned char  bl_recover_count    = RESET_STATE;
 static unsigned char  bl_exit_override    = P10_BL_EXIT_AUTO;
 static unsigned char  bl_fallback_cw      = TRUE;
 static int            bl_cached_hdg       = RESET_STATE;
@@ -344,6 +346,7 @@ static void P10_Reset_Runtime_Vars(void)
     bl_was_offline      = FALSE;
     bl_gentle_toggle    = RESET_STATE;
     bl_lap_count        = RESET_STATE;
+    bl_recover_count    = RESET_STATE;
     bl_exit_override    = P10_BL_EXIT_AUTO;
     bl_monotone_deg     = RESET_STATE;
     bl_reverse_deg      = RESET_STATE;
@@ -446,6 +449,10 @@ static void P10_Accumulate_Linear_Flow(unsigned int elapsed_ticks)
 static void P10_Step_Line_Follow(unsigned int elapsed_ticks)
 {
     unsigned char line_pos = Evaluate_Line_Position();
+    unsigned char pad8_travel_guard = (bl_state == BL_STATE_TRAVEL && bl_pad8_track &&
+                                       bl_cfg_line_dir == P10_BL_LINE_DIR_CW && bno055_present)
+                                      ? TRUE : FALSE;
+    int rel_hdg = pad8_travel_guard ? PID_Compute_Heading_Error(bl_cached_hdg, bl_drive_hdg) : 0;
     unsigned int tl = RESET_STATE;
     unsigned int tr = RESET_STATE;
     unsigned int pl;
@@ -461,7 +468,16 @@ static void P10_Step_Line_Follow(unsigned int elapsed_ticks)
         case LINE_CENTER:
             bl_was_offline = FALSE;
             Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
-            Move_Forward(pl, pr);
+            if (pad8_travel_guard && rel_hdg >= P10_BL_PAD8_BIAS_DEG)
+            {
+                bl_last_line_side = DETECTOR_LEFT;
+                if (bl_gentle_toggle == RESET_STATE) Move_Forward(pl, pr);
+                else                                 Move_Forward(WHEEL_OFF, pr);
+            }
+            else
+            {
+                Move_Forward(pl, pr);
+            }
             break;
 
         case LINE_LEFT:
@@ -490,8 +506,18 @@ static void P10_Step_Line_Follow(unsigned int elapsed_ticks)
             bl_was_offline = FALSE;
             bl_last_line_side = DETECTOR_RIGHT;
             Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_SLOW));
-            if (bl_gentle_toggle == RESET_STATE) Move_Forward(pl, pr);
-            else                                 Move_Forward(pl, WHEEL_OFF);
+            if (pad8_travel_guard && rel_hdg >= P10_BL_PAD8_RIGHT_GUARD_DEG)
+            {
+                Move_Forward(pl, pr);
+            }
+            else if (bl_gentle_toggle == RESET_STATE)
+            {
+                Move_Forward(pl, pr);
+            }
+            else
+            {
+                Move_Forward(pl, WHEEL_OFF);
+            }
             break;
 
         case LINE_NONE:
@@ -510,8 +536,15 @@ static void P10_Step_Line_Follow(unsigned int elapsed_ticks)
             else
             {
                 Set_DAC_Target(Cal_Get_Speed_DAC(SPEED_TIER_CRAWL));
-                if (bl_last_line_side == DETECTOR_LEFT) Spin_Counterclockwise(pl, pr);
-                else                                    Spin_Clockwise(pl, pr);
+                if ((bl_last_line_side == DETECTOR_LEFT) ||
+                    (pad8_travel_guard && rel_hdg >= P10_BL_PAD8_OFFLINE_LEFT_DEG))
+                {
+                    Spin_Counterclockwise(pl, pr);
+                }
+                else
+                {
+                    Spin_Clockwise(pl, pr);
+                }
             }
             break;
     }
@@ -527,6 +560,7 @@ void P10_BL_Init(void)
 {
     P10_Reset_Runtime_Vars();
     bl_cfg_line_dir  = P10_BL_LINE_DIR_AUTO;
+    bl_pad8_track    = FALSE;
     bl_blank_cm      = P10_BL_BLANK_PAD8_CM;
     bl_circle_dir    = DIR_CCW;
     bl_last_line_side = DETECTOR_LEFT;
@@ -552,6 +586,11 @@ void P10_BL_Start(int aim_turn_deg, unsigned char line_turn_dir, unsigned char b
     All_Motors_Off();
     Set_DAC_Target(DAC_BRAKE_VALUE);
     P10_Reset_Runtime_Vars();
+    bl_pad8_track   = (blank_cm != P10_BL_BLANK_LAB_CM) ? TRUE : FALSE;
+    if (bl_pad8_track && line_turn_dir == P10_BL_LINE_DIR_AUTO)
+    {
+        line_turn_dir = P10_BL_LINE_DIR_CW;
+    }
     bl_cfg_line_dir = line_turn_dir;
     bl_blank_cm     = blank_cm;
     bl_circle_dir   = (line_turn_dir == P10_BL_LINE_DIR_CW) ? DIR_CW : DIR_CCW;
@@ -859,10 +898,12 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             int abs_yaw = (bl_cached_yaw < 0) ? -bl_cached_yaw : bl_cached_yaw;
             int d_rot = bno055_present ? PID_Compute_Heading_Error(bl_cached_hdg, bl_turn_start_hdg) : 0;
             int rot_deg = (d_rot < 0) ? -d_rot : d_rot;
+            int rel_hdg = bno055_present ? PID_Compute_Heading_Error(bl_cached_hdg, bl_drive_hdg) : 0;
             Cal_Speed_Tier_t tier = (bl_state_ticks >= P10_BL_ALIGN_STALL_TICKS && abs_yaw < P10_BL_ALIGN_STALL_DPS)
                                     ? SPEED_TIER_SLOW : SPEED_TIER_CRAWL;
             unsigned char line_pos;
             unsigned char inner_black;
+            unsigned char any_black;
             unsigned char min_ok;
             unsigned char aligned;
             unsigned char timed_out;
@@ -877,11 +918,26 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
             Get_Line_Sensors_Atomic(&adc_l, &adc_r);
             line_pos = Evaluate_Line_Position();
             inner_black = (bl_circle_dir == DIR_CW) ? (adc_r >= thresh_black_right) : (adc_l >= thresh_black_left);
-            min_ok = (bl_state_ticks >= P10_BL_ALIGN_MIN_TICKS) || (rot_deg >= P10_BL_ALIGN_MIN_DEG);
-            aligned = min_ok && ((line_pos == LINE_CENTER) ||
-                                 (((rot_deg >= P10_BL_ALIGN_INNER_DEG) || !bno055_present) && inner_black));
-            timed_out = (bl_state_ticks >= P10_BL_ALIGN_TIMEOUT_TICKS) ||
-                        (bno055_present && rot_deg >= P10_BL_ALIGN_MAX_DEG);
+            any_black = (adc_l >= thresh_black_left || adc_r >= thresh_black_right) ? TRUE : FALSE;
+            if (bl_pad8_track)
+            {
+                min_ok = bno055_present ? (rot_deg >= P10_BL_ALIGN_PAD8_MIN_DEG)
+                                        : (bl_state_ticks >= P10_BL_ALIGN_MIN_TICKS);
+                aligned = min_ok && ((line_pos == LINE_CENTER) ||
+                                     (((rot_deg >= P10_BL_ALIGN_INNER_DEG) || !bno055_present) && any_black));
+                timed_out = (bl_state_ticks >= P10_BL_ALIGN_TIMEOUT_TICKS) ||
+                            (bno055_present &&
+                             ((rot_deg >= P10_BL_ALIGN_PAD8_MAX_DEG) ||
+                              (bl_circle_dir == DIR_CW && rel_hdg >= P10_BL_ALIGN_PAD8_MAX_DEG)));
+            }
+            else
+            {
+                min_ok = (bl_state_ticks >= P10_BL_ALIGN_MIN_TICKS) || (rot_deg >= P10_BL_ALIGN_MIN_DEG);
+                aligned = min_ok && ((line_pos == LINE_CENTER) ||
+                                     (((rot_deg >= P10_BL_ALIGN_INNER_DEG) || !bno055_present) && inner_black));
+                timed_out = (bl_state_ticks >= P10_BL_ALIGN_TIMEOUT_TICKS) ||
+                            (bno055_present && rot_deg >= P10_BL_ALIGN_MAX_DEG);
+            }
 
             if (aligned || timed_out)
             {
@@ -908,7 +964,16 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
                 bl_travel_ticks   = RESET_STATE;
                 bl_was_offline    = FALSE;
                 bl_offline_ticks  = RESET_STATE;
-                bl_last_line_side = (bl_circle_dir == DIR_CW) ? DETECTOR_RIGHT : DETECTOR_LEFT;
+                if (bl_pad8_track && bl_cfg_line_dir == P10_BL_LINE_DIR_CW)
+                {
+                    Get_Line_Sensors_Atomic(&adc_l, &adc_r);
+                    bl_last_line_side = (adc_r >= thresh_gray_right && adc_l < thresh_gray_left)
+                                        ? DETECTOR_RIGHT : DETECTOR_LEFT;
+                }
+                else
+                {
+                    bl_last_line_side = (bl_circle_dir == DIR_CW) ? DETECTOR_RIGHT : DETECTOR_LEFT;
+                }
                 bl_imu_div        = RESET_STATE;
                 bl_state_ticks    = RESET_STATE;
                 bl_state          = BL_STATE_TRAVEL;
@@ -964,6 +1029,22 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
                 }
             }
 
+            if (!circle_entered && bl_pad8_track && bl_cfg_line_dir == P10_BL_LINE_DIR_CW &&
+                bno055_present && bl_recover_count < P10_BL_MAX_RECOVERIES &&
+                bl_monotone_deg < P10_BL_PAD8_RECOVER_MAX_ARC)
+            {
+                int rel_hdg = PID_Compute_Heading_Error(bl_cached_hdg, bl_drive_hdg);
+                if (rel_hdg >= P10_BL_PAD8_RECOVER_DEG)
+                {
+                    bl_recover_count++;
+                    All_Motors_Off();
+                    Set_DAC_Target(DAC_BRAKE_VALUE);
+                    bl_state_ticks = RESET_STATE;
+                    bl_state = BL_STATE_TRAVEL_RECOVER;
+                    break;
+                }
+            }
+
             if (!circle_entered && bl_travel_ticks >= P10_BL_CIRCLE_FALLBACK_TICKS)
             {
                 circle_entered = TRUE;
@@ -978,6 +1059,52 @@ void P10_BL_Tick(unsigned int elapsed_ticks)
                 IoT_Request_Telemetry();
                 Display_Trigger_Backlight();
                 display_changed = TRUE;
+            }
+            break;
+        }
+
+        case BL_STATE_TRAVEL_RECOVER:
+        {
+            unsigned int tl = RESET_STATE;
+            unsigned int tr = RESET_STATE;
+            unsigned int pl;
+            unsigned int pr;
+            int abs_yaw = (bl_cached_yaw < 0) ? -bl_cached_yaw : bl_cached_yaw;
+            int rel_hdg = bno055_present ? PID_Compute_Heading_Error(bl_cached_hdg, bl_drive_hdg) : 0;
+            Cal_Speed_Tier_t tier = (bl_state_ticks >= P10_BL_ALIGN_STALL_TICKS && abs_yaw < P10_BL_ALIGN_STALL_DPS)
+                                    ? SPEED_TIER_SLOW : SPEED_TIER_CRAWL;
+            unsigned char any_black;
+
+            if (bl_state_ticks < P7_DEADTIME_TICKS)
+            {
+                All_Motors_Off();
+                break;
+            }
+
+            Set_DAC_Target(Cal_Get_Speed_DAC(tier));
+            Cal_Get_Tier_Trim(SPEED_TIER_SLOW, &tl, &tr);
+            pl = (PWM_FULL > tl) ? (PWM_FULL - tl) : PWM_FULL;
+            pr = (PWM_FULL > tr) ? (PWM_FULL - tr) : PWM_FULL;
+            Spin_Counterclockwise(pl, pr);
+
+            Get_Line_Sensors_Atomic(&adc_l, &adc_r);
+            any_black = (adc_l >= thresh_black_left || adc_r >= thresh_black_right) ? TRUE : FALSE;
+
+            if ((rel_hdg <= P10_BL_RECOVER_LOCK_DEG && rel_hdg >= P10_BL_RECOVER_MIN_DEG && any_black) ||
+                (rel_hdg <= P10_BL_RECOVER_MIN_DEG) ||
+                (bl_state_ticks >= P10_BL_ALIGN_TIMEOUT_TICKS))
+            {
+                All_Motors_Off();
+                Set_DAC_Target(DAC_BRAKE_VALUE);
+                bl_prev_hdg       = bl_cached_hdg;
+                bl_monotone_deg   = RESET_STATE;
+                bl_reverse_deg    = RESET_STATE;
+                bl_was_offline    = FALSE;
+                bl_offline_ticks  = RESET_STATE;
+                bl_last_line_side = (rel_hdg <= P10_BL_RECOVER_RIGHT_HANDOFF) ? DETECTOR_RIGHT : DETECTOR_LEFT;
+                bl_imu_div        = RESET_STATE;
+                bl_state_ticks    = RESET_STATE;
+                bl_state          = BL_STATE_TRAVEL;
             }
             break;
         }
@@ -1133,6 +1260,7 @@ unsigned char P10_BL_Get_Stage(void)
             return (unsigned char)BL_STAGE_TURN;
 
         case BL_STATE_TRAVEL:
+        case BL_STATE_TRAVEL_RECOVER:
             return (unsigned char)BL_STAGE_TRAVEL;
 
         case BL_STATE_CIRCLE_PAUSE:

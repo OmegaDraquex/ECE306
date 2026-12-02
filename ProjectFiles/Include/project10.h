@@ -18,7 +18,7 @@
 typedef enum {
     P10_PHASE_WIFI_BOOT = 0,    // Shows Wi-Fi SSID & split IPv4 address
     P10_PHASE_WAITING_INPUT,    // Shows "Waiting / for input" + split IPv4
-    P10_PHASE_IOT_ACTIVE,       // Pads 1-7: "Arrived 0X" / IP / cmd + secs
+    P10_PHASE_IOT_ACTIVE,       // Pads 1-8: "Arrived 0X" / IP / cmd + secs
     P10_PHASE_BL_ACTIVE,        // Autonomous Black Line: stage / IP / cmd + secs
     P10_PHASE_BL_COMPLETE       // Final completion screen with frozen total time
 } P10_Phase_t;
@@ -49,6 +49,7 @@ typedef enum {
     BL_STATE_ALIGN_TURN,        // Slow spin onto black line tangent
     BL_STATE_TURN_PAUSE,        // Mandatory 12.0s pause displaying "BL Turn"
     BL_STATE_TRAVEL,            // 5-state IR line following from entry to circle
+    BL_STATE_TRAVEL_RECOVER,    // Pad-8 CCW spin recovery if veering down right tail
     BL_STATE_CIRCLE_PAUSE,      // Mandatory 12.0s pause displaying "BL Circle"
     BL_STATE_CIRCLING,          // Closed-loop IR circling with 360-deg IMU lap count
     BL_STATE_EXIT_SETTLE,       // Clean motor arrest before 90-deg outward exit turn
@@ -95,6 +96,17 @@ typedef enum {
 #define P10_BL_ALIGN_MIN_DEG            (15)    // Minimum align turn before locking
 #define P10_BL_ALIGN_INNER_DEG          (30)    // Inner sensor black lock after 30 deg
 #define P10_BL_ALIGN_MAX_DEG            (135)   // Maximum align sweep cap
+#define P10_BL_ALIGN_PAD8_MIN_DEG       (25)    // Pad-8 min IMU rotation before align lock
+#define P10_BL_ALIGN_PAD8_MAX_DEG       (95)    // Pad-8 max CW align cap (never turn around)
+#define P10_BL_PAD8_BIAS_DEG            (35)    // Pad-8 travel CW heading to hug left edge at forks
+#define P10_BL_PAD8_OFFLINE_LEFT_DEG    (70)    // Pad-8 travel offline spin favors CCW past +70 deg
+#define P10_BL_PAD8_RIGHT_GUARD_DEG     (85)    // Pad-8 travel blocks gentle right veer past +85 deg
+#define P10_BL_PAD8_RECOVER_DEG         (105)   // Pad-8 travel CW heading triggering CCW recovery
+#define P10_BL_PAD8_RECOVER_MAX_ARC     (110)   // Skip recovery if monotone arc already >= 110 deg
+#define P10_BL_RECOVER_LOCK_DEG         (20)    // Max rel_hdg to re-lock black line on CCW recovery
+#define P10_BL_RECOVER_MIN_DEG          (-65)   // Stop CCW recovery spin by -65 deg (up right tail)
+#define P10_BL_RECOVER_RIGHT_HANDOFF    (-35)   // Below -35 deg post-recovery, search right to circle
+#define P10_BL_MAX_RECOVERIES           (2U)    // Cap travel angle recoveries per run
 #define P10_BL_ALIGN_TIMEOUT_TICKS      (600U)  // 3.0s align safety timeout
 #define P10_BL_ALIGN_STALL_TICKS        (20U)   // 100ms before bumping CRAWL -> SLOW
 #define P10_BL_ALIGN_STALL_DPS          (5)     // Yaw rate threshold for spin stall
@@ -117,7 +129,7 @@ typedef enum {
 #define P10_BL_TEL_PERIOD_TICKS         (100U)  // 500ms #TEL broadcast during BL mode
 
 // Course Timer & Pad Display Limits
-#define P10_MAX_PAD_NUM                 (7U)    // Course pads 1..7 (0 clears)
+#define P10_MAX_PAD_NUM                 (8U)    // Course pads 1..8 (0 clears)
 #define P10_MAX_COURSE_SECS             (999U)  // 3-digit seconds counter limit
 #define P10_CMD_SUMMARY_LEN             (5U)    // 5-char command summary (no PIN)
 #define P10_BACKLIGHT_LOW_TICKS         (200U)  // Refresh threshold (1.0s remaining)

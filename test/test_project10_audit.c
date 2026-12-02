@@ -1324,7 +1324,7 @@ void test_p10a_48_emergency_stop_aborts_every_bl_stage(void)
 // 49
 void test_p10a_49_pad_arrival_bounds_and_rejects_pad08_or_9(void)
 {
-    TEST_CASE("P10 Audit 49: Pad Command Handles Pads 1..7, P0000 Clear & Rejects > 7");
+    TEST_CASE("P10 Audit 49: Pad Command Handles Pads 1..8, P0000 Clear & Rejects > 8");
     p10_audit_reset();
     p10_audit_inject_uca0("+IPD,0,10:^1234P0007\r\n");
     Process_Serial_IO();
@@ -1332,10 +1332,17 @@ void test_p10a_49_pad_arrival_bounds_and_rejects_pad08_or_9(void)
     Project9_Process_Display();
     ASSERT_EQ(strcmp(display_line[LINE_1], "Arrived 07"), 0);
 
-    // Out-of-range Pad 8 must be ignored (Pad 8 uses ^1234I, not P!)
+    // Pad 8 arrival must display "Arrived 08"
     p10_audit_inject_uca0("+IPD,0,10:^1234P0008\r\n");
     Process_Serial_IO();
-    ASSERT_EQ(p10_arrived_pad, 7U);
+    ASSERT_EQ(p10_arrived_pad, 8U);
+    Project9_Process_Display();
+    ASSERT_EQ(strcmp(display_line[LINE_1], "Arrived 08"), 0);
+
+    // Out-of-range Pad 9 must be ignored
+    p10_audit_inject_uca0("+IPD,0,10:^1234P0009\r\n");
+    Process_Serial_IO();
+    ASSERT_EQ(p10_arrived_pad, 8U);
 
     // Clear with P0000
     p10_audit_inject_uca0("+IPD,0,10:^1234P0000\r\n");
@@ -1390,9 +1397,186 @@ void test_p10a_51_exit_flushes_stale_xiao_circling_counts_and_drives_full_2ft(vo
     TEST_PASS();
 }
 
+// 52
+void test_p10a_52_pad8_left_90_always_turns_right_after_intercept(void)
+{
+    TEST_CASE("P10 Audit 52: Pad-8 ^1234I1901 Always Turns Right (CW) Even on Right Sensor Hit");
+    p10_audit_reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 0, 0);
+    p10_audit_inject_uca0("+IPD,0,10:^1234I1901\r\n"); // Left 90, Auto line dir, Pad-8 35cm
+    p10_audit_step(2U);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_START);
+
+    // Finish -90 deg CCW aim turn (0 -> 270 deg) -> enters BL_STATE_APPROACH with bl_drive_hdg = 270
+    Mock_I2C_Set_BNO055_Present(TRUE, 270, 0);
+    p10_audit_step(35U);
+
+    // Clear 35cm Pad-8 blanking
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 500);
+    p10_audit_step(16U);
+
+    // Cross white board then hit RIGHT sensor black first (would turn CCW in Lab mode)
+    ADC_Left_Det = 400; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_WHITE_CONFIRM_TICKS);
+    ADC_Left_Det = 400; ADC_Right_Det = 960;
+    p10_audit_step(P10_BL_BLACK_CONFIRM_TICKS + P7_DEADTIME_TICKS);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_INTERCEPT);
+
+    // After 5s intercept pause, Pad-8 must still turn Right (CW)
+    p10_audit_step(P10_BL_PAUSE_TICKS + 2U);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TURN);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0 && RIGHT_REVERSE_SPEED > 0);
+    P10_BL_Abort();
+    TEST_PASS();
+}
+
+// 53
+void test_p10a_53_pad8_align_locks_outer_left_and_caps_at_95_ccw_handoff(void)
+{
+    TEST_CASE("P10 Audit 53: Pad-8 Align Locks Outer-Left @35deg, Caps @95deg & Handoffs CCW");
+    p10_audit_reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 0, 20);
+    P10_BL_Start(0, P10_BL_LINE_DIR_AUTO, P10_BL_BLANK_PAD8_CM);
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 500);
+    p10_audit_step(16U);
+    ADC_Left_Det = 400; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_WHITE_CONFIRM_TICKS);
+    ADC_Left_Det = 960; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_BLACK_CONFIRM_TICKS + P7_DEADTIME_TICKS);
+    p10_audit_step(P10_BL_PAUSE_TICKS);
+
+    // Part A: At 35 deg CW with only LEFT (outer) black, Pad-8 align locks cleanly
+    Mock_I2C_Set_BNO055_Present(TRUE, 35, 20);
+    ADC_Left_Det = 960; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_IMU_POLL_TICKS + 1U);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TURN);
+
+    // Part B: On white tape, Pad-8 align caps at 95 deg (never spins 135..180 around)
+    p10_audit_reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 0, 20);
+    P10_BL_Start(0, P10_BL_LINE_DIR_AUTO, P10_BL_BLANK_PAD8_CM);
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 500);
+    p10_audit_step(16U);
+    ADC_Left_Det = 400; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_WHITE_CONFIRM_TICKS);
+    ADC_Left_Det = 960; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_BLACK_CONFIRM_TICKS + P7_DEADTIME_TICKS);
+    p10_audit_step(P10_BL_PAUSE_TICKS);
+
+    ADC_Left_Det = 400; ADC_Right_Det = 400;
+    Mock_I2C_Set_BNO055_Present(TRUE, 90, 20);
+    p10_audit_step(P10_BL_IMU_POLL_TICKS + 1U);
+    ASSERT_TRUE(LEFT_FORWARD_SPEED > 0 && RIGHT_REVERSE_SPEED > 0);
+
+    Mock_I2C_Set_BNO055_Present(TRUE, 96, 20);
+    p10_audit_step(P10_BL_IMU_POLL_TICKS + 1U);
+    ASSERT_EQ(LEFT_FORWARD_SPEED, WHEEL_OFF);
+    ASSERT_EQ(RIGHT_REVERSE_SPEED, WHEEL_OFF);
+
+    // After BL Turn pause on white, offline spin searches CCW (left) instead of spinning around CW
+    p10_audit_step(P10_BL_PAUSE_TICKS);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TRAVEL);
+    p10_audit_step(P7_DEADTIME_TICKS + 4U);
+    ASSERT_TRUE(RIGHT_FORWARD_SPEED > 0 && LEFT_REVERSE_SPEED > 0);
+    P10_BL_Abort();
+    TEST_PASS();
+}
+
+// 54
+void test_p10a_54_pad8_travel_biases_left_and_blocks_right_tail_veer(void)
+{
+    TEST_CASE("P10 Audit 54: Pad-8 Travel Hugs Left Edge >=35deg & Blocks Right Veer >=85deg");
+    p10_audit_reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 0, 0);
+    P10_BL_Start(0, P10_BL_LINE_DIR_CW, P10_BL_BLANK_PAD8_CM);
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 500);
+    p10_audit_step(16U);
+    ADC_Left_Det = 400; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_WHITE_CONFIRM_TICKS);
+    ADC_Left_Det = 960; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_BLACK_CONFIRM_TICKS + P7_DEADTIME_TICKS);
+    p10_audit_step(P10_BL_PAUSE_TICKS);
+    Mock_I2C_Set_BNO055_Present(TRUE, 30, 0);
+    ADC_Left_Det = 960; ADC_Right_Det = 960;
+    p10_audit_step(P10_BL_ALIGN_MIN_TICKS + 2U);
+    p10_audit_step(P10_BL_PAUSE_TICKS);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TRAVEL);
+
+    // At +50 deg CW (>=35) on centered tape, alternates straight & gentle left pivot
+    Mock_I2C_Set_BNO055_Present(TRUE, 50, 0);
+    p10_audit_step(P10_BL_IMU_POLL_TICKS + 1U);
+    unsigned char saw_left_pivot = FALSE;
+    for (int i = 0; i < 4; i++)
+    {
+        p10_audit_step(1U);
+        if (LEFT_FORWARD_SPEED == WHEEL_OFF && RIGHT_FORWARD_SPEED > 0)
+        {
+            saw_left_pivot = TRUE;
+        }
+    }
+    ASSERT_TRUE(saw_left_pivot);
+
+    // At +90 deg CW (>=85) on GRAY_RIGHT, suppresses right pivot toward right tail
+    Mock_I2C_Set_BNO055_Present(TRUE, 90, 0);
+    ADC_Left_Det = 400; ADC_Right_Det = 750; // LINE_GRAY_RIGHT
+    p10_audit_step(P10_BL_IMU_POLL_TICKS + 1U);
+    for (int i = 0; i < 4; i++)
+    {
+        p10_audit_step(1U);
+        ASSERT_TRUE(LEFT_FORWARD_SPEED > 0 && RIGHT_FORWARD_SPEED > 0);
+    }
+    P10_BL_Abort();
+    TEST_PASS();
+}
+
+// 55
+void test_p10a_55_pad8_travel_angle_recovery_resumes_circle_path(void)
+{
+    TEST_CASE("P10 Audit 55: Pad-8 Travel Veering >=105deg CW Spins CCW Back To Line");
+    p10_audit_reset();
+    Mock_I2C_Set_BNO055_Present(TRUE, 0, 0);
+    P10_BL_Start(0, P10_BL_LINE_DIR_CW, P10_BL_BLANK_PAD8_CM);
+    Mock_I2C_Set_Flow_Bridge(TRUE, 0, 500);
+    p10_audit_step(16U);
+    ADC_Left_Det = 400; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_WHITE_CONFIRM_TICKS);
+    ADC_Left_Det = 960; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_BLACK_CONFIRM_TICKS + P7_DEADTIME_TICKS);
+    p10_audit_step(P10_BL_PAUSE_TICKS);
+    Mock_I2C_Set_BNO055_Present(TRUE, 30, 0);
+    ADC_Left_Det = 960; ADC_Right_Det = 960;
+    p10_audit_step(P10_BL_ALIGN_MIN_TICKS + 2U);
+    p10_audit_step(P10_BL_PAUSE_TICKS);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TRAVEL);
+
+    // Car veers down right tail to +108 deg CW (<110 arc, >=105 rel_hdg) -> triggers CCW recovery
+    Mock_I2C_Set_BNO055_Present(TRUE, 108, 0);
+    ADC_Left_Det = 400; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_IMU_POLL_TICKS + 1U);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TRAVEL); // Never misclassified as Circle!
+
+    // Past deadtime while heading still > +20 deg, spins CCW back toward circle
+    Mock_I2C_Set_BNO055_Present(TRUE, 60, -20);
+    p10_audit_step(P7_DEADTIME_TICKS + 2U);
+    ASSERT_TRUE(RIGHT_FORWARD_SPEED > 0 && LEFT_REVERSE_SPEED > 0);
+
+    // Sweeps back into <=+20 deg window on black tape -> exits recovery & resumes line follow
+    Mock_I2C_Set_BNO055_Present(TRUE, 10, -20);
+    ADC_Left_Det = 960; ADC_Right_Det = 400;
+    p10_audit_step(P10_BL_IMU_POLL_TICKS + 2U);
+    ASSERT_EQ(P10_BL_Get_Stage(), BL_STAGE_TRAVEL);
+    p10_audit_step(1U);
+    ASSERT_EQ(LEFT_REVERSE_SPEED, WHEEL_OFF);
+    ASSERT_TRUE(RIGHT_FORWARD_SPEED > 0);
+    P10_BL_Abort();
+    TEST_PASS();
+}
+
 void run_project10_audit_tests(void)
 {
-    TEST_SUITE_START("Project 10 Demo-Day Comprehensive 51-Test Audit");
+    TEST_SUITE_START("Project 10 Demo-Day Comprehensive 55-Test Audit");
 
     test_p10a_01_ir_remote_led_preview_and_tel();
     test_p10a_02_ir_remote_ambient_50ms_settle_rejects_stale_adc();
@@ -1451,4 +1635,8 @@ void run_project10_audit_tests(void)
     test_p10a_49_pad_arrival_bounds_and_rejects_pad08_or_9();
     test_p10a_50_demo_backlight_stays_alive_across_long_pauses();
     test_p10a_51_exit_flushes_stale_xiao_circling_counts_and_drives_full_2ft();
+    test_p10a_52_pad8_left_90_always_turns_right_after_intercept();
+    test_p10a_53_pad8_align_locks_outer_left_and_caps_at_95_ccw_handoff();
+    test_p10a_54_pad8_travel_biases_left_and_blocks_right_tail_veer();
+    test_p10a_55_pad8_travel_angle_recovery_resumes_circle_path();
 }

@@ -338,7 +338,7 @@ private fun TelemetryStrip(
             if (state.courseSecs > 0 || state.blStage > 0 || state.arrivedPad > 0) {
                 StatusPill(text = "T:${state.courseSecs}s", color = Color(0xFF0F3A52))
             }
-            if (state.arrivedPad in 1..7) {
+            if (state.arrivedPad in 1..8) {
                 StatusPill(text = "PAD 0${state.arrivedPad}", color = Color(0xFF15803D))
             }
             if (state.isStuck) {
@@ -1374,13 +1374,13 @@ private fun Project10DeckTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        // Row 1: Pads 1..7 Arrival Grid + Clear + Reset
+        // Row 1: Pads 1..8 Arrival Grid + Clear + Reset
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            (1..7).forEach { pad ->
+            (1..8).forEach { pad ->
                 val isArrived = state.arrivedPad == pad
                 val isNext = state.nextPad == pad && !isArrived
                 Button(
@@ -1445,13 +1445,13 @@ private fun Project10DeckTab(
             }
         }
 
-        // Row 3: Line Turn Dir (Auto/CW/CCW) + Blanking Preset + Pad-8 45s Timer + ToF Toggle
+        // Row 3: Line Turn Dir (Auto/Right/Left) + Blanking Preset + Pad-8 45s Timer + ToF Toggle
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf("Auto", "CW", "CCW").forEachIndexed { idx, label ->
+            listOf("Auto", "Right (CW)", "Left (CCW)").forEachIndexed { idx, label ->
                 FilterChip(
                     selected = state.blLineTurnDir == idx,
                     onClick = { onSetBlLineTurnDir(idx) },

@@ -142,9 +142,9 @@ data class ControllerUiState(
     val blLaps: Int = 0,
     val courseSecs: Int = 0,
     val pad8TimerSec: Int? = null,
-    val blApproachSide: Int = 0,      // 0 = Straight, 1 = Left, 2 = Right
-    val blApproachDeg: Int = 45,
-    val blLineTurnDir: Int = 0,       // 0 = Auto, 1 = CW, 2 = CCW
+    val blApproachSide: Int = 1,      // 0 = Straight, 1 = Left, 2 = Right
+    val blApproachDeg: Int = 90,
+    val blLineTurnDir: Int = 1,       // 0 = Auto, 1 = Right (CW), 2 = Left (CCW)
     val blBlankMode: Int = 1,         // 0 = Lab 0cm, 1 = Pad8 35cm, 2 = Far 50cm
     val showBlOverlay: Boolean = true,
     val viewMode: TelemetryViewMode = TelemetryViewMode.MAP_2D,
@@ -412,8 +412,8 @@ class ControllerViewModel : ViewModel() {
 
             val enteredBl = state.blStage == 0 && tel.blStage in 1..7
             val nextPadCalc = when {
-                tel.arrivedPad in 1..6 -> tel.arrivedPad + 1
-                tel.arrivedPad == 7 -> 7
+                tel.arrivedPad in 1..7 -> tel.arrivedPad + 1
+                tel.arrivedPad == 8 -> 8
                 else -> state.nextPad
             }
 
@@ -571,13 +571,13 @@ class ControllerViewModel : ViewModel() {
         if (_ui.value.status != ConnectionStatus.CONNECTED) return
         if (_ui.value.blStage in 1..6) return
         stopArcade(sendStop = false)
-        val p = pad.coerceIn(0, 7)
+        val p = pad.coerceIn(0, 8)
         _ui.update { state ->
             state.copy(
                 arrivedPad = p,
                 nextPad = when {
-                    p in 1..6 -> p + 1
-                    p == 7 -> 7
+                    p in 1..7 -> p + 1
+                    p == 8 -> 8
                     else -> state.nextPad
                 },
             )
