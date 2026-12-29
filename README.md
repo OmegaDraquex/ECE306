@@ -1,9 +1,11 @@
 # ECE 306: Introduction to Embedded Systems
 
+<p align="center"><img src="docs/hero.webp" alt="Autonomous MSP430 navigation robot car" width="720" /></p>
+
 **North Carolina State University (NCSU)**  
 **Author:** Anthony John Bianchi Jr.
 
-This private repository contains coursework, source code, and project files for ECE 306. The assignments focus on embedded systems programming, hardware interfacing, and debugging using the MSP430FR2355 microcontroller and Code Composer Studio (CCS).
+This repository contains coursework, source code, and project files for ECE 306. The assignments focus on embedded systems programming, hardware interfacing, and debugging using the MSP430FR2355 microcontroller and Code Composer Studio (CCS).
 
 ## Repository Structure & Version Control
 
